@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import winsound
 from tkinter import ttk
 from strategy import LEVELS, ORIGINAL
 
@@ -24,6 +25,16 @@ GREEN = "#087e69"
 RED = "#ba3849"
 MAX_GAMES = 99
 APP_TITLE = "AsuraZero · 修罗助手"
+
+
+def _sound():
+    try:
+        winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS | winsound.SND_ASYNC)
+    except RuntimeError:
+        try:
+            winsound.MessageBeep()
+        except RuntimeError:
+            pass  # 没有可用的音频设备时仍保留弹窗。
 
 
 def _worker(games, record, stop, events, random_mouse, level, web=None):
@@ -44,7 +55,9 @@ def _worker(games, record, stop, events, random_mouse, level, web=None):
             with light_worker():
                 run(games, record, stop, emit, random_mouse=random_mouse, level=level, web=web)
     except Exception as exc:
-        if web is not None and type(exc).__module__.startswith("playwright"):
+        if stop.is_set() or getattr(exc, "manual_stop", False):
+            emit("log", str(exc) or "已手动停止")
+        elif web is not None and type(exc).__module__.startswith("playwright"):
             emit("error", "网页已关闭、加载超时或连接中断，已停止。请检查专用浏览器。")
         else:
             emit("error", str(exc) or type(exc).__name__)
@@ -64,6 +77,8 @@ class Panel:
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.busy = self.closing = self.failed = False
+        self.alert = None
+        self.alert_running = False
         self.target = 1
         self.completed = 0
         self.worst = 0.0
@@ -227,6 +242,7 @@ class Panel:
     def _toggle_web(self):
         if self.busy or self.connection == "pending":
             return
+        self._dismiss()
         if self.web is None:
             from web_session import WebWorker
 
@@ -442,6 +458,57 @@ class Panel:
             return int(s)
         return 0
 
+    def _dismiss(self):
+        if self.alert is not None:
+            self.alert.destroy()
+            self.alert = None
+        self.alert_running = False
+
+    def _attention(self, message, *, running):
+        """仅在面板线程显示非模态提醒，不打断事件队列或激活游戏窗口。"""
+        if self.closing or (running and self.stop.is_set()):
+            return
+        if self.alert is not None and self.alert_running == running:
+            return
+        ring = self.alert is None
+        self._dismiss()
+        popup = self.alert = tk.Toplevel(self.root, bg=RED)
+        self.alert_running = running
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.attributes("-topmost", True)
+        p = self.px
+        box = tk.Frame(popup, bg=WHITE, padx=p(18), pady=p(15))
+        box.pack(padx=p(2), pady=p(2))
+        title = "请手动检查 · 任务仍在运行" if running else "请手动处理 · 自动操作已停止"
+        self._label(box, f"AsuraZero  ·  {title}", 16, RED, True).pack(anchor="w")
+        self._label(box, str(message)[:240], 14, NAVY, wraplength=p(335), justify="left").pack(
+            anchor="w", pady=(p(10), p(6))
+        )
+        hint = (
+            "如需接管，请先停止助手再切回游戏。"
+            if running else "请切回游戏手动处理，确认后再启动助手。"
+        )
+        self._label(box, hint, 13, MUTED, wraplength=p(335), justify="left").pack(anchor="w")
+        row = tk.Frame(box, bg=WHITE)
+        row.pack(fill="x", pady=(p(14), 0))
+        if running:
+            self._button(row, "停止并手动接管", self.cancel, WHITE, BLUE).pack(side="right")
+        self._button(row, "知道了", self._dismiss).pack(side="left")
+        popup.update_idletasks()
+        x = max(0, popup.winfo_screenwidth() - popup.winfo_reqwidth() - p(20))
+        popup.geometry(f"+{x}+{p(24)}")
+        # 无边框通知显示时不请求焦点。Tk 映射时会重建外框，映射后再设置
+        # WS_EX_NOACTIVATE，避免点击“知道了”导致客户端失焦。
+        popup.deiconify()
+        popup.update_idletasks()
+        user = ctypes.windll.user32
+        user.GetAncestor.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(user.GetAncestor(ctypes.c_void_p(popup.winfo_id()), 2))
+        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | 0x08000000)
+        if ring:
+            _sound()
+
     def _adjust(self, step):
         self.count.set(str(min(MAX_GAMES, max(1, self._amount() + step))))
 
@@ -490,6 +557,7 @@ class Panel:
             self._write(f"请输入 1 至 {MAX_GAMES} 之间的整数。", "error")
             return
         self._lock(True)
+        self._dismiss()
         self.failed = False
         (self.completed, self.target, self.worst) = (0, games, 0.0)
         self._progress()
@@ -507,6 +575,7 @@ class Panel:
             threading.Thread(target=_worker, args=args, name="task-worker", daemon=False).start()
 
     def cancel(self):
+        self._dismiss()
         if self.busy and (not self.stop.is_set()):
             self.stop.set()
             self.halt.configure(state="disabled")
@@ -525,6 +594,9 @@ class Panel:
     def _handle(self, kind, value):
         if kind == "web":
             self.connection, message = value
+            if self.connection == "error":
+                self.connection = "off"
+                self._attention(message, running=self.busy and self.mode.get() == "desktop")
             self._refresh_web()
             self._write(message, "ok" if self.connection == "ready" else "hint")
         elif kind == "health":
@@ -533,6 +605,11 @@ class Panel:
             self.status.configure(text=str(value))
         elif kind == "log":
             self._write(value)
+        elif kind == "attention" and not self.stop.is_set():
+            self._write(value, "error")
+            self._attention(value, running=True)
+        elif kind == "recovered" and self.alert_running:
+            self._dismiss()
         elif kind == "completed":
             self.completed = int(value)
             self._progress()
@@ -548,7 +625,11 @@ class Panel:
         elif kind == "error":
             self.failed = True
             self._write(value, "hint" if self.stop.is_set() else "error")
+            if not self.stop.is_set():
+                self._attention(value, running=False)
         elif kind == "finished":
+            if self.alert_running:
+                self._dismiss()
             success = not self.failed and self.completed >= self.target
             self._lock(False)
             title = "已完成" if success else "已停止"

@@ -35,6 +35,20 @@ class Halt(RuntimeError):
     pass
 
 
+class ManualStop(Halt):
+    """用户明确中止或切回手动操作，面板不发故障提醒。"""
+
+    manual_stop = True
+
+
+class Interrupted(Halt):
+    """截图暂时不可用。只有已接管的任务可进入等待恢复流程。"""
+
+
+class ClientClosed(Interrupted):
+    """原客户端窗口已经销毁，区别于用户切到其他窗口。"""
+
+
 def _validate_point(x, y):
     if not (0 < x < SIZE[0] and 0 < y < SIZE[1]):
         raise Halt("点击点超出游戏画面")
@@ -128,12 +142,14 @@ class Window:
         if self.stop is not None and self.stop.is_set():
             raise Halt("已按要求停止")
         if self.u.GetAsyncKeyState(123) & 32769 or self.u.GetAsyncKeyState(27) & 32769:
-            raise Halt("收到 F12 或 Esc，已停止")
+            raise ManualStop("收到 F12 或 Esc，已停止")
 
     def check(self):
         self.check_cancel()
         if not self.focused():
-            raise Halt("雀魂已失焦，已停止")
+            if getattr(self, "hwnd", None) and not self.u.IsWindow(W.HWND(self.hwnd)):
+                raise ClientClosed("客户端窗口已关闭")
+            raise ManualStop("雀魂已失焦，已停止")
         (r, p) = (W.RECT(), W.POINT(0, 0))
         if not (
             self.u.GetClientRect(W.HWND(self.hwnd), C.byref(r))
@@ -168,7 +184,7 @@ class Window:
     def _check_cursor(self, expected):
         real = self._cursor()
         if max(abs(expected.x - real.x), abs(expected.y - real.y)) > 3:
-            raise Halt("用户移动了鼠标，已停止")
+            raise ManualStop("用户移动了鼠标，已停止")
 
     def _set_cursor(self, p):
         if not self.u.SetCursorPos(p.x, p.y):
@@ -190,10 +206,24 @@ class Window:
         self._check_target(p)
         self._check_cursor(p)
 
-    def click(self, x, y, right=False, discard=False):
+    def click(self, x, y, right=False, discard=False, *, notice=None):
         u = self.u
+        target = (x, y)
         x, y, settle, hold, pause = click_plan(x, y, discard, self.random_mouse)
         self.move(x, y, settle)
+        if notice is not None:
+            import end_text
+
+            before, cursor = self.bounds, self._cursor()
+            if (
+                right
+                or discard
+                or end_text.notice(self.frame()) != (notice, target)
+                or self.bounds != before
+            ):
+                return False
+            self._check_target(cursor)
+            self._check_cursor(cursor)
         (down, up) = (8, 16) if right else (2, 4)
         u.mouse_event(down, 0, 0, 0, 0)
         try:
@@ -201,6 +231,7 @@ class Window:
         finally:
             u.mouse_event(up, 0, 0, 0, 0)
         sleep(pause)
+        return True
 
 
 if __name__ == "__main__":

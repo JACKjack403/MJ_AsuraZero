@@ -212,7 +212,7 @@ class Observer:
                 self.feed.publish(self.journal, frame, self.reader, elapsed)
         except Exception as exc:  # noqa: BLE001 观察任务故障不得终止主循环
             self.failed = True
-            self.emit("log", f"牌河记录暂停，原任务继续运行。{exc}")
+            self.emit("attention", f"牌河记录暂停，原任务继续运行。{exc}")
 
     def offer(self, frame, number, elapsed):
         if self.failed or elapsed < self.next_at or (self.job and not self.job.done()):

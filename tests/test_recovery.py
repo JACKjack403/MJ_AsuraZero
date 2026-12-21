@@ -1,0 +1,207 @@
+"""用中文模拟画面验证识别、点击复核和原任务恢复。"""
+
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import Mock, call, patch
+
+import numpy as np
+from playwright.sync_api import TimeoutError as CaptureTimeout
+
+import end_text
+import series
+from tools.check_web import notification, stamp
+from web_window import WebWindow
+from window import SIZE, ClientClosed, Halt, Interrupted, Window
+
+
+def board():
+    a = np.full((562, 918, 3), (60, 100, 30), np.uint8)
+    stamp(a, "table", 17, 92)
+    stamp(a, "toggle", 7, 271)
+    for y in (315, 345):
+        a[y - 5 : y + 6, 12:26] = a[279:290, 12:26]
+    return a
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.stop = Event()
+        self.stop.wait = Mock(return_value=False)
+        self.emit = Mock()
+        self.w = Mock(web_mode=False)
+        with patch("main.OUT", Path(tmp.name)):
+            self.m = series.Match(self.w, False, self.emit)
+        self.m.seen = self.m.playing = True
+        self.m.grab = self.m.last_board = 0
+        self.m.index = 3
+        self.m.first_board = 1
+
+    def test_chinese_rewards_and_vetoes(self):
+        for title, hint in [
+            ("一姬的礼物盒", ""),
+            ("获得物品", "点击空白处关闭"),
+            ("对局礼物", ""),
+            ("", "点击任意位置继续"),
+        ]:
+            with self.subTest(title=title):
+                self.assertEqual(
+                    end_text.notice(notification(title, hint)), (end_text.REWARD, (269, 405))
+                )
+        for a in [
+            notification("请选择奖励", "点击任意位置继续"),
+            notification("获得物品", "购买"),
+            notification(""),
+            board(),
+            notification("获得奖励", button="确认"),
+        ]:
+            self.assertIsNone(end_text.notice(a))
+        lobby = notification("获得物品")
+        stamp(lobby, "friend", 566, 353)
+        self.assertIsNone(end_text.notice(lobby))
+
+    def test_network_dialog_and_account_guard(self):
+        for text, button in [
+            ("网络连接已断开", "确认"),
+            ("网络异常，请重新连接", "重试"),
+            ("对局尚未结束", "返回对局"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(
+                    end_text.notice(notification(text, button=button)),
+                    (end_text.RECONNECT, (459, 408)),
+                )
+        for text in ("账号在别处登录", "是否退出对局", "是否消耗铜币", "请重新登录"):
+            self.assertIsNone(end_text.notice(notification(text, button="确认")))
+
+    def test_mid_game_notification_does_not_finish_match(self):
+        reward = notification("获得物品")
+        self.m.advance(reward, 3, 2)
+        self.w.click.assert_not_called()
+        self.m.advance(reward, 3.6, 3)
+        self.m.advance(reward, 4.2, 3.6)
+        self.w.click.assert_called_once_with(269, 405, notice=end_text.REWARD)
+        self.assertTrue(self.m.playing)
+        self.assertFalse(self.m.ended)
+        self.assertEqual(self.m.index, 3)
+        self.assertNotIn(call("completed", 1), self.emit.call_args_list)
+
+    def test_post_match_reward_then_replay_count_once(self):
+        finish = np.zeros_like(board())
+        stamp(finish, "view_record", 840, 76)
+        gift = notification("一姬的礼物盒")
+        replay = notification("", button="再来一局")
+        self.w.frame.side_effect = [finish, finish, gift, gift, gift, replay, replay, replay]
+        with patch(
+            "series.perf_counter", side_effect=[0, 1, 1, 1.4, 1.4, 3, 3, 4, 4, 4.1, 4.1, 6, 6, 7, 7]
+        ):
+            self.assertTrue(self.m._run_game(1, 2, self.stop, Mock()))
+        self.assertEqual(self.emit.call_args_list.count(call("completed", 1)), 1)
+        self.assertTrue(self.m.requeued)
+        self.assertEqual(self.w.click.call_count, 2)
+
+    def test_no_input_if_notice_disappears_after_move(self):
+        desktop = Mock(bounds=(0, 0, *SIZE), random_mouse=False)
+        desktop.frame.return_value = board()
+        self.assertFalse(Window.click(desktop, 269, 405, notice=end_text.REWARD))
+        desktop.u.mouse_event.assert_not_called()
+        web = WebWindow(Mock(), self.stop, random_mouse=False)
+        web.match = self.m
+        web.move = Mock()
+        web.frame = Mock(return_value=board())
+        self.assertFalse(web.click(269, 405, notice=end_text.REWARD))
+        web.browser.page.mouse.down.assert_not_called()
+
+    def test_reconnect_discards_old_plan_and_requires_two_frames(self):
+        a = notification("网络连接已断开", button="确认")
+        self.m.pick = 128
+        self.m.advance(a, 3, 2)
+        self.m.advance(a, 4, 3)
+        self.w.click.assert_called_once_with(459, 408, notice=end_text.RECONNECT)
+        self.assertIsNone(self.m.pick)
+        self.m.advance(board(), 6, 4)
+        self.assertIsNotNone(self.m.recovering)
+        self.m.advance(board(), 7, 6)
+        self.assertIsNone(self.m.recovering)
+        self.assertEqual(self.m.index, 3)
+        self.assertTrue(self.m.playing)
+
+    def test_closed_client_rejoins_only_after_verification(self):
+        self.w.focused.side_effect = [False, True]
+        self.w.frame.side_effect = [ClientClosed("退出"), board(), board(), Halt("人工停止")]
+        with (
+            patch("series.perf_counter", side_effect=[0, 1, 2, 3, 3, 4, 4, 5]),
+            self.assertRaisesRegex(Halt, "人工停止"),
+        ):
+            self.m._run_game(1, 2, self.stop, Mock())
+        self.assertEqual(self.w.focused.call_count, 2)
+        self.assertIsNone(self.m.recovering)
+        self.w.activate.assert_not_called()
+        self.w.click.assert_not_called()
+
+    def test_stalled_browser_refresh_once_and_bounded_wait(self):
+        self.w.web_mode = True
+        self.w.frame.side_effect = Interrupted("超时")
+        with (
+            patch("series.perf_counter", side_effect=[0, 1, 6, 10, 25, 122]),
+            self.assertRaisesRegex(Halt, "等待恢复超时"),
+        ):
+            self.m._run_game(1, 2, self.stop, Mock())
+        self.w.reload.assert_called_once()
+        self.w.click.assert_not_called()
+
+    def test_timeout_then_manual_stop_never_reloads(self):
+        browser = Mock()
+        browser.page.screenshot.side_effect = CaptureTimeout("timeout")
+        self.m.w = WebWindow(browser, self.stop)
+        self.m.w.match = self.m
+        self.stop.wait.side_effect = lambda _: self.stop.set()
+        with patch("web_window.emergency", return_value=False):
+            self.assertFalse(self.m._run_game(1, 2, self.stop, Mock()))
+        browser.page.reload.assert_not_called()
+        browser.page.mouse.down.assert_not_called()
+
+    def test_static_desktop_holds_until_update(self):
+        a = board()
+        self.m.check_desktop(a, 1)
+        with self.assertRaises(Interrupted):
+            self.m.check_desktop(a, 17)
+        a[240:264, 400:480] = 185
+        self.m.check_desktop(a, 18)
+        self.assertEqual(self.m.changed_at, 18)
+
+    def test_unknown_screen_alerts_once_then_recovers(self):
+        unknown = notification("未知提示")
+        self.w.frame.side_effect = [unknown, unknown, board(), Halt("人工停止")]
+        with (
+            patch("series.perf_counter", side_effect=[0, 11, 11, 12, 12, 13, 13, 14]),
+            self.assertRaisesRegex(Halt, "人工停止"),
+        ):
+            self.m._run_game(1, 2, self.stop, Mock())
+        kinds = [args[0] for args, _ in self.emit.call_args_list]
+        self.assertEqual(kinds.count("attention"), 1)
+        self.assertEqual(kinds.count("recovered"), 1)
+        self.w.click.assert_not_called()
+
+    def test_unconfirmed_turn_alert_does_not_repeat(self):
+        a = board()
+        a[263:273, 439:478] = (10, 230, 244)
+        self.m.turn = 1
+        with patch("series.Session.step"):
+            self.m.advance(a, 7, 6)
+            self.m.advance(a, 8, 7)
+            self.m.advance(board(), 9, 8)
+        self.assertEqual(
+            [args[0] for args, _ in self.emit.call_args_list], ["attention", "recovered"]
+        )
+
+    def test_browser_guard_still_applies_before_refresh(self):
+        browser = Mock()
+        browser.check.side_effect = Halt("已切回专用网页")
+        web = WebWindow(browser, self.stop)
+        with patch("web_window.emergency", return_value=False), self.assertRaises(Halt):
+            web.reload()
+        browser.page.reload.assert_not_called()

@@ -126,7 +126,7 @@ class Browser:
         )
 
     def check(self):
-        from window import Halt
+        from window import Halt, ManualStop
 
         if not self.alive():
             raise Halt("独立网页已断开，请重新打开")
@@ -140,7 +140,7 @@ class Browser:
         if USER.IsIconic(self.hwnd):
             raise Halt("请还原网页并用其他窗口覆盖，不要最小化")
         if USER.GetForegroundWindow() == self.hwnd:
-            raise Halt("已切回专用网页，停止自动操作")
+            raise ManualStop("已切回专用网页，停止自动操作")
 
     def close(self):
         browser, driver = self.browser, self.driver
@@ -170,7 +170,7 @@ class WebWorker:
                 self.browser.open()
             except Exception as exc:  # noqa: BLE001 通过面板报告浏览器启动失败
                 detail = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-                self._state("off", f"无法打开网页，请检查 Chrome、依赖和网络。{detail}")
+                self._state("error", f"无法打开网页，请检查 Chrome、依赖和网络。{detail}")
             else:
                 self._state("ready", "网页已打开。请手动登录并匹配修罗首局，切回面板后开始。")
 
@@ -199,7 +199,7 @@ class WebWorker:
                 detail = "浏览器通信中断，请重新打开网页。"
             finally:
                 self.events.put(("health", None))
-            self._state("off", detail)
+            self._state("error", detail)
             self.browser.close()
 
         self.pool.submit(task)

@@ -1,14 +1,20 @@
 """离线读取结算页的按钮。只接受完整、明确的目标词。"""
 
+import re
 from functools import lru_cache
 from pathlib import Path
-import re
+
 import cv2
 import numpy as np
+
+import room
+import vision as v
 
 DATA = Path(__file__).resolve().parent / "models"
 REPLAY = "再来一局"
 POPUP_OK = "弹窗确认"
+RECONNECT = "恢复对局"
+REWARD = "对局礼物"
 NEXT = {"确认", "继续", "下一步", "确定"}
 _REPLAY_TEXT = re.compile("再[来來][一1][局场場](?:[（(]?\\d{1,3}[秒sS]?[）)]?)?")
 
@@ -43,7 +49,7 @@ def _run(kind, inputs):
     return model.run(None, {model.get_inputs()[0].name: inputs})[0]
 
 
-def _boxes(region):
+def _boxes(region, wide=False):
     (h, w) = region.shape[:2]
     size = tuple(32 * max(1, round(n * 1.35 / 32)) for n in (w, h))
     image = cv2.resize(region, size, interpolation=cv2.INTER_CUBIC)
@@ -52,7 +58,7 @@ def _boxes(region):
     (contours, _) = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for contour in contours:
         (left, top, bw, bh) = cv2.boundingRect(contour)
-        if bh < 7 or not 1.0 < bw / bh < 9.5:
+        if bh < 7 or not 1.0 < bw / bh < (19 if wide else 9.5):
             continue
         if prob[top : top + bh, left : left + bw].mean() < 0.28:
             continue
@@ -61,7 +67,7 @@ def _boxes(region):
         end = min(w, round((left + bw + pad) * w / size[0]))
         y1 = max(0, round((top - pad) * h / size[1]))
         y2 = min(h, round((top + bh + pad) * h / size[1]))
-        if 16 <= end - start <= 204 and 10 <= y2 - y1 <= 77:
+        if 16 <= end - start <= (420 if wide else 204) and 10 <= y2 - y1 <= 77:
             yield (start, y1, end, y2)
 
 
@@ -81,8 +87,8 @@ def _read(parts):
         yield (text.translate(str.maketrans("來確認繼續", "来确认继续")), confidence)
 
 
-def labels(region):
-    boxes = list(_boxes(region))[:36]
+def labels(region, wide=False):
+    boxes = list(_boxes(region, wide))[:36]
     for offset in range(0, len(boxes), 8):
         group = boxes[offset : offset + 8]
         parts = [region[y:t, x:r] for (x, y, r, t) in group]
@@ -145,7 +151,7 @@ def dialog_bounds(frame):
 
 
 def _dialog_lines(frame, bounds, button_y):
-    (x, y, w, h) = bounds
+    (x, y, w, _) = bounds
     body = frame[y + 9 : button_y - 25, x + w // 9 : x + w - w // 9]
     mask = body.max(axis=2) > 157
     yy = np.flatnonzero(mask.sum(axis=1) > 5)
@@ -157,7 +163,7 @@ def _dialog_lines(frame, bounds, button_y):
         yield body[max(top - 5, 0) : bottom + 5, max(xx.min() - 7, 0) : xx.max() + 8]
 
 
-def _dialog_button(frame, bounds):
+def dialog_button(frame, bounds):
     (x, y, w, h) = bounds
     top = y + h // 2
     boxes = [
@@ -190,6 +196,12 @@ def _dialog_button(frame, bounds):
             "返回大厅",
             "删除",
             "兑换",
+            "登录",
+            "账号",
+            "帐号",
+            "切换",
+            "赠送",
+            "选择奖励",
         )
     ):
         return None
@@ -199,6 +211,24 @@ def _dialog_button(frame, bounds):
     if "修罗之战" in mode and any(s in mode for s in ("三人", "四人南")):
         return None
     actions = [(word, pos) for ((pos, _), (word, c)) in zip(boxes, decoded) if c >= 0.82]
+    retry = {"重试", "重连", "重新连接", "重新连接游戏", "返回对局", "继续对局", "重新进入对局"}
+    lost = re.search(
+        r"网络.{0,6}(异常|超时|中断|断开|不稳定|错误|失败)|连接.{0,5}(断开|失败|中断|超时)"
+        r"|断开.{0,4}连接|重新连接|对局尚未结束|未结束的对局|正在进行的对局",
+        body,
+    )
+    if lost or any(word in retry for word, _ in actions):
+        targets = [
+            pos for word, pos in actions if word in retry or (lost and word in {"确认", "确定"})
+        ]
+        if (
+            len(targets) == 1
+            and len(actions) == len(boxes)
+            and all(pos == targets[0] or word in ("取消", "稍后", "关闭") for word, pos in actions)
+            and (lost or any(word in retry - {"重试"} for word, _ in actions))
+        ):
+            return (RECONNECT, targets[0])
+        return None
     replay = [pos for (word, pos) in actions if _REPLAY_TEXT.fullmatch(word)]
     if replay:
         if len(replay) == 1:
@@ -217,11 +247,66 @@ def _dialog_button(frame, bounds):
     return None
 
 
+_GIFT = re.compile(
+    r"(?:恭喜(?:你|您)?)?(?:已|成功)?获得(?:了)?(?:以下|如下)?(?:的)?(?:物品|道具|奖励|礼物|对局奖励|对局礼物)"
+    r"|恭喜(?:你|您)?获得|一姬的礼物盒|对局礼物|礼物奖励|对局奖励|宝匣奖励|宝箱奖励|奖励获得|物品获得"
+)
+_TAP = re.compile(
+    r"(?:请)?(?:点击|轻触|点按)(?:屏幕)?(?:任意|空白)(?:位置|区域|地方|处|画面|屏幕)?(?:以)?(?:继续|关闭|返回|确认|跳过)?"
+)
+
+
+def reward(frame):
+    """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
+    if any(lit(frame, p) for p, _ in _button_boxes(frame, 325)):
+        return None
+    rows = labels(frame[36:550, 130:788], wide=True)
+    heading = hint = False
+    for word, confidence, (x, y) in rows:
+        if confidence < 0.65:
+            continue
+        if (
+            re.search(
+                "选择|自选|赠送|购买|消耗|使用|支付|充值|兑换|领取|登录|匹配|返回大厅|再来一局|取消|网络|连接",
+                word,
+            )
+            or word in NEXT
+        ):
+            return None
+        if confidence < 0.84 or abs(x - 329) > 107:
+            continue
+        word = word.strip("！!~。·-【】<>《》")
+        heading |= y < 260 and bool(_GIFT.fullmatch(word))
+        hint |= y > 280 and bool(_TAP.fullmatch(word))
+    if not (heading or hint):
+        return None
+    # 避开手牌、物品图标、右下角的结算按钮以及两侧的开关。
+    for x, y in ((269, 405), (649, 405), (459, 438)):
+        patch = frame[y - 10 : y + 11, x - 22 : x + 23]
+        if patch.mean() < 120 and patch.std(axis=(0, 1)).max() < 17:
+            return (REWARD, (x, y))
+    return None
+
+
+def notice(frame):
+    if room.score(frame, "friend", 566, 353, 16) > 0.54:
+        return None
+    bounds = dialog_bounds(frame)
+    if bounds:
+        target = dialog_button(frame, bounds)
+        if target and target[0] == RECONNECT:
+            return target
+        if target or next(_button_boxes(frame, bounds[1] + bounds[3] // 2 - 26), None):
+            return None
+    if not v.controls(frame) and not v.exchange(frame):
+        return reward(frame)
+
+
 def button(frame):
     """结算只选唯一的续局目标。旁边还有未读清的按钮时不能点确认。"""
     bounds = dialog_bounds(frame)
     if bounds:
-        return _dialog_button(frame, bounds)
+        return dialog_button(frame, bounds)
     rows = [
         (word, conf, (x + 20, y + 310)) for (word, conf, (x, y)) in labels(frame[310:555, 20:904])
     ]

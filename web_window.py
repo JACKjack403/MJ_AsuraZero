@@ -13,7 +13,7 @@ from buttons import buttons
 from room import score
 from strategy import EXPERT
 from web_session import VIEW, emergency
-from window import SIZE, Halt, _curve, _validate_point, click_plan
+from window import SIZE, Halt, Interrupted, _curve, _validate_point, click_plan
 
 # 用实测牌面上沿 y=593 对齐读牌模板 (约 y=468)，鼠标走相反映射。
 TOP = 9
@@ -129,8 +129,14 @@ class WebWindow:
         self.check()
 
     def frame(self):
+        from playwright.sync_api import TimeoutError as CaptureTimeout
+
         self.check()
-        raw = self.browser.page.screenshot(type="png", scale="css", timeout=2500)
+        try:
+            raw = self.browser.page.screenshot(type="png", scale="css", timeout=2500)
+        except CaptureTimeout as exc:
+            self.check()
+            raise Interrupted("网页截图超时") from exc
         self.check()
         a = normalize(raw)
         if self.match is not None and is_lobby(a):
@@ -142,12 +148,25 @@ class WebWindow:
             if self.last is None or not np.array_equal(patch, self.last):
                 self.changed = now
                 self.last = patch.copy()
-            elif now - self.changed > 15:
-                raise Halt("网页画面长时间未更新，请检查连接")
+            elif now - self.changed > 15 and (self.match is None or self.match.on_table(a)):
+                raise Interrupted("网页画面长时间未更新")
             self.bad_frames = self.bad_frames + 1 if patch.max() < 15 else 0
             if self.bad_frames >= 3:
-                raise Halt("网页连续黑屏，已停止")
+                raise Interrupted("网页连续黑屏")
         return a
+
+    def reload(self):
+        from playwright.sync_api import TimeoutError as NavigationTimeout
+
+        self.check()
+        try:
+            self.browser.page.reload(wait_until="commit", timeout=5000)
+        except NavigationTimeout:
+            # 请求可能仍会完成，交给下一帧复核，不重复发刷新请求。
+            pass
+        self.check()
+        self.last = None
+        self.bad_frames = 0
 
     @staticmethod
     def interval(match, now):
@@ -180,14 +199,21 @@ class WebWindow:
         self._send(dest)
         self._wait(settle)
 
-    def click(self, x, y, right=False, discard=False):
+    def click(self, x, y, right=False, discard=False, *, notice=None):
         target = (int(x), int(y))
         if not self.match or not (self.match.seen or self.match.awaiting_next):
             raise Halt("未确认修罗对局，禁止点击")
         px, py, settle, hold, pause = click_plan(*target, discard, self.random_mouse)
         self.move(px, py, settle)
         fresh = self.frame()
-        if not allowed(self.match, fresh, target, discard, right):
+        if notice is not None:
+            if right or discard or end_text.notice(fresh) != (notice, target):
+                return False
+        elif not allowed(self.match, fresh, target, discard, right):
+            if fresh[::8, ::8].max() < 15:
+                raise Interrupted("操作时网页黑屏，已取消本次点击")
+            if end_text.notice(fresh):
+                raise Interrupted("操作时出现前景通知，已取消本次点击")
             raise Halt("网页目标已变化，已取消本次点击并停止。请检查牌桌")
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
@@ -198,3 +224,4 @@ class WebWindow:
         finally:
             mouse.up(button="left")
         self._wait(pause)
+        return True
