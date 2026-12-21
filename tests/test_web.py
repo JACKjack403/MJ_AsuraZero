@@ -15,6 +15,8 @@ import runner
 import strategy
 import web_session
 import web_window as web
+from calls_ai import Call
+from tactics import Tactics
 from tools.check_web import stamp
 from window import SIZE, Halt
 
@@ -154,6 +156,31 @@ class TestWeb(unittest.TestCase):
         self.win.click(593, 410, right=True)
         self.mouse.down.assert_called_once_with(button="left")
         self.mouse.up.assert_called_once_with(button="left")
+
+    def test_recheck_call_kind_after_motion(self):
+        tactics = Tactics(strategy.EXPERT)
+        match = fake_match(level=strategy.EXPERT, tactics=tactics)
+        self.win.match = match
+        self.win.frame = Mock(return_value=blank())
+        self.win.random_mouse = False
+        self.stop.wait = Mock()
+        target = (483, 414)
+        with patch("web_window.buttons") as options:
+            for kind in ("chi", "pon", "kan", "ankan", "kakan"):
+                with self.subTest(kind=kind):
+                    plan = Call(kind, (), ())
+                    own = kind in ("ankan", "kakan")
+                    tactics.pending_call = None if own else plan
+                    tactics.kan = plan if own else None
+                    key = "kan" if own else kind
+                    options.return_value = {key: target, "skip": (620, 414)}
+                    self.assertTrue(web.allowed(match, blank(), target))
+                    options.return_value["win"] = (346, 414)
+                    self.assertFalse(web.allowed(match, blank(), target))
+                    options.return_value = {"pon" if key == "chi" else "chi": target}
+                    with self.assertRaises(Halt):
+                        self.win.click(*target)
+            self.mouse.down.assert_not_called()
 
     def test_rematch_only_verified_target(self):
         frame = blank()

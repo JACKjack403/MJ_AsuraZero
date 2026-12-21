@@ -153,6 +153,20 @@ class RiverHistory(unittest.TestCase):
         self.assertEqual(self.current()["confirmed"]["seats"]["left"]["tiles"], ["0m"])
         self.assertEqual(sum(e["event"] == "corrected" for e in self.events()), 1)
 
+    def test_observer_resets_layout_only_at_round_change(self):
+        observer = Observer(self.folder, Mock())
+        self.addCleanup(observer.close)
+        frame = np.zeros((562, 918, 3), np.uint8)
+        first = observer.reader
+        first.hud = (2, 67, 0.73, 0.78)
+        observer._process(frame, 1, 0)
+        observer._process(frame, 1, 0.3)
+        self.assertIs(observer.reader, first)
+        observer._process(frame, 2, 0.6)
+        self.assertFalse(observer.failed)
+        self.assertIsNone(observer.reader.hud)
+        self.assertIsNot(observer.reader, first)
+
     def test_observer_isolates_failure(self):
         emit = Mock()
         observer = Observer(self.folder, emit)

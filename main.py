@@ -175,7 +175,7 @@ class Session:
                 "log",
                 dict(
                     win="选择和牌",
-                    kan="选择暗杠",
+                    kan="选择杠牌" if self.tactics else "选择暗杠",
                     riichi="选择立直",
                     round_ok="确认小局结算",
                     table="牌桌核验完成",
@@ -327,6 +327,14 @@ class Session:
             self.missing_switches = None
         if t < self.frozen_until:
             return
+        if self.tactics:
+            self.tactics.refresh(self, t)
+            if (
+                self.level == EXPERT
+                and self.tactics.position
+                and "self" in self.tactics.position.retired
+            ):
+                return
         own = v.own(a)
         if not own:
             self.gone += 1
@@ -343,10 +351,15 @@ class Session:
             return
         self.gone = 0
         xs = self.tactics.layout(a) if self.tactics else layout(a)
-        if self.kan_size:
+        if self.tactics and self.tactics.kan:
+            if self.tactics.commit_kan(a, xs):
+                self.reset()
+            elif t - self.last_special < 0.55 or "kan" not in buttons(
+                a, include_pon=self.level == EXPERT
+            ):
+                return
+        elif self.kan_size:
             if len(xs) == self.kan_size - 3:
-                if self.tactics:
-                    self.tactics.commit_kan()
                 self.reset()
             elif t - self.last_special < 0.55 or "kan" not in buttons(a):
                 return
@@ -356,7 +369,7 @@ class Session:
             self.turn = t
             self.first = prev
             self.snapshot(a, "draw")
-        opts = buttons(a)
+        opts = buttons(a, include_pon=True) if self.level == EXPERT else buttons(a)
         if self.declared:
             self.declare(a, t, opts)
             return
@@ -434,6 +447,7 @@ class Session:
         from river_log import Observer
 
         observer = Observer(self.folder, self.emit)
+        observer.connect(self.tactics)
         try:
             return self._play(observer)
         finally:

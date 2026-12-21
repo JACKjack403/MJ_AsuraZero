@@ -82,7 +82,9 @@ def _fonts():
                         mask = cv2.compare(rotated, 100, cv2.CMP_GE)
                         if not cv2.countNonZero(mask):
                             continue
-                        groups[len(word)].append((key, _vector(mask, len(word))))
+                        # 只在魂天鸣牌提示中细分，默认仍归入原先的 other。
+                        label = {"吃": "chi", "明杠": "open_kan", "加杠": "open_kan"}.get(word, key)
+                        groups[len(word)].append((label, _vector(mask, len(word))))
     result = {}
     for n, items in groups.items():
         if items:
@@ -108,7 +110,7 @@ def _ink(crop, cutoff):
     return np.where(keep[labels], np.uint8(255), np.uint8(0))
 
 
-def _read(crop):
+def _read(crop, *, calls=False):
     best = {}
     for cutoff in (121, 154, 192):
         ink = _ink(crop, cutoff)
@@ -127,6 +129,10 @@ def _read(crop):
         (masks, matrix) = group
         scores = np.einsum("ij,j->i", matrix, _vector(ink, n))
         for key, indices in masks.items():
+            if key in ("chi", "open_kan") and not calls:
+                key = "other"
+            if key == "open_kan":
+                key = "kan"
             best[key] = max(best.get(key, 0), float(scores[indices].max()))
     if len(best) < 2:
         return None
@@ -157,9 +163,9 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
         scores["win"] = max(scores["win"], scores.pop("ron"), scores.pop("tsumo"))
         (name, second) = sorted(scores, key=scores.get, reverse=True)[:2]
         if scores[name] < 0.76:
-            name = _read(crop)
+            name = _read(crop, calls=include_pon)
         elif scores[name] - scores[second] < 0.05:
             continue
-        if name in ("kan", "riichi", "win"):
+        if name in ("kan", "riichi", "win") or (include_pon and name == "chi"):
             result[name] = (cx, y)
     return result

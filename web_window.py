@@ -94,6 +94,13 @@ def allowed(match, frame, target, discard=False, right=False):
     opts = buttons(frame, include_pon=True)
     if right:
         return _near(target, opts.get("skip")) and "win" not in opts
+    # 移动期间提示可能切换，吃、碰、杠按钮也可能复用同一坐标。
+    tactics = getattr(match, "tactics", None)
+    if tactics is not None and match.level == EXPERT:
+        call = tactics.pending_call
+        if call or tactics.kan:
+            expected = call.kind if call else "kan"
+            return "win" not in opts and _near(target, opts.get(expected))
     return any(_near(target, p) for p in opts.values())
 
 
