@@ -192,11 +192,21 @@ class Observer:
         self.job = None
         self.next_at = 0
         self.failed = False
+        self.feed = None
+
+    def connect(self, tactics):
+        if tactics is not None:
+            from position_ai import Feed
+
+            self.feed = Feed()
+            tactics.feed = self.feed
 
     def _process(self, frame, number, elapsed):
         try:
             rivers = self.reader.read(frame)
             self.journal.update(number, elapsed, rivers, self.reader.extra, self.reader.status)
+            if self.feed is not None:
+                self.feed.publish(self.journal, frame, self.reader, elapsed)
         except Exception as exc:  # noqa: BLE001 观察任务故障不得终止主循环
             self.failed = True
             self.emit("log", f"牌河记录暂停，原任务继续运行。{exc}")

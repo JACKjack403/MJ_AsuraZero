@@ -255,6 +255,7 @@ class Match(Session):
 
     def run_game(self, position, target, stop):
         observer = Observer(self.folder, self.emit)
+        observer.connect(self.tactics)
         try:
             return self._run_game(position, target, stop, observer)
         finally:
