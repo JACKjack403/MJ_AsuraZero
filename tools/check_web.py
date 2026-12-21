@@ -1,4 +1,4 @@
-"""仅在本地模拟牌桌上运行三档策略。离线 Chrome，页面只包含生成的像素。"""
+"""仅在本地模拟牌桌上运行四档策略。离线 Chrome，页面只包含生成的像素。"""
 
 import base64
 import json
@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 
 import runner
 import vision
-from strategy import EXPERT, LEVELS
+from strategy import CALL_LEVELS, EXPERT, LEVELS, SOUL
 from web_session import CHROME_ARGS, VIEW, ViewportCapture, light_worker
 from web_window import HEIGHT, TOP, WebWindow, normalize
 from window import SIZE, load
@@ -58,7 +58,7 @@ def scene(level, interruptions=False, partial=False, urgent=False):
     stamp(table, "table", 17, 92)
     stamp(table, "toggle", 7, 271)
     table[263:273, 439:478] = (10, 230, 244)
-    for y in [315] if level == EXPERT else [315, 345]:
+    for y in [315] if level in CALL_LEVELS else [315, 345]:
         table[y - 5 : y + 6, 12:26] = table[279:290, 12:26]
     hand = ["1m", "2m", "3m", "4m", "5m", "7m", "7m", "1p", "2p", "3p", "6s", "7s", "9s", "9s"]
 
@@ -269,10 +269,10 @@ def main():
                   patch("runner.Window", side_effect=AssertionError)):
                 for level in LEVELS:
                     exercise(page, level, paced_capture)
-                exercise(page, EXPERT, paced_capture, partial=True)
-                exercise(page, EXPERT, paced_capture, urgent=True)
+                exercise(page, SOUL, paced_capture, partial=True)
+                exercise(page, SOUL, paced_capture, urgent=True)
                 check_exchange(page, paced_capture)
-                exercise(page, EXPERT, capture, interruptions=True)
+                exercise(page, SOUL, capture, interruptions=True)
         finally:
             browser.close()
 

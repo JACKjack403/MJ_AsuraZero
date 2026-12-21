@@ -26,7 +26,12 @@ def decisions():
                     break
         hands.append(h)
     for mode in strategy.LEVELS[1:]:
-        for fn in (efficiency._combine, efficiency._suit, efficiency.shanten, tiles._suit_melds):
+        for fn in (
+            efficiency._combine,
+            efficiency._suit,
+            efficiency.shanten,
+            tiles._suit_melds,
+        ):
             fn.cache_clear()
         times = []
         start = process_time()
@@ -68,6 +73,58 @@ def draw_test():
         print(f"{mode}  12 巡内听牌或成和形 {reached} / {len(rounds)}")
 
 
+def defense():
+    """固定牌山，分别比较魂天的常规桌面与高威胁桌面。仅统计决策线程所在进程。"""
+    from collections import Counter
+    from dataclasses import replace
+
+    from position_ai import Position, Rival
+
+    rng = Random(20261222)
+    results = {"常规": [], "横牌": []}
+    for j in range(100):
+        wall = list(strategy.NAMES) * 4
+        rng.shuffle(wall)
+        if j >= 50:
+            # 从同一牌池抽出三个顺子，让样本也包含接近听牌的局面。
+            for start in (0, 10, 20):
+                for i in range(start, start + 3):
+                    wall.remove(strategy.NAMES[i])
+                    wall.insert(0, strategy.NAMES[i])
+        hand = wall[:14]
+        rivals = tuple(
+            Rival(s, tuple(wall[k : k + 7]))
+            for s, k in zip(("left", "top", "right"), (14, 21, 28))
+        )
+        # 同一牌山两次计算，轮换先后顺序以平衡缓存命中率。
+        for name, samples in list(results.items())[:: 1 if j % 2 else -1]:
+            left = replace(rivals[0], sideways=name == "横牌")
+            p = Position(
+                (left, *rivals[1:]), tuple(wall[35:42]), count=0, dealer="left"
+            )
+            cpu, start = process_time(), perf_counter()
+            d = strategy.decide(hand, strategy.SOUL, position=p, riichi=True)
+            samples.append(
+                (
+                    (perf_counter() - start) * 1000,
+                    (process_time() - cpu) * 1000,
+                    d.plan.mode,
+                )
+            )
+    for name, rows in results.items():
+        times, cpu, modes = zip(*rows)
+        print(
+            f"{name} {len(rows)} 副，单次 CPU 平均 {sum(cpu) / len(cpu):.2f} ms，"
+            f"耗时中位 {median(times):.2f} ms，P95 {quantiles(times, n=20)[-1]:.2f} ms，"
+            f"最大 {max(times):.2f} ms，{dict(Counter(modes))}"
+        )
+
+
 if __name__ == "__main__":
-    decisions()
-    draw_test()
+    import sys
+
+    if "--defense" in sys.argv:
+        defense()
+    else:
+        decisions()
+        draw_test()

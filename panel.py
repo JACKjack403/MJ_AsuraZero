@@ -426,6 +426,7 @@ class Panel:
                     "原版策略 · 门清立直",
                     "进阶策略 · 比较有效进张",
                     "高级策略 · 攻守判断与吃碰杠",
+                    "魂天 · 多巡推演、逐家分析与攻守判断",
                 )[LEVELS.index(self.level.get())]
             )
 
@@ -838,6 +839,7 @@ def main():
             ui._handle("web", ("off", "测试"))
             ui.mode_buttons[0].invoke()
             assert ui.mode.get() == "desktop" and ui.go.cget("state") == "normal"
+            assert len(ui.level_buttons) == len(LEVELS) == 4
             for button, name in zip(ui.level_buttons, LEVELS):
                 button.invoke()
                 assert ui.level.get() == name

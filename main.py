@@ -12,7 +12,7 @@ from handlayout import layout, bright_tiles
 from buttons import buttons, safe_to_skip, warmup
 from action_recovery import recover_special, remaining_tags
 import discard_priority
-from strategy import LEVELS, ORIGINAL, EXPERT
+from strategy import LEVELS, ORIGINAL, CALL_LEVELS
 from tactics import Tactics
 from turn_guard import Discard
 from countdown import Countdown
@@ -493,7 +493,7 @@ class Session:
         if t >= self.frozen_until:
             self.exchange_active = False
         status = v.switches(a)
-        desired = (True, True, self.level != EXPERT)
+        desired = (True, True, self.level not in CALL_LEVELS)
         missing = [i for i, (on, wanted) in enumerate(zip(status, desired)) if on != wanted]
         if not missing and (not self.switched):
             self.switched = True
@@ -521,7 +521,7 @@ class Session:
         if self.tactics:
             self.tactics.refresh(self, t)
             if (
-                self.level == EXPERT
+                self.level in CALL_LEVELS
                 and self.tactics.position
                 and "self" in self.tactics.position.retired
             ):
@@ -553,7 +553,7 @@ class Session:
             self.read_clock(a, t, "discard")
         self.gone = 0
         xs = self.tactics.layout(a) if self.tactics else layout(a)
-        opts = buttons(a, include_pon=True) if self.level == EXPERT else buttons(a)
+        opts = buttons(a, include_pon=True) if self.level in CALL_LEVELS else buttons(a)
         if "win" in opts:
             if t - self.last_special >= .3:
                 self.win(opts["win"])

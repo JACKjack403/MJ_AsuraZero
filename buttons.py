@@ -84,7 +84,7 @@ def _fonts():
                         mask = cv2.compare(rotated, 100, cv2.CMP_GE)
                         if not cv2.countNonZero(mask):
                             continue
-                        # 只在魂天鸣牌提示中细分，默认仍归入原先的 other。
+                        # 只在混天和魂天鸣牌提示中细分，默认仍归入原先的 other。
                         label = {"吃": "chi", "明杠": "open_kan", "加杠": "open_kan"}.get(
                             word.replace("槓", "杠"), key
                         )

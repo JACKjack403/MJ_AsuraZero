@@ -204,7 +204,7 @@ class Integration(TestCase):
             s.seen = s.playing = True
             s.grab = 0
             s.on_table = Mock(return_value=True)
-            main.v.switches.return_value = [True, True, level == ai.EXPERT, False]
+            main.v.switches.return_value = [True, True, level in ai.CALL_LEVELS, False]
             self.w.reset_mock()
             s.step(None, 10, 9.9)
             self.w.click.assert_called_once_with(19, 345)

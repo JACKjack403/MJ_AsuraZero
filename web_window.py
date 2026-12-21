@@ -13,7 +13,7 @@ import vision as v
 from buttons import buttons, safe_to_skip
 from action_recovery import BACK
 from room import score
-from strategy import EXPERT
+from strategy import CALL_LEVELS
 from web_session import VIEW, decode_view, emergency
 from window import SIZE, Halt, Interrupted, SceneChanged, _curve, _validate_point, click_plan
 
@@ -94,7 +94,7 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     if x == 19 and y in (284, 315, 345):
         i = (284, 315, 345).index(y)
         state = v.switches(frame)[i]
-        return state is not None and state != (True, True, match.level != EXPERT)[i]
+        return state is not None and state != (True, True, match.level not in CALL_LEVELS)[i]
     opts = buttons(frame, include_pon=True)
     if "win" in opts:
         return not right and _near(target, opts["win"])
@@ -106,7 +106,7 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
         return False
     # 移动期间提示可能切换，吃、碰、杠按钮也可能复用同一坐标。
     tactics = getattr(match, "tactics", None)
-    if tactics is not None and match.level == EXPERT:
+    if tactics is not None and match.level in CALL_LEVELS:
         call = tactics.pending_call
         if call or tactics.kan:
             expected = call.kind if call else "kan"
@@ -199,7 +199,7 @@ class WebWindow:
             return 0.25
         if not match.playing or match.turn is not None:
             return 0.09
-        return 0.135 if match.level == EXPERT else 0.22
+        return 0.135 if match.level in CALL_LEVELS else 0.22
 
     def _send(self, pt):
         self.check()

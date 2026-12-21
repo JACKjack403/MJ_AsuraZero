@@ -27,6 +27,7 @@ class Tactics:
     def new_round(self):
         self.river = []
         self.shown = []
+        self.melds = []
         self.custom_swap = {}
         self.pending_pon = {}
         self.position = None
@@ -67,6 +68,7 @@ class Tactics:
         self.decision = None
         self.last_read = -10
         self.declined = False
+        self.riichi_offer = None
 
     def end_call_turn(self):
         # 食替限制仅适用于鸣牌后的第一次出牌，与是否成功读取余牌无关。
@@ -74,7 +76,7 @@ class Tactics:
         self.blocked = ()
 
     def swap(self, frame, recommended):
-        if self.level != strategy.EXPERT:
+        if self.level not in strategy.CALL_LEVELS:
             return recommended
         xs = layout(frame, packed=(13, 14)) or layout(frame)
         if len(xs) not in (13, 14) or any(min(abs(x - r) for x in xs) > 4 for r in recommended):
@@ -91,7 +93,7 @@ class Tactics:
         return [x for x, label in zip(xs, labels) if self.custom_swap.get(x) == label]
 
     def response(self, s, frame, t, status):
-        if self.level != strategy.EXPERT or status[2] is not False or t - self.last_prompt < 0.4:
+        if self.level not in strategy.CALL_LEVELS or status[2] is not False or t - self.last_prompt < 0.4:
             return
         # 跳过按钮定位提示，优先和牌。等后台确认最新单张舍牌，不阻塞截图循环。
         opts = buttons(frame, include_pon=True)
@@ -171,6 +173,7 @@ class Tactics:
             self.claimed = self.pending_claim
             self.pending_claim = None
             self.shown.extend(call.meld)
+            self.melds.append((call.kind, call.meld))
             if call.kind == "pon":
                 self.pons.add(tiles._IDS[call.meld[0]])
             self.blocked = call.forbidden
@@ -187,6 +190,7 @@ class Tactics:
                 if not meld:
                     return []
                 self.shown.extend(meld)
+                self.melds.append(("pon", meld))
                 self.pons.add(tiles._IDS[meld[0]])
                 self.opened = True
                 self.after_pon = size
@@ -214,6 +218,12 @@ class Tactics:
             ):
                 return False
             self.pons.discard(tile)
+            for i, (kind, group) in enumerate(self.melds):
+                if kind == "pon" and tiles._IDS[group[0]] == tile:
+                    self.melds[i] = ("kakan", group + self.kan.meld)
+                    break
+        else:
+            self.melds.append((self.kan.kind, self.kan.meld))
         self.shown.extend(self.kan.meld)
         self.kan = None
         return True
@@ -252,6 +262,11 @@ class Tactics:
             self.partial = self.partial_xs = ()
             self.hand, self.xs = hand, tuple(xs)
             self.decision = None
+        if self.level == strategy.SOUL:
+            offer = "riichi" in opts and not self.declined
+            if offer != self.riichi_offer:
+                self.riichi_offer = offer
+                self.decision = None
         if self.declined:
             opts.pop("kan", None)
             opts.pop("riichi", None)
@@ -263,7 +278,7 @@ class Tactics:
                 self.shown,
                 self.pons,
                 self.position,
-                self.level == strategy.EXPERT,
+                self.level in strategy.CALL_LEVELS,
             )
             if not self.kan:
                 opts.pop("kan")
@@ -275,20 +290,24 @@ class Tactics:
                 not d
                 or d.shanten != 0
                 or not d.copies
-                or (self.level == strategy.EXPERT and d.furiten)
+                or (self.level in strategy.CALL_LEVELS and d.furiten)
                 or self._stay_silent(d)
             ):
+                if d and d.plan:
+                    s.log("soul_riichi", d.plan.summary())
                 opts.pop("riichi")
                 return self._pass(s, opts)
         return False
 
     def _stay_silent(self, d):
+        if self.level == strategy.SOUL and d.plan:
+            return not d.plan.declare
         p = self.position
         if not p:
             return False
         if p.scores and p.scores[-1] < 1000:
             return True
-        if self.level != strategy.EXPERT:
+        if self.level not in strategy.CALL_LEVELS:
             return False
         if p.threat >= 0.95 and d.danger > 0.7 and d.copies < 4:
             return True
@@ -322,6 +341,8 @@ class Tactics:
                 self.shown,
                 allowed,
                 sent=self.custom_swap.values(),
+                melds=tuple(self.melds),
+                riichi=self.riichi_offer,
                 position=self.position,
                 deep=deep,
             )
@@ -345,7 +366,9 @@ class Tactics:
             raise Halt("没有可选的出牌位置")
         deep = s.urgent is not True and perf_counter() - s.first < 1.0
         d = self._decision(deep=deep)
-        if d and d.index not in allowed:
+        if d and (d.index not in allowed or (
+            bright is not None and d.plan and not d.plan.declare
+        )):
             d = strategy.decide(
                 self.hand,
                 self.level,
@@ -353,10 +376,15 @@ class Tactics:
                 self.shown,
                 allowed,
                 sent=self.custom_swap.values(),
+                melds=tuple(self.melds),
+                riichi=True if bright is not None else self.riichi_offer,
+                locked=bright is not None,
                 position=self.position,
                 deep=deep,
             )
         if d:
+            if d.plan:
+                s.log("soul_defense", d.plan.summary())
             s.log(
                 "decision",
                 (
@@ -371,6 +399,8 @@ class Tactics:
                     self.position.opponents if self.position else None,
                 ),
             )
+            if d.forecast is not None:
+                s.log("soul", d.forecast.summary())
             return xs[d.index]
         known = [i for i in allowed if self.hand[i] != "?"]
         if not known:

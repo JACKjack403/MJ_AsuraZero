@@ -61,7 +61,7 @@ class TestWeb(unittest.TestCase):
         self.hotkey = self.key.start()
         self.addCleanup(self.key.stop)
 
-    def test_three_levels_and_two_games_never_use_desktop(self):
+    def test_four_levels_and_two_games_never_use_desktop(self):
         for level in strategy.LEVELS:
             events = Queue()
             with (

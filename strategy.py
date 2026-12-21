@@ -1,13 +1,19 @@
-"""混天和魂天的本地判断。按已知手牌和公开桌面估算，不假设能看到牌山。"""
+"""各档本地决策。按已知手牌和公开桌面估算，不假设能看到牌山。"""
 
 from dataclasses import dataclass, replace
 from itertools import combinations
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 import tiles
 from efficiency import shanten as distance
 
-ORIGINAL, STANDARD, EXPERT = LEVELS = ("浑天", "混天", "魂天")
+if TYPE_CHECKING:
+    from soul import Forecast
+    from soul_defense import Plan
+
+ORIGINAL, STANDARD, EXPERT, SOUL = LEVELS = ("昏天", "浑天", "混天", "魂天")
+CALL_LEVELS = (EXPERT, SOUL)
 # 只在东风战中使用。未知自风不计入确定有役的牌。
 VALUE_HONORS = (27, 31, 32, 33)
 NAMES = tuple(k for k in tiles._IDS if not k.startswith("0"))
@@ -83,6 +89,8 @@ class Decision:
     future: float = 0.0
     danger: float = 0.0
     fold: bool = False
+    forecast: "Forecast | None" = None
+    plan: "Plan | None" = None
 
 
 def shura_wait(live, furiten, opponents):
@@ -154,13 +162,17 @@ def _fold_candidate(scores, risks, low, position, hand, positions):
     )
 
 
-def decide(hand, level, river=(), shown=(), allowed=None, *, sent=(), position=None, deep=True):
+def decide(
+    hand, level, river=(), shown=(), allowed=None, *,
+    sent=(), position=None, deep=True, melds=(), riichi=None, locked=False,
+):
     """按手牌位置返回首选，allowed 可限制立直亮牌。读不全时交给调用者复读。"""
-    if level not in (STANDARD, EXPERT):
-        raise ValueError("需要混天或魂天策略")
+    if level not in LEVELS[1:]:
+        raise ValueError("需要浑天、混天或魂天策略")
     if len(hand) not in tiles._HAND_SIZES or not valid(hand):
         return None
-    deadline = perf_counter() + SEARCH_SECONDS
+    started = perf_counter()
+    deadline = started + SEARCH_SECONDS
     ids, counts = tiles._parse(hand)
     positions = {}
     for i in range(len(ids)) if allowed is None else allowed:
@@ -176,17 +188,23 @@ def decide(hand, level, river=(), shown=(), allowed=None, *, sent=(), position=N
     risks = (0.0,) * 34
     if position:
         past.update(tiles._IDS[x] for x in position.own + position.own_called if x in tiles._IDS)
-        risks = position.danger(counts, position.visible(river, shown))
+        if level != SOUL:
+            risks = position.danger(counts, position.visible(river, shown))
     scores = {i: distance(tiles._remove(counts, i), needed) for i in positions}
     low = min(scores.values())
     # 送出的三张不会再从牌山摸入，但对手仍可能打出供荣和。
     drawable = left
-    if level == EXPERT and sent:
+    if level in CALL_LEVELS and sent:
         # 送牌可能已在他家牌河或副露中现身，同种牌只减尚未解释的部分。
         sent_counts = tiles._parse(sent)[1]
         rivals = position.rivals if position else ()
         exposed = tiles._parse(x for r in rivals for row in (r.river, *r.groups) for x in row)[1]
         drawable = tuple(max(0, n - max(0, s - v)) for n, s, v in zip(left, sent_counts, exposed))
+    battle = None
+    if level == SOUL and position and position.active and position.opponents != 0:
+        from soul_defense import Battle
+
+        battle = Battle(position, hand, positions, scores, left, drawable, locked)
     if position and level == EXPERT:
         fold = _fold_candidate(scores, risks, low, position, hand, positions)
         if fold is not None and scores[fold] > low:
@@ -212,7 +230,7 @@ def decide(hand, level, river=(), shown=(), allowed=None, *, sent=(), position=N
         copies = sum(remaining[i] for i in outs)
         furiten = low == 0 and any(w == tile or w in past for w in outs)
         score = float(copies)
-        if level == EXPERT:
+        if level in CALL_LEVELS:
             if low == 0:
                 value = sum(left[w] * min(4, _value(_add(base, w), needed)) * 0.28 for w in outs)
                 unavailable = sum(left[i] - drawable[i] for i in outs)
@@ -229,7 +247,7 @@ def decide(hand, level, river=(), shown=(), allowed=None, *, sent=(), position=N
             if level == STANDARD and low == 0:
                 score = _wait_score(copies, furiten, position)
             premium = position.dora.count(tile)
-            score -= premium * (2.7 if level == EXPERT else 1.1)
+            score -= premium * (2.7 if level in CALL_LEVELS else 1.1)
             if low == 0:
                 score += 0.24 * sum(left[w] * position.dora.count(w) for w in outs)
             # 听牌且有好形时更敢推。领先、残局或距听牌较远时优先保点。
@@ -257,6 +275,13 @@ def decide(hand, level, river=(), shown=(), allowed=None, *, sent=(), position=N
 
     options.sort(key=key, reverse=True)
     top = options[0]
+    if level == SOUL:
+        from soul import select_discard
+
+        return select_discard(
+            hand, options, left, drawable, past, position, shown, melds, riichi,
+            deep=deep, started=started, battle=battle,
+        )
     if (
         not deep
         or level != EXPERT

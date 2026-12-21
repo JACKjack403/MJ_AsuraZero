@@ -1,4 +1,4 @@
-"""供混天和魂天使用的不可变牌桌快照，不跨线程传递画面或可变日志对象。"""
+"""供浑天、混天和魂天使用的不可变牌桌快照，不跨线程传递画面或可变日志对象。"""
 
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -35,6 +35,8 @@ class Rival:
     sideways: bool = False
     groups: tuple = ()
     called: tuple = ()
+    declaration: str | None = None
+    passed: tuple = ()
 
     @property
     def safe(self):
@@ -198,6 +200,7 @@ def snapshot(journal, button, last):
             any(t.sideways for t in journal.stable[s]),
             tuple(groups[s]),
             tuple(called[s]),
+            next((t.name for t in journal.stable[s] if t.sideways), None),
         )
         for s in OTHERS
     )
@@ -217,10 +220,53 @@ def snapshot(journal, button, last):
     )
 
 
+class PassHistory:
+    """只用连续可见、逐张确认的弃牌。下一次弃牌才证实上一次已通过。"""
+
+    def __init__(self):
+        self.rows = None
+        self.pending = None
+        self.passed = {s: set() for s in OTHERS}
+
+    def update(self, journal, position):
+        rows = {
+            s: tuple((t.name, t.sideways) for t in journal.stable[s])
+            for s in SEATS
+        }
+        previous = self.rows
+        self.rows = rows
+        changed = [s for s in SEATS if previous and previous[s] != rows[s]]
+        if changed:
+            s = changed[0]
+            row = rows[s]
+            if len(changed) != 1 or not row or row[:-1] != previous[s]:
+                # 牌河修正、缩短或同时更新，时间关系不再可靠。
+                self.pending = None
+                self.passed = {seat: set() for seat in OTHERS}
+            elif row[-1][0] not in IDS or journal.stable[s][-1].confidence < 0.88:
+                self.pending = None
+            else:
+                if self.pending:
+                    tile, seats = self.pending
+                    for seat in seats:
+                        self.passed[seat].add(tile)
+                seats = tuple(
+                    r.seat for r in position.active
+                    if r.seat != s and r.sideways and r.declaration in IDS
+                )
+                self.pending = row[-1][0], seats
+        return replace(position, rivals=tuple(
+            replace(r, passed=tuple(sorted(self.passed[r.seat])))
+            for r in position.rivals
+        ))
+
+
 class Feed:
     """后台写入完整快照后一次替换。前台不等待推理，不读磁盘。"""
 
-    def __init__(self):
+    def __init__(self, track_passes=False):
+        self.track_passes = track_passes
+        self.history = None
         self.latest = None
         self.valid_after = -1
         self.previous = None
@@ -232,7 +278,11 @@ class Feed:
         number = journal.round
         if not self.latest or self.latest[0] != number:
             self.previous = self.candidate = self.button = self.seen_dealer = None
+            self.history = None
+        elif elapsed - self.latest[1] > 0.85 or self.latest[1] <= self.valid_after:
+            self.history = None
         if reader.status != "visible" or journal.last_status != "visible":
+            self.history = None
             self.previous = self.candidate = self.seen_dealer = None
             self.latest = number, elapsed, None
             return
@@ -268,6 +318,12 @@ class Feed:
         if max(position.visible((), ())) > 4:
             self.previous = self.candidate = None
             position = None
+        if partial or position is None:
+            self.history = None
+        elif self.track_passes:
+            if self.history is None:
+                self.history = PassHistory()
+            position = self.history.update(journal, position)
         self.latest = number, elapsed, position
 
     def read(self, number, elapsed):
