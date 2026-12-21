@@ -17,7 +17,8 @@ class AlertTests(unittest.TestCase):
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
-        self.ui = panel.Panel(root)
+        with patch.object(panel, "load_account", return_value=None):
+            self.ui = panel.Panel(root)
         self.ui._lock(True)
         show = tk.Toplevel.deiconify
 

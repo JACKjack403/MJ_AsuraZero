@@ -25,7 +25,7 @@ LIGHT = "#eaf4ff"
 GREEN = "#087e69"
 RED = "#ba3849"
 MAX_GAMES = 99
-APP_TITLE = "AsuraZero · 账号预填版（缩放修复）"
+APP_TITLE = "AsuraZero · 修罗助手"
 
 
 def _sound():
@@ -788,8 +788,6 @@ def main():
     checking = "--self-check" in sys.argv
     if checking:
         root.withdraw()
-    elif "--minimized" in sys.argv:
-        root.iconify()
     ui = Panel(root)
     if "--web" in sys.argv and not checking:
         ui.mode.set("web")
