@@ -27,16 +27,21 @@ def exclusive():
         kernel.CloseHandle(W.HANDLE(handle))
 
 
-def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL):
+def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=None):
     if level not in LEVELS:
         raise ValueError("未知策略")
     if not isinstance(games, int) or not 1 <= games <= 99:
         raise ValueError("局数须为 1 到 99")
     with exclusive():
-        w = Window(stop, random_mouse=random_mouse)
         if stop.is_set():
             return
-        if not w.activate():
+        if web is None:
+            w = Window(stop, random_mouse=random_mouse)
+        else:
+            from web_window import WebWindow
+
+            w = WebWindow(web, stop, random_mouse=random_mouse)
+        if web is None and not w.activate():
             emit("status", "请在 15 秒内切至雀魂")
             limit = monotonic() + 15
             while not w.focused() and monotonic() < limit:
@@ -54,6 +59,8 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL):
                 "log", "等待你已匹配的牌桌。" if position == 1 else "正在检查续局弹窗，等待下一桌。"
             )
             s = Match(w, record, emit, level)
+            if web is not None:
+                w.match = s
             try:
                 if not s.run_game(position, games, stop):
                     return
@@ -61,3 +68,7 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL):
                 if s.awaiting_next or s.ended:
                     s.log("transition_error", f"{type(exc).__name__}: {exc}")
                 raise
+            finally:
+                if web is not None:
+                    w.match = None
+                    s.clear_forecast()

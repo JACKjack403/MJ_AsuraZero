@@ -10,3 +10,4 @@ pillow==11.3.0
 protobuf==7.37.1
 pyreadline3==3.6.1
 sympy==1.14.0
+playwright==1.66.1

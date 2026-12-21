@@ -23,10 +23,10 @@ LIGHT = "#eaf4ff"
 GREEN = "#087e69"
 RED = "#ba3849"
 MAX_GAMES = 99
-APP_TITLE = "修罗助手"
+APP_TITLE = "修罗助手 · 双模式"
 
 
-def _worker(games, record, stop, events, random_mouse, level):
+def _worker(games, record, stop, events, random_mouse, level, web=None):
 
     def emit(kind, value):
         events.put((kind, value))
@@ -34,10 +34,20 @@ def _worker(games, record, stop, events, random_mouse, level):
     try:
         from runner import run
 
-        if not stop.is_set():
+        if stop.is_set():
+            return
+        if web is None:
             run(games, record, stop, emit, random_mouse=random_mouse, level=level)
+        else:
+            from web_session import light_worker
+
+            with light_worker():
+                run(games, record, stop, emit, random_mouse=random_mouse, level=level, web=web)
     except Exception as exc:
-        emit("error", str(exc) or type(exc).__name__)
+        if web is not None and type(exc).__module__.startswith("playwright"):
+            emit("error", "网页已关闭、加载超时或连接中断，已停止。请检查专用浏览器。")
+        else:
+            emit("error", str(exc) or type(exc).__name__)
     finally:
         emit("finished", None)
 
@@ -48,7 +58,7 @@ class Panel:
         root.title(APP_TITLE)
         root.configure(bg=BG)
         (sw, sh) = (root.winfo_screenwidth(), root.winfo_screenheight())
-        self.scale = min(root.winfo_fpixels("1i") / 96, (sw - 48) / 884, (sh - 100) / 656)
+        self.scale = min(root.winfo_fpixels("1i") / 96, (sw - 48) / 900, (sh - 100) / 740)
         p = self.px
         self.pad = p(20)
         self.events = queue.Queue()
@@ -61,7 +71,13 @@ class Panel:
         self.record = tk.BooleanVar(value=False)
         self.random_mouse = tk.BooleanVar(value=True)
         self.level = tk.StringVar(value=ORIGINAL)
+        self.mode = tk.StringVar(value="desktop")
+        self.web = None
+        self.connection = "off"
+        self.health_pending = False
+        self.health_at = 0
         self._header()
+        self._mode_bar()
         self._footer()
         body = tk.Frame(root, bg=BG)
         body.pack(fill="both", expand=True, padx=self.pad, pady=self.pad)
@@ -76,7 +92,7 @@ class Panel:
         self.count.trace_add("write", self._preview)
         self._lock(False)
         self._write("请先在比赛场手动匹配「修罗之战」，再点击「开始」。")
-        self._write("运行期间请保持雀魂窗口在前台。", "hint")
+        self._mode_changed()
         root.update_idletasks()
         width = max(p(884), root.winfo_reqwidth())
         height = max(p(656), root.winfo_reqheight())
@@ -85,8 +101,8 @@ class Panel:
             f"{width}x{height}+{max(0, (sw - width) // 2)}+{max(0, (sh - height) // 2 - 24)}"
         )
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.bind("<F12>", lambda _: self.cancel())
-        root.bind("<Escape>", lambda _: self.cancel())
+        root.bind("<F12>", self._desktop_cancel)
+        root.bind("<Escape>", self._desktop_cancel)
         root.after(80, self._drain)
 
     def px(self, n):
@@ -157,6 +173,72 @@ class Panel:
         self.badge.pack(side="right")
         tk.Frame(self.root, bg=LINE, height=1).pack(fill="x")
 
+    def _mode_bar(self):
+        p = self.px
+        row = tk.Frame(self.root, bg=WHITE, padx=p(23), pady=p(10))
+        row.pack(fill="x")
+        self._label(row, "操作方式", 14, NAVY, True).pack(side="left", padx=(0, p(14)))
+        self.mode_buttons = []
+        for value, title in (("desktop", "客户端前台"), ("web", "网页版后台")):
+            item = tk.Radiobutton(
+                row, text=title, value=value, variable=self.mode, command=self._mode_changed,
+                indicatoron=False, bd=0, bg=BG, fg=NAVY, selectcolor="#a9d6ff",
+                activebackground=LIGHT, font=self.font(14, True), cursor="hand2",
+                highlightthickness=0, padx=p(15), pady=p(7),
+            )
+            item.pack(side="left")
+            self.mode_buttons.append(item)
+        self.web_button = self._button(row, "打开网页版雀魂", self._toggle_web)
+        self.web_button.pack(side="right")
+        self.web_status = self._label(row, "网页未连接", 13, MUTED)
+        self.web_status.pack(side="right", padx=p(12))
+        tk.Frame(self.root, bg=LINE, height=1).pack(fill="x")
+
+    def _desktop_cancel(self, _):
+        if self.mode.get() == "desktop":
+            self.cancel()
+
+    def _mode_changed(self):
+        web = self.mode.get() == "web"
+        self.key.configure(text="Ctrl + Alt + F12" if web else "F12")
+        self.key_hint.configure(text="停止网页操作    ·    可切换至其他游戏" if web
+                                else "立即停止    ·    切换到其他窗口也会停止")
+        self.status.configure(text=(
+            "打开专用网页，手动登录并匹配首局。切回面板开始，可遮挡网页，请勿最小化。"
+            if web else "手动匹配首局后开始。运行时请保持雀魂客户端在前台。"
+        ))
+        self._refresh_web()
+
+    def _refresh_web(self):
+        web = self.mode.get() == "web"
+        linked = self.connection == "ready"
+        pending = self.connection == "pending"
+        self.web_status.configure(
+            text={"off": "网页未连接", "ready": "●  网页已连接", "pending": "正在处理…"}[self.connection],
+            fg=GREEN if linked else MUTED,
+        )
+        self.web_button.configure(
+            text="关闭专用网页" if linked else "打开网页版雀魂",
+            state="normal" if not self.busy and not pending and (web or linked) else "disabled",
+        )
+        enabled = not self.busy and not pending and (not web or linked)
+        self.go.configure(state="normal" if enabled else "disabled", bg=BLUE if enabled else BG)
+
+    def _toggle_web(self):
+        if self.busy or self.connection == "pending":
+            return
+        if self.web is None:
+            from web_session import WebWorker
+
+            self.web = WebWorker(self.events)
+        closing = self.connection == "ready"
+        self.connection = "pending"
+        self._refresh_web()
+        if closing:
+            self.web.disconnect()
+        else:
+            self.web.connect()
+
     def _footer(self):
         row = tk.Frame(self.root, bg=BG)
         row.pack(side="bottom", fill="x", padx=self.pad, pady=(0, self.px(16)))
@@ -169,9 +251,9 @@ class Panel:
             highlightthickness=1,
         )
         key.pack(side="left")
-        self._label(row, "立即停止    ·    切换到其他窗口也会停止", 13, MUTED).pack(
-            side="left", padx=self.px(8)
-        )
+        self.key = key
+        self.key_hint = self._label(row, "", 13, MUTED)
+        self.key_hint.pack(side="left", padx=self.px(8))
         self._label(row, "无法确认画面时停止操作", 13, MUTED).pack(side="right")
 
     def _settings(self, box):
@@ -379,6 +461,7 @@ class Panel:
         self.busy = running
         for item in (
             self.entry,
+            *self.mode_buttons,
             *self.level_buttons,
             self.plus,
             self.minus,
@@ -388,13 +471,17 @@ class Panel:
             self.go,
         ):
             item.configure(state="disabled" if running else "normal")
-        self.go.configure(bg=BG if running else BLUE)
+        self._refresh_web()
         self.halt.configure(
             state="normal" if running else "disabled", bg="#fcebee" if running else BG
         )
 
     def start(self):
         if self.busy or self.closing:
+            return
+        web = self.mode.get() == "web"
+        if self.connection == "pending" or (web and self.connection != "ready"):
+            self._write("请先连接独立网页。", "hint")
             return
         games = self._amount()
         if not 1 <= games <= MAX_GAMES:
@@ -409,22 +496,15 @@ class Panel:
         for label in (self.latest, self.peak):
             label.configure(text="—", fg=NAVY)
         self.badge.configure(text="●  运行中", fg=GREEN, bg="#e2f6ef")
-        self.status.configure(text="正在检查雀魂窗口…")
-        self._write(f"任务已开始，目标 {games} 局，策略「{self.level.get()}」。", "ok")
+        mode = "网页版后台" if web else "客户端前台"
+        self.status.configure(text=f"正在检查{mode}…")
+        self._write(f"{mode} · 目标 {games} 局，策略「{self.level.get()}」。", "ok")
         self.stop = threading.Event()
-        threading.Thread(
-            target=_worker,
-            args=(
-                games,
-                self.record.get(),
-                self.stop,
-                self.events,
-                self.random_mouse.get(),
-                self.level.get(),
-            ),
-            name="task-worker",
-            daemon=False,
-        ).start()
+        args = (games, self.record.get(), self.stop, self.events, self.random_mouse.get(), self.level.get())
+        if web:
+            self.web.submit(_worker, *args)
+        else:
+            threading.Thread(target=_worker, args=args, name="task-worker", daemon=False).start()
 
     def cancel(self):
         if self.busy and (not self.stop.is_set()):
@@ -438,10 +518,18 @@ class Panel:
             self.closing = True
             self.cancel()
             return
+        if self.web:
+            self.web.shutdown()
         self.root.destroy()
 
     def _handle(self, kind, value):
-        if kind == "status" and (not self.stop.is_set()):
+        if kind == "web":
+            self.connection, message = value
+            self._refresh_web()
+            self._write(message, "ok" if self.connection == "ready" else "hint")
+        elif kind == "health":
+            self.health_pending = False
+        elif kind == "status" and (not self.stop.is_set()):
             self.status.configure(text=str(value))
         elif kind == "log":
             self._write(value)
@@ -480,8 +568,18 @@ class Panel:
             except (TypeError, ValueError) as exc:
                 self._write(str(exc), "error")
         if self.closing and (not self.busy):
-            self.root.destroy()
+            self.close()
             return
+        if self.web and self.connection == "ready":
+            if self.busy and self.mode.get() == "web":
+                from web_session import emergency
+
+                if emergency():
+                    self.cancel()
+            elif not self.health_pending and time.monotonic() >= self.health_at:
+                self.health_pending = True
+                self.health_at = time.monotonic() + 2
+                self.web.health()
         self.root.after(80, self._drain)
 
 
@@ -521,6 +619,15 @@ def main():
             assert ui.go.cget("text") == "开始" and (not ui.record.get())
             assert ui.random_mouse.get()
             assert ui.level.get() == ORIGINAL
+            assert ui.mode.get() == "desktop"
+            ui.mode_buttons[1].invoke()
+            assert ui.mode.get() == "web" and ui.go.cget("state") == "disabled"
+            assert ui.web_button.cget("state") == "normal"
+            ui._handle("web", ("ready", "测试"))
+            assert ui.go.cget("state") == "normal"
+            ui._handle("web", ("off", "测试"))
+            ui.mode_buttons[0].invoke()
+            assert ui.mode.get() == "desktop" and ui.go.cget("state") == "normal"
             for button, name in zip(ui.level_buttons, LEVELS):
                 button.invoke()
                 assert ui.level.get() == name
@@ -528,6 +635,7 @@ def main():
             assert not ui.random_mouse.get()
             ui._lock(True)
             assert all(b.cget("state") == "disabled" for b in ui.level_buttons)
+            assert all(b.cget("state") == "disabled" for b in ui.mode_buttons)
             assert ui.mouse.cget("state") == "disabled"
             ui._lock(False)
             assert ui.mouse.cget("state") == "normal"

@@ -62,6 +62,20 @@ def _curve(start, end, bounds):
         yield W.POINT(round(x), round(y)), duration / steps
 
 
+def click_plan(x, y, discard, random_mouse):
+    """在基准画面生成落点和时序，两个操作方式使用相同参数。"""
+    _validate_point(x, y)
+    settle, hold, pause = (0.11, 0.08, 0.105) if discard else (0.055, 0.057, 0.055)
+    if random_mouse:
+        radius = 7 if discard else 3
+        x = random.randint(max(1, x - radius), min(SIZE[0] - 1, x + radius))
+        y = random.randint(max(1, y - radius), min(SIZE[1] - 1, y + radius))
+        settle *= random.uniform(0.8, 1.4)
+        hold *= random.uniform(0.8, 1.3)
+        pause *= random.uniform(0.8, 1.3)
+    return x, y, settle, hold, pause
+
+
 class Window:
     def __init__(self, stop=None, *, random_mouse=True):
         self.stop = stop
@@ -178,15 +192,7 @@ class Window:
 
     def click(self, x, y, right=False, discard=False):
         u = self.u
-        settle, hold, pause = (0.11, 0.08, 0.105) if discard else (0.055, 0.057, 0.055)
-        if self.random_mouse:
-            _validate_point(x, y)
-            radius = 7 if discard else 3
-            x = random.randint(max(1, x - radius), min(SIZE[0] - 1, x + radius))
-            y = random.randint(max(1, y - radius), min(SIZE[1] - 1, y + radius))
-            settle *= random.uniform(0.8, 1.4)
-            hold *= random.uniform(0.8, 1.3)
-            pause *= random.uniform(0.8, 1.3)
+        x, y, settle, hold, pause = click_plan(x, y, discard, self.random_mouse)
         self.move(x, y, settle)
         (down, up) = (8, 16) if right else (2, 4)
         u.mouse_event(down, 0, 0, 0, 0)

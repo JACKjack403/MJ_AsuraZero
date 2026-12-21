@@ -301,9 +301,14 @@ class Match(Session):
             elif t - self.last_board > 90 or t - start > 2400:
                 self.snapshot(a, "unknown")
                 raise Halt("牌桌状态长时间没有更新，已停止")
-            if self.seen and t - self.shot_at > 1:
+            if self.record and self.seen and t - self.shot_at > 1:
                 self.snapshot(a)
             prev = t
+            if getattr(self.w, "web_mode", False) is True:
+                # 限制整轮频率，扣除抓图、推理耗时，不追补过期帧。
+                interval = self.w.interval(self, t)
+                stop.wait(max(0.01, interval - (perf_counter() - t)))
+                continue
             # 新策略在等待他家出牌时降低截屏频率，轮到自己再恢复。
             waiting = self.tactics and self.turn is None and not self.ended
             stop.wait(0.12 if not self.seen or waiting else 0.055)
