@@ -1,4 +1,4 @@
-"""修罗助手的牌桌操作。"""
+"""AsuraZero 的牌桌操作。"""
 
 import argparse
 import csv

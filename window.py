@@ -1,4 +1,4 @@
-"""修罗助手的屏幕输入输出。只使用可见前台客户区和标准鼠标事件。"""
+"""AsuraZero 的屏幕输入输出。只使用可见前台客户区和标准鼠标事件。"""
 
 import ctypes as C
 import random

@@ -1,4 +1,4 @@
-"""修罗助手。后台任务只经消息队列更新界面。"""
+"""AsuraZero 面板。后台任务只经消息队列更新界面。"""
 
 import ctypes
 import math
@@ -23,7 +23,7 @@ LIGHT = "#eaf4ff"
 GREEN = "#087e69"
 RED = "#ba3849"
 MAX_GAMES = 99
-APP_TITLE = "修罗助手 · 双模式"
+APP_TITLE = "AsuraZero · 修罗助手"
 
 
 def _worker(games, record, stop, events, random_mouse, level, web=None):

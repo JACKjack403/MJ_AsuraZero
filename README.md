@@ -1,6 +1,28 @@
-# 修罗助手 3.2 双模式副本
+# AsuraZero · 修罗助手
 
-此目录是独立副本。双击 **run.cmd** 启动，默认选中「客户端前台」和「浑天」。两种模式共用同一套策略、识别模型、牌河记录与随机鼠标算法。原目录的程序和测试浏览器均不需要启动。
+AsuraZero 是面向雀魂「修罗之战」的 Windows 麻将助手。它从牌桌画面识别手牌、牌河、副露和宝牌，提供三档[打牌策略](#选择策略)。客户端前台和网页版后台共用识别模型与决策代码。
+
+> [!WARNING]
+> 点击「开始」后，助手会实际操作对局。使用第三方自动对局工具有账号处罚风险。只想分析牌局时，可将截图拖到 `observe.cmd` 上[离线识别](#只读牌桌采集)。
+
+## 快速开始
+
+在 Windows x64 上安装 Git 和带 Tkinter 的 Python 3.10。网页版后台还需要 Google Chrome。在 PowerShell 中运行以下命令。
+
+```powershell
+git clone https://github.com/JACKjack403/MJ_AsuraZero.git
+cd MJ_AsuraZero
+py -3.10 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\check.cmd
+```
+
+离线检查通过后，双击 **run.cmd** 打开面板。默认模式为「客户端前台」，默认策略为「浑天」。两种模式都需要手动匹配首局。
+
+| 模式 | 开始前 | 停止操作 |
+| --- | --- | --- |
+| 客户端前台 | 进入首局，点击「开始」后切回游戏 | 按 F12、Esc 或切出游戏 |
+| [网页版后台](#网页版后台) | 在专用 Chrome 窗口进入首局，切回面板点击「开始」 | 点击「停止」或按住 Ctrl + Alt + F12 |
 
 ## 网页版后台
 
@@ -20,7 +42,6 @@
 
 - `.\check.cmd` 执行单元测试与隐藏面板自检，无需打开游戏。
 - `.\.venv\Scripts\python.exe tools\check_web.py` 启动无头 Chrome，在离线模拟页面逐档验证读牌、决策、移动、出牌、结算与计数。不会连接游戏或点击系统桌面。测试覆盖单局模拟，真实网页换牌、鸣牌、续局和前台游戏性能尚未实测。
-- Git 的 `original-copy` 指向初始快照，`desktop-strategy` 保存本次桌面策略更新，`web-background` 为合并后的双模式分支。两种模式使用相同的决策代码，独立目录 `mjmj-src` 后续的更改不会自动同步。
 
 ## 本机使用
 
@@ -28,7 +49,7 @@
 - **随机鼠标操作** 默认勾选。每次点击在目标附近随机取点，按 918 × 562 基准画面计算，出牌时横纵各偏移最多 7 像素，其他点击最多 3 像素。点击前等待、按住时长和松开后的停顿都会变化。移向目标和移开时使用随机弧线，起步和收尾较慢。取消勾选可恢复原来的直接移动、固定落点和固定点击时长。运行期间无法切换。
 - 在 PowerShell 进入本目录，运行 **.\check.cmd** 做离线检查。它先运行 tests 里的单元测试，再调用原程序自带的隐藏窗口自检。无需打开游戏。
 - 运行 `.\.venv\Scripts\python.exe benchmark.py` 可离线比较 200 副牌的纯决策耗时，以及固定随机种子的 240 副手牌在 12 巡内达到听牌或成和形的次数。后者只比较相同摸牌顺序下的舍牌，不含换牌、鸣牌、对手、图像识别或网络延迟，不能直接推断实战胜率。
-- 面板里的“开始”会启动真实操作。调试截图和日志保存在本副本的 out 目录，截图可能包含昵称。
+- 调试截图和日志保存在 `out/` 目录，截图可能包含昵称。该目录已加入 `.gitignore`。
 
 两个启动脚本仅在各自进程内通过 OPENCV_OPENCL_RUNTIME=disabled 关闭 OpenCV 的 OpenCL 运行时。OCR 沿用原有的 ONNX Runtime CPU 执行器。未更改系统电源或显卡配置。
 
@@ -107,18 +128,15 @@
 
 牌面用 m、p、s、z 分别表示万、筒、索、字。0 表示赤五，? 表示未知。手牌下标从 0 开始。可在 tests/test_offline.py 添加固定手牌用例，先运行 .\check.cmd 再检查界面。
 
-## 重建环境
+## 使用 uv 安装
 
-当前目录已配好独立的 .venv。源码快照不含虚拟环境。在 Windows x64 上解压快照后，可用 uv 和 Python 3.10 重建。本机 uv 位于用户目录的 .local\bin 下。
+已安装 uv 的用户也可以在仓库根目录执行以下命令。
 
 ```powershell
-$uv = "$HOME\.local\bin\uv.exe"
-& $uv venv --python 3.10 --no-project .venv
-& $uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+uv venv --python 3.10 --no-project .venv
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 .\check.cmd
 ```
-
-也可使用带 tkinter 的 Python 3.10 通过 venv 和 pip 安装同一份 requirements.txt。依赖清单记录本次验证的版本，原发行包没有提供完整依赖锁文件。
 
 ## 还原与验证范围
 
