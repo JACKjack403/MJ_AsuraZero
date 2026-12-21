@@ -12,6 +12,7 @@ import tkinter as tk
 import winsound
 from tkinter import ttk
 from strategy import LEVELS, ORIGINAL
+from login_fill import Account, load_account, save_account
 
 BG = "#f3f6fa"
 WHITE = "#ffffff"
@@ -24,7 +25,7 @@ LIGHT = "#eaf4ff"
 GREEN = "#087e69"
 RED = "#ba3849"
 MAX_GAMES = 99
-APP_TITLE = "AsuraZero · 修罗助手"
+APP_TITLE = "AsuraZero · 账号预填版"
 
 
 def _sound():
@@ -88,6 +89,8 @@ class Panel:
         self.level = tk.StringVar(value=ORIGINAL)
         self.mode = tk.StringVar(value="desktop")
         self.web = None
+        self.account = None
+        self.remember = False
         self.connection = "off"
         self.health_pending = False
         self.health_at = 0
@@ -106,6 +109,12 @@ class Panel:
         self._details(info)
         self.count.trace_add("write", self._preview)
         self._lock(False)
+        if "--self-check" not in sys.argv:
+            try:
+                self.account = load_account()
+                self.remember = self.account is not None
+            except Exception:
+                self._write("无法读取 Windows 凭据，请检查网页账号设置或手动登录。", "hint")
         self._write("请先在比赛场手动匹配「修罗之战」，再点击「开始」。")
         self._mode_changed()
         root.update_idletasks()
@@ -207,6 +216,8 @@ class Panel:
         self.web_button.pack(side="right")
         self.web_status = self._label(row, "网页未连接", 13, MUTED)
         self.web_status.pack(side="right", padx=p(12))
+        self.account_button = self._button(row, "网页账号", self._account_dialog)
+        self.account_button.pack(side="right")
         tk.Frame(self.root, bg=LINE, height=1).pack(fill="x")
 
     def _desktop_cancel(self, _):
@@ -219,7 +230,8 @@ class Panel:
         self.key_hint.configure(text="停止网页操作    ·    可切换至其他游戏" if web
                                 else "立即停止    ·    切换到其他窗口也会停止")
         self.status.configure(text=(
-            "打开专用网页，手动登录并匹配首局。切回面板开始，可遮挡网页，请勿最小化。"
+            ("打开网页后请保持浏览器在前台，填好后自行点击「进入游戏」。"
+             if self.account else "可先设置「网页账号」自动填写，或直接打开网页手动登录。")
             if web else "手动匹配首局后开始。运行时请保持雀魂客户端在前台。"
         ))
         self._refresh_web()
@@ -227,22 +239,122 @@ class Panel:
     def _refresh_web(self):
         web = self.mode.get() == "web"
         linked = self.connection == "ready"
-        pending = self.connection == "pending"
+        filling = self.connection == "filling"
+        pending = self.connection in ("pending", "filling")
         self.web_status.configure(
-            text={"off": "网页未连接", "ready": "●  网页已连接", "pending": "正在处理…"}[self.connection],
+            text={"off": "网页未连接", "ready": "●  网页已连接", "pending": "正在处理…",
+                  "filling": "等待登录页…"}[self.connection],
             fg=GREEN if linked else MUTED,
         )
+        self.account_button.configure(
+            text="网页账号 · 已设置" if self.account else "网页账号",
+            state="disabled" if self.busy or pending else "normal",
+        )
         self.web_button.configure(
-            text="关闭专用网页" if linked else "打开网页版雀魂",
-            state="normal" if not self.busy and not pending and (web or linked) else "disabled",
+            text="取消填写" if filling else "关闭专用网页" if linked else "打开网页版雀魂",
+            state="normal" if filling or (not self.busy and not pending and (web or linked)) else "disabled",
         )
         enabled = not self.busy and not pending and (not web or linked)
         self.go.configure(state="normal" if enabled else "disabled", bg=BLUE if enabled else BG)
+
+    def _account_dialog(self):
+        if self.busy or self.connection not in ("off", "ready"):
+            return
+        win = tk.Toplevel(self.root, bg=WHITE)
+        win.withdraw()
+        win.title("AsuraZero · 网页账号")
+        win.transient(self.root)
+        win.resizable(False, False)
+        p = self.px
+        box = tk.Frame(win, bg=WHITE, padx=p(24), pady=p(22))
+        box.pack(fill="both")
+        self._label(box, "登录时自动填写", 19, NAVY, True).pack(anchor="w")
+        self._label(box, "仅用于新打开的雀魂国际中文服网页，由你点击「进入游戏」。",
+                    13, MUTED).pack(anchor="w", pady=(p(6), p(18)))
+
+        def field(label, hidden=False):
+            self._label(box, label, 14, NAVY, True).pack(anchor="w")
+            border = tk.Frame(box, bg=BG, highlightbackground=LINE, highlightthickness=1)
+            border.pack(fill="x", pady=(p(5), p(14)))
+            entry = tk.Entry(border, bg=BG, fg=NAVY, font=self.font(15), bd=0,
+                             show="●" if hidden else "", exportselection=False)
+            entry.pack(fill="x", padx=p(10), pady=p(9))
+            entry.bind("<FocusIn>", lambda _: border.configure(highlightbackground=BLUE))
+            entry.bind("<FocusOut>", lambda _: border.configure(highlightbackground=LINE))
+            return entry
+
+        email = field("邮箱")
+        password = field("密码 · 邮箱不变时可留空沿用" if self.account else "密码", True)
+        if self.account:
+            email.insert(0, self.account.email)
+        remember = tk.BooleanVar(win, value=self.remember)
+        tk.Checkbutton(box, text="在这台电脑上记住账号和密码", variable=remember,
+                       font=self.font(14), bg=WHITE, fg=TEXT, activebackground=WHITE,
+                       highlightthickness=0, bd=0).pack(anchor="w")
+        self._label(box, "勾选后保存到 Windows 凭据管理器，取消勾选并保存后仅本次有效。",
+                    12, MUTED, wraplength=p(390), justify="left").pack(anchor="w", pady=p(5))
+        note = self._label(box, "", 13, RED, wraplength=p(390), justify="left")
+        note.pack(anchor="w", pady=(0, p(9)))
+        buttons = tk.Frame(box, bg=WHITE)
+        buttons.pack(fill="x")
+
+        def close(*_):
+            password.delete(0, "end")
+            win.destroy()
+
+        def apply(clear=False, launch=False):
+            if clear:
+                account = None
+            else:
+                name, secret = email.get().strip(), password.get()
+                if not secret and self.account and self.account.email == name:
+                    secret = self.account.password
+                try:
+                    account = Account(name, secret)
+                except ValueError as exc:
+                    note.configure(text=str(exc))
+                    return
+            persist = account is not None and remember.get()
+            try:
+                if persist or self.remember or clear:
+                    save_account(account if persist else None)
+            except Exception:
+                note.configure(text="无法修改 Windows 凭据，原设置未变更。")
+                return
+            self.account, self.remember = account, persist
+            close()
+            if launch:
+                self.mode.set("web")
+            self._mode_changed()
+            message = "已清除网页账号。" if clear else "已设置网页账号，下次打开专用网页时自动填写。"
+            self._write(message)
+            if launch and self.connection == "off":
+                self._toggle_web()
+
+        if self.account:
+            self._button(buttons, "清除账号", lambda: apply(clear=True), RED, WHITE).pack(side="left")
+        if self.connection == "off":
+            self._button(buttons, "保存并打开网页", lambda: apply(launch=True),
+                         WHITE, BLUE).pack(side="right")
+        self._button(buttons, "保存", apply).pack(side="right", padx=p(8))
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", close)
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 2
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        win.deiconify()
+        win.grab_set()
+        (password if self.account else email).focus_set()
 
     def _toggle_web(self):
         if self.busy or self.connection == "pending":
             return
         self._dismiss()
+        if self.connection == "filling":
+            self.web.skip_fill.set()
+            self.web_button.configure(state="disabled", text="正在取消…")
+            return
         if self.web is None:
             from web_session import WebWorker
 
@@ -253,7 +365,7 @@ class Panel:
         if closing:
             self.web.disconnect()
         else:
-            self.web.connect()
+            self.web.connect(self.account)
 
     def _footer(self):
         row = tk.Frame(self.root, bg=BG)
@@ -547,7 +659,7 @@ class Panel:
         if self.busy or self.closing:
             return
         web = self.mode.get() == "web"
-        if self.connection == "pending" or (web and self.connection != "ready"):
+        if self.connection in ("pending", "filling") or (web and self.connection != "ready"):
             self._write("请先连接独立网页。", "hint")
             return
         games = self._amount()
@@ -598,6 +710,8 @@ class Panel:
                 self.connection = "off"
                 self._attention(message, running=self.busy and self.mode.get() == "desktop")
             self._refresh_web()
+            if self.mode.get() == "web" and not self.busy:
+                self.status.configure(text=message)
             self._write(message, "ok" if self.connection == "ready" else "hint")
         elif kind == "health":
             self.health_pending = False
@@ -674,7 +788,12 @@ def main():
     checking = "--self-check" in sys.argv
     if checking:
         root.withdraw()
+    elif "--minimized" in sys.argv:
+        root.iconify()
     ui = Panel(root)
+    if "--web" in sys.argv and not checking:
+        ui.mode.set("web")
+        ui._mode_changed()
     if checking:
         try:
             import runner

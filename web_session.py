@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from ctypes import wintypes as W
 from queue import Queue
+from threading import Event
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -159,12 +160,15 @@ class WebWorker:
     def __init__(self, events: Queue):
         self.events = events
         self.browser = Browser()
+        self.skip_fill = Event()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shura-web")
 
     def _state(self, state, message):
         self.events.put(("web", (state, message)))
 
-    def connect(self):
+    def connect(self, account=None):
+        self.skip_fill.clear()
+
         def task():
             try:
                 self.browser.open()
@@ -172,7 +176,25 @@ class WebWorker:
                 detail = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
                 self._state("error", f"无法打开网页，请检查 Chrome、依赖和网络。{detail}")
             else:
-                self._state("ready", "网页已打开。请手动登录并匹配修罗首局，切回面板后开始。")
+                message = "网页已打开。请手动登录并匹配修罗首局，切回面板后开始。"
+                if account is not None:
+                    from login_fill import autofill
+
+                    self._state("filling", "正在等待邮箱登录页，请保持网页在前台。")
+                    try:
+                        filled = autofill(self.browser.page, account, self.skip_fill)
+                    except Exception:
+                        # 浏览器异常可能含输入框信息，不能传入界面或日志。
+                        filled = False
+                    if not self.browser.alive():
+                        self.browser.close()
+                        self._state("off", "专用网页已关闭。")
+                        return
+                    message = (
+                        "已填写邮箱和密码。请在网页点击「进入游戏」，手动匹配首局。"
+                        if filled else "已停止自动填写，请在网页核对并手动登录。"
+                    )
+                self._state("ready", message)
 
         self.pool.submit(task)
 
@@ -208,5 +230,6 @@ class WebWorker:
         self.pool.submit(fn, *args, self.browser)
 
     def shutdown(self):
+        self.skip_fill.set()
         self.pool.submit(self.browser.close)
         self.pool.shutdown(wait=False)
