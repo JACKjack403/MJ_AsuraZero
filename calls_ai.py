@@ -1,0 +1,183 @@
+"""魂天鸣牌。只执行客户端已提供且能唯一确定组合的操作。"""
+
+from dataclasses import dataclass
+
+import strategy as ai
+import tiles
+
+IDS = tiles._IDS
+
+
+@dataclass(frozen=True)
+class Call:
+    kind: str
+    meld: tuple
+    rest: tuple
+    forbidden: tuple = ()
+
+
+def yaku(c, shown, honors, waits=()):
+    """检查能保留的役牌、断幺或染手路线。赤五、宝牌本身不能提供役。"""
+    seen = tiles._parse(shown)[1]
+    if any(seen[i] >= 3 or c[i] >= 3 for i in honors):
+        return True
+    present = {i for i, n in enumerate(c) if n or seen[i]} | set(waits)
+    if not present.intersection(tiles._ORPHANS):
+        return True
+    return len({i // 9 for i in present if i < 27}) <= 1
+
+
+def candidates(hand, shown, honors, banned, allowed):
+    legal = [i for i in allowed if IDS.get(hand[i]) not in banned]
+    if not shown or not ai.valid(hand):
+        return legal
+    ids, c = tiles._parse(hand)
+    lines = []
+    for i in legal:
+        after = tiles._remove(c, ids[i])
+        if not yaku(after, shown, honors):
+            continue
+        need = (len(hand) - 2) // 3
+        if ai.distance(after, need) == 0:
+            waits = ai._outs(after, need, 0, ())
+            if not yaku(after, shown, honors, waits):
+                continue
+        lines.append(i)
+    return lines or legal
+
+
+def _chi(hand, tile):
+    if tile >= 27:
+        return None
+    ids, _ = tiles._parse(hand)
+    options = []
+    for i in range(tile - 2, tile + 1):
+        if i // 9 != (i + 2) // 9 or i < 0:
+            continue
+        used = [x for x in range(i, i + 3) if x != tile]
+        if not all(x in ids for x in used):
+            continue
+        # 有多种顺子或赤五选择会弹出二级菜单。
+        if any(len({v for v in hand if IDS[v] == x}) > 1 for x in used):
+            return None
+        banned = [tile]
+        if i == tile and tile % 9 < 6:
+            banned.append(tile + 3)
+        if i + 2 == tile and tile % 9 >= 3:
+            banned.append(tile - 3)
+        options.append(([ids.index(x) for x in used], tuple(banned)))
+    return options[0] if len(options) == 1 else None
+
+
+def _can_kan(position):
+    if not position:
+        return True
+    return (
+        position.threat < 0.75
+        and len(position.indicators) < 5
+        and not (position.lead > 7500 and position.opponents == 1)
+    )
+
+
+def response(hand, opts, position, river, shown):
+    if not position or not position.last or len(hand) not in (13, 10, 7, 4) or not ai.valid(hand):
+        return None
+    seat, code, _ = position.last
+    if seat in position.retired or seat == "self" or code not in IDS or position.opponents == 0:
+        return None
+    ids, c = tiles._parse(hand)
+    tile = IDS[code]
+    if c[tile] >= 4:
+        return None
+    need = (len(hand) - 1) // 3
+    before = ai.distance(c, need)
+    after_table = position.without_last()
+    matches = [i for i, x in enumerate(ids) if x == tile]
+    options = []
+    if "pon" in opts and len(matches) == 2:
+        options.append(("pon", matches, (tile,)))
+    if "chi" in opts and seat == "left":
+        seq = _chi(hand, tile)
+        if seq:
+            options.append(("chi", *seq))
+    if "kan" in opts and len(matches) == 3 and _can_kan(position):
+        options.append(("kan", matches, ()))
+    best = None
+    for kind, picks, banned in options:
+        meld = tuple(hand[i] for i in picks) + (code,)
+        rest = tuple(x for i, x in enumerate(hand) if i not in picks)
+        exposed = tuple(shown) + meld
+        if kind == "kan":
+            base = tiles._parse(rest)[1]
+            depth = ai.distance(base, need - 1)
+            if depth != 0 or not yaku(base, exposed, position.honors):
+                continue
+            left = ai._stock(base, river, exposed, after_table)
+            outs = ai._outs(base, need - 1, depth, left)
+            # 原本就听牌时，只在不损失原听口且有确定役时允许大明杠。
+            if before == 0 and not set(ai._outs(c, need, 0, left)).issubset(outs):
+                continue
+            past = {IDS[x] for x in (*river, *position.own, *position.own_called) if x in IDS}
+            live = sum(left[w] for w in outs)
+            if (
+                live < 3
+                or past.intersection(outs)
+                or not yaku(base, exposed, position.honors, outs)
+            ):
+                continue
+            score = live
+        else:
+            if before <= 0:
+                continue
+            allowed = candidates(rest, exposed, position.honors, banned, range(len(rest)))
+            d = ai.decide(
+                rest, ai.EXPERT, river, exposed, allowed, position=after_table, deep=False
+            )
+            if not d or d.fold or d.shanten >= before or d.shanten > 1 or d.furiten or not d.copies:
+                continue
+            base = tiles._parse(rest[: d.index] + rest[d.index + 1 :])[1]
+            if not yaku(base, exposed, position.honors, d.outs if not d.shanten else ()):
+                continue
+            if position.threat >= 0.77 and (d.shanten or d.danger > 0.39 or d.copies < 3):
+                continue
+            if d.shanten and (d.copies < 5 or (position.opponents == 1 and position.lead > 7500)):
+                continue
+            score = d.score - 20 * d.shanten
+        if best is None or score > best[0]:
+            best = score, Call(kind, meld, rest, banned)
+    return best[1] if best else None
+
+
+def own_kan(hand, river, shown, pons, position, expert):
+    """返回唯一可执行的暗杠或加杠。补牌后再将对应牌计入已公开集合。"""
+    if not ai.valid(hand) or not _can_kan(position):
+        return None
+    ids, c = tiles._parse(hand)
+    added = set(ids).intersection(pons)
+    if c.count(4) + len(added) != 1:
+        return None
+    if not added:
+        name = ai.concealed_kan(hand, river, shown, position)
+        if not name:
+            return None
+        take = [x for x in hand if IDS[x] == IDS[name]]
+        rest = tuple(x for x in hand if IDS[x] != IDS[name])
+        return Call("ankan", tuple(take), rest)
+    if not expert or not position or len(hand) not in (11, 8, 5, 2):
+        return None
+    tile = next(iter(added))
+    if c[tile] != 1:
+        return None
+    base = tiles._remove(c, tile)
+    need = (len(hand) - 2) // 3
+    depth = ai.distance(base, need)
+    if depth > 1 or depth > min(ai.distance(tiles._remove(c, x), need) for x in set(ids)):
+        return None
+    left = ai._stock(c, river, shown, position)
+    waits = ai._outs(base, need, depth, left)
+    if not sum(left[w] for w in waits):
+        return None
+    if depth == 0 and not yaku(base, shown, position.honors, waits):
+        return None
+    idx = ids.index(tile)
+    return Call("kakan", (hand[idx],), tuple(hand[:idx]) + tuple(hand[idx + 1 :]))
