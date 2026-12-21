@@ -1,11 +1,13 @@
 """仅在本地模拟牌桌上运行三档策略。离线 Chrome，页面只包含生成的像素。"""
 
 import base64
+import json
 import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Timer
+from time import perf_counter, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -22,7 +24,7 @@ import runner
 import vision
 from strategy import EXPERT, LEVELS
 from web_session import CHROME_ARGS, VIEW, ViewportCapture, light_worker
-from web_window import HEIGHT, TOP
+from web_window import HEIGHT, TOP, WebWindow, normalize
 from window import SIZE, load
 
 
@@ -51,7 +53,7 @@ def notification(title, hint="", button=""):
     return np.asarray(im)[:, :, ::-1].copy()
 
 
-def scene(level, interruptions=False):
+def scene(level, interruptions=False, partial=False, urgent=False):
     table = np.full((SIZE[1], SIZE[0], 3), (60, 100, 30), np.uint8)
     stamp(table, "table", 17, 92)
     stamp(table, "toggle", 7, 271)
@@ -59,10 +61,28 @@ def scene(level, interruptions=False):
     for y in [315] if level == EXPERT else [315, 345]:
         table[y - 5 : y + 6, 12:26] = table[279:290, 12:26]
     hand = ["1m", "2m", "3m", "4m", "5m", "7m", "7m", "1p", "2p", "3p", "6s", "7s", "9s", "9s"]
-    for x, name in zip(vision.SLOTS, hand):
-        stamp(table, "tiles/" + name, x - 22, 469)
-        table[467:469, x - 20 : x + 20] = 170
-        table[469:540, x - 22] = 60
+
+    def with_hand(tiles):
+        frame = table.copy()
+        if len(tiles) == 13:
+            frame[263:273, 439:478] = (60, 100, 30)
+        for x, name in zip(vision.SLOTS, tiles):
+            stamp(frame, "tiles/" + name, x - 22, 469)
+            frame[467:469, x - 20 : x + 20] = 170
+            frame[469:540, x - 22] = 60
+        return frame
+
+    remaining = [screen(with_hand(hand[:i] + hand[i+1:])) for i in range(len(hand))]
+    table = with_hand(hand)
+    if urgent:
+        im = Image.fromarray(table[:, :, ::-1])
+        d = ImageDraw.Draw(im)
+        d.text((754, 432), "1", "white", font=ImageFont.truetype("arialbd.ttf", 56), anchor="rs")
+        d.text((759, 432), "+20", "#ffd43b", font=ImageFont.truetype("arialbd.ttf", 32), anchor="ls")
+        table = np.asarray(im)[:, :, ::-1].copy()
+    if partial:
+        x = vision.SLOTS[7]
+        table[482:530, x - 15 : x + 15] = (45, 60, 80)
     finish = np.zeros_like(table)
     stamp(finish, "view_record", 840, 76)
     if interruptions:
@@ -86,18 +106,27 @@ def scene(level, interruptions=False):
     return f"""<!doctype html><style>body{{margin:0}}</style>
     <img id="table" src="data:image/png;base64,{screen(table)}">
     <script>
+    (()=>{{
+    const remaining = {json.dumps(remaining)};
+    const centers = {json.dumps([int(x*VIEW[0]/SIZE[0]) for x in vision.SLOTS])};
     window.moves=0; window.actions=[];
     document.onmousemove=()=>moves++;
     document.onclick=e=>{{
+      window.clickedAt = performance.now();
       actions.push([e.clientX,e.clientY]);
-      if(e.clientY>=615 && e.clientY<=660)
-        document.getElementById('table').src="data:image/png;base64,{screen(finish)}";
+      if(e.clientY>=615 && e.clientY<=660){{
+        const i = centers.findIndex(x=>Math.abs(e.clientX-x)<=12);
+        const img = document.getElementById('table');
+        img.src = "data:image/png;base64," + remaining[i];
+        setTimeout(()=>img.src="data:image/png;base64,{screen(finish)}", 900);
+      }}
     }};
+    }})();
     </script>"""
 
 
-def exercise(page, level, capture, interruptions=False):
-    page.set_content(scene(level, interruptions))
+def exercise(page, level, capture, interruptions=False, partial=False, urgent=False):
+    page.set_content(scene(level, interruptions, partial, urgent))
 
     def check():
         if page.url != "about:blank":
@@ -114,12 +143,23 @@ def exercise(page, level, capture, interruptions=False):
 
     timer = Timer(12, stop.set)
     timer.start()
+    start = page.evaluate("performance.now()")
     try:
-        runner.run(1, False, stop, emit, web=web, level=level)
+        runner.run(1, False, stop, emit, web=web, level=level, show_pointer=True)
     finally:
         timer.cancel()
     moves, actions = page.evaluate("[moves, actions]")
     print(level, "网页移动", moves, "模拟出牌", actions, flush=True)
+    if not interruptions:
+        elapsed = (page.evaluate("clickedAt") - start) / 1000
+        print("含初次接入到点击，%.2f 秒" % elapsed, "遮挡一张" if partial else "完整手牌")
+        if sum(k == "latency" for k, _ in trace) != 1:
+            raise RuntimeError(f"出牌后未能唯一确认余牌 {trace}")
+        if urgent:
+            summary = json.loads((runner.OUT / "tasks.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            events = (runner.OUT / summary["run"] / "events.csv").read_text(encoding="utf-8-sig")
+            assert "('discard', 1, 20, True)" in events, events
+            print("已识别 1 + 20 并触发加速")
     if interruptions:
         if len(actions) != 3 or trace.count(("completed", 1)) != 1:
             raise RuntimeError(str(trace))
@@ -134,6 +174,69 @@ def exercise(page, level, capture, interruptions=False):
         or min(abs(actions[0][0] - x * VIEW[0] / SIZE[0]) for x in vision.SLOTS) > 12
     ):
         raise RuntimeError(str(trace))
+
+
+def check_pointer(page, capture):
+    page.set_content(scene(EXPERT))
+    page.evaluate("document.getElementById('table').decode()")
+    web = SimpleNamespace(page=page, check=lambda: None, capture=capture)
+    window = WebWindow(web, Event(), show_pointer=True)
+    clean = window.frame()
+    try:
+        window.move(460, 320)
+        visible = normalize(capture())
+        assert np.any(visible[315:355, 455:495] != clean[315:355, 455:495])
+        assert page.evaluate("document.elementFromPoint(580,410).id") == "table"
+        assert np.array_equal(window.frame(), clean)
+        window.pointer.arm()
+        page.mouse.click(580, 410)
+        assert page.evaluate("actions.length") == 1
+        assert np.array_equal(window.frame(), clean)
+    finally:
+        window.pointer.close()
+    assert not page.locator("html > div[aria-hidden=true]").count()
+    print("网页指针可见，鼠标穿透，取图与原图逐像素相同。")
+
+
+def check_exchange(page, capture):
+    frame = np.full((562, 918, 3), (60, 100, 30), np.uint8)
+    for key, x, y in (("table", 17, 92), ("toggle", 7, 271),
+                      ("exchange", 373, 336), ("zero", 425, 357)):
+        stamp(frame, key, x, y)
+    for y in [315, 345]:
+        frame[y-5:y+6, 12:26] = frame[279:290, 12:26]
+    for x in vision.SLOTS[:3]:
+        stamp(frame, "tag", x-15, 451)
+    initial = screen(frame)
+    stamp(frame, "chosen", 425, 357)
+    stamp(frame, "exchange_ok", 578, 391)
+    finish = np.zeros_like(frame)
+    stamp(finish, "view_record", 840, 76)
+    page.set_content(f"""<style>body{{margin:0}}</style>
+        <img id="view" src="data:image/png;base64,{initial}">
+        <script>
+        window.actions=[];
+        document.onclick=e=>{{
+          actions.push([e.clientX,e.clientY,performance.now()-window.start]);
+          if(actions.length===3) view.src="data:image/png;base64,{screen(frame)}";
+          if(actions.length===4) view.src="data:image/png;base64,{screen(finish)}";
+        }};
+        </script>""")
+    page.evaluate("view.decode()")
+    page.evaluate("window.start=performance.now()")
+    stop = Event()
+    timer = Timer(10, stop.set)
+    timer.start()
+    try:
+        web = SimpleNamespace(page=page, check=lambda: None, capture=capture)
+        runner.run(1, False, stop, lambda *_: None, web=web, show_pointer=True)
+    finally:
+        timer.cancel()
+    actions = page.evaluate("actions")
+    assert len(actions) == 4, actions
+    for (x, y, _), (cx, cy) in zip(actions, [(x, 503) for x in vision.SLOTS[:3]] + [(618, 414)]):
+        assert abs(x - cx * VIEW[0] / SIZE[0]) < 7 and abs(y - TOP - cy * HEIGHT / SIZE[1]) < 7
+    print("换牌三次选择及一次确认，共 %.2f 秒" % (actions[-1][2] / 1000))
 
 
 def main():
@@ -155,9 +258,20 @@ def main():
             page.evaluate("() => new Promise(done => requestAnimationFrame(done))")
             assert page.evaluate("[innerWidth,innerHeight,devicePixelRatio,viewChanges]") == [*VIEW, 1, 0]
             print("连续 12 帧均为 1152 × 720，视口变化 0 次。")
-            with patch("main.OUT", Path(tmp)), patch("runner.Window", side_effect=AssertionError):
+            check_pointer(page, capture)
+            def paced_capture():
+                start = perf_counter()
+                png = capture()
+                sleep(max(0, 0.16 - (perf_counter() - start)))
+                return png
+
+            with (patch("main.OUT", Path(tmp)), patch("runner.OUT", Path(tmp)),
+                  patch("runner.Window", side_effect=AssertionError)):
                 for level in LEVELS:
-                    exercise(page, level, capture)
+                    exercise(page, level, paced_capture)
+                exercise(page, EXPERT, paced_capture, partial=True)
+                exercise(page, EXPERT, paced_capture, urgent=True)
+                check_exchange(page, paced_capture)
                 exercise(page, EXPERT, capture, interruptions=True)
         finally:
             browser.close()

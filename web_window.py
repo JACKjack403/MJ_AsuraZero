@@ -1,6 +1,7 @@
 """网页截图和输入。只操作专用 page，绝不回退到桌面输入。"""
 
 from ctypes.wintypes import POINT
+import random
 from time import monotonic
 
 import cv2
@@ -9,11 +10,12 @@ import numpy as np
 import end_text
 import rematch
 import vision as v
-from buttons import buttons
+from buttons import buttons, safe_to_skip
+from action_recovery import BACK
 from room import score
 from strategy import EXPERT
 from web_session import VIEW, decode_view, emergency
-from window import SIZE, Halt, Interrupted, _curve, _validate_point, click_plan
+from window import SIZE, Halt, Interrupted, SceneChanged, _curve, _validate_point, click_plan
 
 # 用实测牌面上沿 y=593 对齐读牌模板 (约 y=468)，鼠标走相反映射。
 TOP = 9
@@ -40,7 +42,7 @@ def is_lobby(frame):
     return score(frame, "friend", 566, 353, 16) > 0.54
 
 
-def allowed(match, frame, target, discard=False, right=False):
+def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     """移动后在新帧确认目标。大厅、断线页和无法辨认的遮罩默认无操作。"""
     if match is None or is_lobby(frame):
         return False
@@ -76,9 +78,12 @@ def allowed(match, frame, target, discard=False, right=False):
     if not match.on_table(frame):
         return False
     if discard:
-        return y == 502 and 55 <= x <= 860 and v.own(frame) and not v.exchange(frame)
+        return (y == 502 and 55 <= x <= 860 and v.own(frame) and not v.exchange(frame)
+                and verify is not None and verify(frame))
     if y == 503:
         return x in match.tags and v.exchange(frame) and not v.exchange_waiting(frame)
+    if target == BACK:
+        return bool(match.declared) and verify is not None and not right and v.own(frame)
     if (
         target == (618, 414)
         and not right
@@ -91,8 +96,14 @@ def allowed(match, frame, target, discard=False, right=False):
         state = v.switches(frame)[i]
         return state is not None and state != (True, True, match.level != EXPERT)[i]
     opts = buttons(frame, include_pon=True)
+    if "win" in opts:
+        return not right and _near(target, opts["win"])
+    if "uncertain" in opts:
+        return False
+    if _near(target, opts.get("skip")):
+        return safe_to_skip(opts)
     if right:
-        return _near(target, opts.get("skip")) and "win" not in opts
+        return False
     # 移动期间提示可能切换，吃、碰、杠按钮也可能复用同一坐标。
     tactics = getattr(match, "tactics", None)
     if tactics is not None and match.level == EXPERT:
@@ -106,7 +117,7 @@ def allowed(match, frame, target, discard=False, right=False):
 class WebWindow:
     web_mode = True
 
-    def __init__(self, browser, stop, *, random_mouse=True):
+    def __init__(self, browser, stop, *, random_mouse=True, show_pointer=False):
         self.browser = browser
         self.stop = stop
         self.random_mouse = random_mouse
@@ -115,6 +126,13 @@ class WebWindow:
         self.last = None
         self.changed = self.sampled = 0.0
         self.bad_frames = 0
+        self.pointer = None
+        self.urgent = False
+        self.next_idle = None
+        if show_pointer:
+            from web_pointer import Pointer
+
+            self.pointer = Pointer(browser.page)
 
     def check(self):
         if self.stop.is_set() or emergency():
@@ -132,6 +150,8 @@ class WebWindow:
 
         self.check()
         try:
+            if self.pointer:
+                self.pointer.hide()
             raw = self.browser.capture()
         except CaptureTimeout as exc:
             self.check()
@@ -158,6 +178,8 @@ class WebWindow:
         from playwright.sync_api import TimeoutError as NavigationTimeout
 
         self.check()
+        if self.pointer:
+            self.pointer.close()
         try:
             self.browser.page.reload(wait_until="commit", timeout=5000)
         except NavigationTimeout:
@@ -187,10 +209,18 @@ class WebWindow:
         self.pos = self.browser.last_position = pt
 
     def move(self, x, y, settle=0.025):
+        self.next_idle = None
         dest = point(x, y)
+        if self.pointer:
+            self.check()
+            self.pointer.arm()
         if self.random_mouse:
             deadline = monotonic()
-            for pt, delay in _curve(self.pos, dest, BOUNDS):
+            # 换牌与出牌的移动保留弧线，减少额外帧等待。
+            speed = 1.8 if 495 <= y <= 509 or (x, y) == (792, 356) else 1.0
+            if self.urgent:
+                speed = 5.0
+            for pt, delay in _curve(self.pos, dest, BOUNDS, speed):
                 self._send(pt)
                 deadline += delay
                 # 浏览器已花在移动上的时间从等待中扣除。
@@ -198,25 +228,75 @@ class WebWindow:
         self._send(dest)
         self._wait(settle)
 
-    def click(self, x, y, right=False, discard=False, *, notice=None):
+    def idle_motion(self, frame, t):
+        """用本轮已经核验的画面，偶尔短距离移动。没有后台定时器、截图或点击。"""
+        m = self.match
+        if (
+            not self.random_mouse or not m or not m.seen or not m.playing
+            or m.last_board != t or m.turn is not None or t < m.frozen_until
+            or m.ended or m.awaiting_next or m.recovering is not None
+            or m.animation_since is not None or m.notice or m.wait_hint
+            or v.own(frame) or v.exchange(frame)
+        ):
+            self.next_idle = None
+            return
+        now = monotonic()
+        if self.next_idle is None:
+            self.next_idle = now + random.uniform(1.6, 5.5)
+        if now < self.next_idle:
+            return
+        self.next_idle = None
+        if m.tactics and (
+            m.tactics.prompt_since is not None or m.tactics.pending_call
+            or m.tactics.pending_pon or m.tactics.kan
+        ):
+            return
+        if end_text.dialog_bounds(frame) or buttons(frame, include_pon=True):
+            return
+        # 右侧桌面，避开手牌、头像、开关和操作按钮。偶尔原地多停一会儿。
+        if random.random() < 0.22:
+            return
+        x, y = random.randint(644, 772), random.randint(246, 351)
+        self.move(x, y, settle=0)
+        self.next_idle = monotonic() + random.uniform(1.1, 6.5)
+
+    def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
         target = (int(x), int(y))
         if not self.match or not (self.match.seen or self.match.awaiting_next):
             raise Halt("未确认修罗对局，禁止点击")
-        px, py, settle, hold, pause = click_plan(*target, discard, self.random_mouse)
+        px, py, settle, hold, pause = click_plan(*target, discard, self.random_mouse,
+                                                 urgent=self.urgent)
         self.move(px, py, settle)
         fresh = self.frame()
+        if exchange and (
+            target != (618, 414) or not v.selected(fresh) or v.exchange_waiting(fresh)
+        ):
+            return False
         if notice is not None:
             if right or discard or end_text.notice(fresh) != (notice, target):
                 return False
-        elif not allowed(self.match, fresh, target, discard, right):
+        elif not allowed(self.match, fresh, target, discard, right, verify=verify) or (
+            verify is not None and not discard and not verify(fresh)
+        ):
             if fresh[::8, ::8].max() < 15:
                 raise Interrupted("操作时网页黑屏，已取消本次点击")
             if end_text.notice(fresh):
                 raise Interrupted("操作时出现前景通知，已取消本次点击")
+            if self.match.playing and not self.match.ended and not end_text.dialog_bounds(fresh):
+                if v.round_ok(fresh) or v.result_page(fresh) or (
+                    not v.controls(fresh)
+                    and v.scene_moved(getattr(self.match, "scene", None), v.scene_sample(fresh))
+                ):
+                    raise SceneChanged("画面切换，取消待执行操作")
+            if verify is not None and self.match.on_table(fresh):
+                return False
             raise Halt("网页目标已变化，已取消本次点击并停止。请检查牌桌")
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
+        if self.pointer:
+            self.pointer.arm()
+            self.check()
         mouse.down(button="left")
         try:
             self._wait(hold)

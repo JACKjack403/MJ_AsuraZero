@@ -8,6 +8,7 @@ from window import OUT, Window, Halt
 from series import Match
 from buttons import warmup
 from strategy import LEVELS, ORIGINAL
+from diagnostics import task_log
 
 
 @contextmanager
@@ -27,12 +28,12 @@ def exclusive():
         kernel.CloseHandle(W.HANDLE(handle))
 
 
-def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=None):
+def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=None, show_pointer=False):
     if level not in LEVELS:
         raise ValueError("未知策略")
     if not isinstance(games, int) or not 1 <= games <= 99:
         raise ValueError("局数须为 1 到 99")
-    with exclusive():
+    with task_log(OUT, games, level, web is not None, stop) as state, exclusive():
         if stop.is_set():
             return
         if web is None:
@@ -40,7 +41,7 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
         else:
             from web_window import WebWindow
 
-            w = WebWindow(web, stop, random_mouse=random_mouse)
+            w = WebWindow(web, stop, random_mouse=random_mouse, show_pointer=show_pointer)
         if web is None and not w.activate():
             emit("status", "请在 15 秒内切至雀魂")
             limit = monotonic() + 15
@@ -51,6 +52,7 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
         w.check()
         warmup()
         for position in range(1, games + 1):
+            state.update(position=position, stage="checking", session=None)
             if stop.is_set():
                 return
             w.check()
@@ -59,16 +61,22 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
                 "log", "等待你已匹配的牌桌。" if position == 1 else "正在检查续局弹窗，等待下一桌。"
             )
             s = Match(w, record, emit, level)
+            state.update(session=s, stage="playing" if position == 1 else "rematch")
             if web is not None:
                 w.match = s
             try:
                 if not s.run_game(position, games, stop):
                     return
-            except Exception as exc:
-                if s.awaiting_next or s.ended:
-                    s.log("transition_error", f"{type(exc).__name__}: {exc}")
-                raise
             finally:
+                if s.ended or s.awaiting_next:
+                    state["stage"] = "settlement" if s.ended else "rematch"
+                elif s.recovering is not None:
+                    state["stage"] = "recovery"
+                else:
+                    state["stage"] = "playing" if s.seen else "waiting"
+                s.clear_forecast()
                 if web is not None:
                     w.match = None
-                    s.clear_forecast()
+                    if w.pointer:
+                        w.pointer.close()
+        state["stage"] = "completed"

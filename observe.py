@@ -33,6 +33,9 @@ KINDS = {"chi": "吃", "pon": "碰", "daiminkan": "大明杠", "kakan": "加杠"
 
 def summary(data, confirmed=None):
     for seat, name in SEAT_NAMES.items():
+        if seat in data.get("obscured", ()):
+            print(f"{name}  特效遮挡，暂缓读取")
+            continue
         row = data["seats"][seat]
         names = [
             tile_name(t) + ("（横）" if i in row["sideways"] else "")
@@ -95,6 +98,7 @@ def live(folder):
         if vision.exchange(frame):
             if not exchanging and saw_board:
                 number += 1
+                reader = TableReader()
             exchanging = True
             data = None
         else:

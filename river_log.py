@@ -1,9 +1,11 @@
-"""牌河观察记录。单向消费画面，任何识别结果都不会发送给策略。"""
+"""牌河观察记录。校验连续帧后向策略提供快照。"""
 
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from diagnostics import background_error
 
 from river import LABELS, SEATS
 from table_history import TableHistory
@@ -52,6 +54,11 @@ def _key(row):
     return tuple((t.name, t.sideways) for t in row)
 
 
+def _over_limit(rivers):
+    counts = Counter(_normal(t.name) for row in rivers.values() for t in row if t.name != "?")
+    return any(n > 4 for n in counts.values())
+
+
 class Journal:
     def __init__(self, folder):
         self.folder = Path(folder)
@@ -63,6 +70,8 @@ class Journal:
         self.table = TableHistory()
         self.previous_table = None
         self.repeats = {}
+        self.slot_repeats = {}
+        self.obscured = set()
 
     def _event(self, kind, elapsed, **info):
         record = {"round": self.round, "seconds": round(elapsed, 3), "event": kind, **info}
@@ -77,12 +86,19 @@ class Journal:
             self.table = TableHistory()
             self.previous_table = None
             self.repeats.clear()
+            self.slot_repeats.clear()
             self._event("round_start", elapsed)
             self.last_status = None
         status = status or ("visible" if rivers is not None else "unavailable")
+        observed = rivers
+        if rivers is not None and _over_limit(rivers):
+            # 原始误读留作诊断，不能累计确认帧或沿用旧快照。
+            status = "inconsistent"
+            rivers = None
         changed = status != self.last_status
         if rivers is None:
             table = None
+        self.obscured = set((table or {}).get("obscured", ()))
         if table != self.previous_table:
             changed = True
             self.previous_table = table
@@ -94,14 +110,28 @@ class Journal:
                 self._event(status, elapsed)
             self.previous = {}
             self.repeats.clear()
+            self.slot_repeats.clear()
         else:
+            if self.last_status == "inconsistent" and not self.previous:
+                status = "rechecking"
+            candidate = {s: row.copy() for s, row in self.stable.items()}
+            changes = []
             for seat, row in rivers.items():
+                if seat in self.obscured:
+                    # 遮挡不是空牌河。该家暂停计票，保留已经确认的牌。
+                    self.repeats.pop(seat, None)
+                    self.slot_repeats.pop(seat, None)
+                    continue
                 before = self.previous.get(seat)
-                self.repeats[seat] = (
-                    self.repeats.get(seat, 0) + 1
-                    if before is not None and _key(before) == _key(row)
-                    else 1
-                )
+                # 末张消失按长度计数，牌面修正则逐格计数，避免新舍牌打断旧格复核。
+                same_length = before is not None and len(before) == len(row)
+                self.repeats[seat] = self.repeats.get(seat, 0) + 1 if same_length else 1
+                votes = self.slot_repeats.get(seat, ())
+                old_keys = _key(before or ())
+                self.slot_repeats[seat] = [
+                    votes[i] + 1 if i < len(votes) and old_keys[i] == key else 1
+                    for i, key in enumerate(_key(row))
+                ]
                 if before is None or _key(before) != _key(row):
                     self._event(
                         "observed",
@@ -112,40 +142,25 @@ class Journal:
                         confidence=[t.confidence for t in row],
                     )
                     changed = True
-                if before is None:
-                    continue
-                stable = self.stable[seat]
-                # 闪光、横幅或手部动画可能让旧牌被暂时读成另一张。
-                # 修改已知牌或删去末张之前要求更长的连续稳定画面。
-                if len(row) < len(stable) - 1:
-                    continue
-                if self.repeats[seat] < 4 and (
-                    len(row) < len(stable)
-                    or any(
-                        a.name != "?"
-                        and b.name != "?"
-                        and (a.name, a.sideways) != (b.name, b.sideways)
-                        for a, b in zip(stable, row)
-                    )
-                ):
-                    continue
-                # 按位置核对，后续摸打不阻塞前面格子的确认。短时遮挡不抹去旧结果。
-                for i, (a, b) in enumerate(zip(before, row)):
-                    if (a.name, a.sideways) != (b.name, b.sideways):
-                        break
+                stable = candidate[seat]
+                if len(row) < len(stable) - 1 and self.repeats[seat] < 4:
+                    status = "rechecking"
+                for i, b in enumerate(row):
+                    if i > len(stable):
+                        break  # 不跳过尚未确认的空位追加新牌
                     if i < len(stable) and (
                         b.name == "?"
                         or (stable[i].name, stable[i].sideways) == (b.name, b.sideways)
                     ):
                         continue
                     old = stable[i].name if i < len(stable) else None
+                    if self.slot_repeats[seat][i] < (4 if old not in (None, "?") else 2):
+                        continue
                     if old is None:
                         stable.append(b)
                     else:
                         stable[i] = b
-                    self._event(
-                        "added" if old is None else "corrected",
-                        elapsed,
+                    info = dict(
                         seat=seat,
                         position=i + 1,
                         tile=b.name,
@@ -154,24 +169,30 @@ class Journal:
                         confidence=b.confidence,
                         tsumogiri=None,
                     )
-                    changed = True
+                    changes.append(("added" if old is None else "corrected", info))
                 # 舍牌可能被拿走。保留已观察事件，不能仅从消失推定由谁吃碰。
-                if len(before) == len(row) == len(stable) - 1 and _key(before) == _key(row) == _key(
-                    stable[:-1]
-                ):
-                    self._event(
-                        "shorter", elapsed, seat=seat, removed=[t.name for t in stable[len(row) :]]
-                    )
+                if len(row) < len(stable) and self.repeats[seat] >= 4:
+                    removed = [t.name for t in stable[len(row) :]]
+                    changes.append(("shorter", {"seat": seat, "removed": removed}))
                     del stable[len(row) :]
+            # 不同位置独立确认，旧值和新值合并后仍须满足四张上限。
+            if _over_limit(candidate):
+                status = "inconsistent"
+            else:
+                self.stable = candidate
+                for kind, info in changes:
+                    self._event(kind, elapsed, **info)
                     changed = True
-            self.previous = rivers
+            self.previous = {s: row for s, row in rivers.items() if s not in self.obscured}
+        if status != self.last_status:
+            changed = True
         self.last_status = status
         if changed or self.last_written is None:
             snapshot = {
                 "round": self.round,
                 "seconds": round(elapsed, 3),
                 "status": status,
-                "observed": describe(rivers, table) if rivers is not None else None,
+                "observed": describe(observed, table) if observed is not None else None,
                 "confirmed": describe(self.stable, self.table.confirmed),
             }
             tmp = self.folder / "rivers.tmp"
@@ -192,7 +213,17 @@ class Observer:
         self.job = None
         self.next_at = 0
         self.failed = False
+        self.invalid_frames = 0
+        self.last_effect = None
         self.feed = None
+        self.recheck = False
+
+    def recalibrate(self, elapsed):
+        # 主线程只设置标志，已有识别任务结束后再在工作线程丢弃旧坐标。
+        self.recheck = True
+        self.last_effect = None
+        if self.feed is not None:
+            self.feed.valid_after = elapsed
 
     def connect(self, tactics):
         if tactics is not None:
@@ -201,24 +232,39 @@ class Observer:
             self.feed = Feed()
             tactics.feed = self.feed
 
-    def _process(self, frame, number, elapsed):
+    def _process(self, frame, number, elapsed, recheck=False):
         try:
             # 不同小局的画面可能被缩放到同一尺寸，计分盘对齐也不代表宝牌框对齐。
             if self.journal.round is not None and number != self.journal.round:
                 self.reader = TableReader(shura=True)
+            elif recheck:
+                self.reader.recalibrate()
+            had_board = self.reader.board is not None
             rivers = self.reader.read(frame)
+            # 全屏演出有时完全盖住计分盘。仅在原有定位刚丢失时提示一次，
+            # 主循环仍须结合画面运动确认转场，避免冷启动或静止弹窗反复延长等待。
+            if self.reader.status == "effect" or (had_board and self.reader.status == "unavailable"):
+                self.last_effect = number, elapsed
             self.journal.update(number, elapsed, rivers, self.reader.extra, self.reader.status)
             if self.feed is not None:
                 self.feed.publish(self.journal, frame, self.reader, elapsed)
+            self.invalid_frames = (
+                self.invalid_frames + 1 if self.journal.last_status == "inconsistent" else 0
+            )
+            if self.invalid_frames >= 3:
+                self.reader = TableReader(shura=True)
+                self.invalid_frames = 0
         except Exception as exc:  # noqa: BLE001 观察任务故障不得终止主循环
             self.failed = True
+            background_error(self.journal.folder, "river", exc)
             self.emit("attention", f"牌河记录暂停，原任务继续运行。{exc}")
 
     def offer(self, frame, number, elapsed):
         if self.failed or elapsed < self.next_at or (self.job and not self.job.done()):
             return
         self.next_at = elapsed + 0.25
-        self.job = self.worker.submit(self._process, frame, number, elapsed)
+        self.job = self.worker.submit(self._process, frame, number, elapsed, self.recheck)
+        self.recheck = False
 
     def close(self):
         self.worker.shutdown(wait=True)

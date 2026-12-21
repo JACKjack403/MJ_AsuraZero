@@ -12,10 +12,12 @@ import numpy as np
 
 _DIR = Path(__file__).with_name("samples")
 _WORDS = {
-    "kan": ("杠", "槓", "暗杠"),
+    "kan": ("杠", "槓", "暗杠", "暗槓"),
     "riichi": ("立直",),
     "win": ("和", "自摸", "荣和", "榮和"),
-    "other": ("吃", "碰", "确定", "取消", "跳过", "确认", "明杠", "加杠", "拔北"),
+    "skip": ("跳过", "跳過"),
+    "confirm": ("确认", "確認", "确定", "確定"),
+    "other": ("吃", "碰", "取消", "明杠", "加杠", "明槓", "加槓", "拔北"),
 }
 
 
@@ -83,7 +85,9 @@ def _fonts():
                         if not cv2.countNonZero(mask):
                             continue
                         # 只在魂天鸣牌提示中细分，默认仍归入原先的 other。
-                        label = {"吃": "chi", "明杠": "open_kan", "加杠": "open_kan"}.get(word, key)
+                        label = {"吃": "chi", "明杠": "open_kan", "加杠": "open_kan"}.get(
+                            word.replace("槓", "杠"), key
+                        )
                         groups[len(word)].append((label, _vector(mask, len(word))))
     result = {}
     for n, items in groups.items():
@@ -116,13 +120,13 @@ def _read(crop, *, calls=False):
         ink = _ink(crop, cutoff)
         (x, y, w, h) = cv2.boundingRect(ink)
         if (
-            not (21 <= h <= 39 and 28 <= w <= 83)
+            not (20 <= h <= 39 and 20 <= w <= 86)
             or abs(x + w / 2 - crop.shape[1] / 2) > 8
             or abs(y + h / 2 - crop.shape[0] / 2) > 8
             or (not 0.12 < cv2.countNonZero(ink) / (w * h) < 0.78)
         ):
             continue
-        n = 1 if w < 51 else 2
+        n = 1 if w < 1.48 * h else 2
         group = _fonts().get(n)
         if not group:
             continue
@@ -141,22 +145,55 @@ def _read(crop, *, calls=False):
         return top
 
 
+def _glyphs(crop):
+    ink = _ink(crop, 178)
+    x, y, w, h = cv2.boundingRect(ink)
+    return (h >= 13 and w >= 12 and abs(x + w/2 - crop.shape[1]/2) <= 19
+            and abs(y + h/2 - crop.shape[0]/2) <= 11 and cv2.countNonZero(ink) >= 55)
+
+
+def _word(crop):
+    from end_text import _read as recognize
+
+    text, confidence = next(iter(recognize([crop])))
+    if confidence >= .83:
+        return {"自摸": "win", "和": "win", "荣和": "win", "立直": "riichi",
+                "吃": "chi", "碰": "pon", "杠": "kan", "暗杠": "kan",
+                "明杠": "kan", "加杠": "kan", "跳过": "skip"}.get(text)
+
+
+def safe_to_skip(opts):
+    # “跳过”独自可见时，不能由缺字推断没有和牌。
+    return ("skip" in opts and not {"win", "uncertain"}.intersection(opts)
+            and bool({"chi", "pon", "kan", "riichi"}.intersection(opts)))
+
+
 def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
     if not isinstance(a, np.ndarray) or a.shape != (562, 918, 3) or a.dtype != np.uint8:
         return {}
     (value, (x, y)) = _match(cv2.cvtColor(a[383:447, 550:688], cv2.COLOR_BGR2GRAY), "skip")
     if value < 0.73:
-        return {}
-    x += 550
-    y += 383
+        region = a[385:441, 551:675]
+        if not _glyphs(region):
+            return {}
+        ix, iy, w, h = cv2.boundingRect(_ink(region, 178))
+        if not (33 <= w <= 90 and 18 <= h <= 41):
+            return {}
+        x, y = 551 + ix + w//2, 385 + iy + h//2
+        crop = a[y-24:y+26, x-50:x+50]
+        if _read(crop) != "skip" and _word(crop) != "skip":
+            return {}
+    else:
+        x += 550
+        y += 383
     result = {"skip": (x, y)}
     for index in range(1, 4):
         cx = x - 137 * index
         crop = a[y - 24 : y + 26, cx - 50 : cx + 50]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         pon_score = _match(gray, "pon")[0]
-        if pon_score >= 0.68:
-            if include_pon and pon_score >= 0.82:
+        if pon_score >= 0.82:
+            if include_pon:
                 result["pon"] = (cx, y)
             continue
         scores = {key: _match(gray, key)[0] for key in ("kan", "riichi", "win", "ron", "tsumo")}
@@ -165,7 +202,9 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
         if scores[name] < 0.76:
             name = _read(crop, calls=include_pon)
         elif scores[name] - scores[second] < 0.05:
-            continue
-        if name in ("kan", "riichi", "win") or (include_pon and name == "chi"):
+            name = None
+        if name not in ("kan", "riichi", "win", "chi", "pon") and _glyphs(crop):
+            name = _word(crop) or "uncertain"
+        if name in ("kan", "riichi", "win", "uncertain") or (include_pon and name in ("chi", "pon")):
             result[name] = (cx, y)
     return result

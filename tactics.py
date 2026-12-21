@@ -7,7 +7,7 @@ import calls_ai
 import strategy
 import tiles
 from buttons import buttons
-from discard_priority import reader
+from discard_priority import _merge_reads, reader
 from faces import crops
 from handlayout import layout
 from window import Halt
@@ -61,10 +61,17 @@ class Tactics:
 
     def reset_turn(self):
         self.hand = ()
+        self.partial = ()
+        self.partial_xs = ()
         self.xs = ()
         self.decision = None
         self.last_read = -10
         self.declined = False
+
+    def end_call_turn(self):
+        # 食替限制仅适用于鸣牌后的第一次出牌，与是否成功读取余牌无关。
+        self.after_pon = 0
+        self.blocked = ()
 
     def swap(self, frame, recommended):
         if self.level != strategy.EXPERT:
@@ -90,6 +97,7 @@ class Tactics:
         opts = buttons(frame, include_pon=True)
         if "skip" not in opts:
             self.prompt_since = None
+            s.read_clock(frame, t, None)
             return
         if self.pending_pon or self.pending_call:
             if t - self.last_prompt < 1.2:
@@ -97,19 +105,22 @@ class Tactics:
             self.pending_pon = {}
             self.pending_call = None
         if s.turn is not None:
-            s.finish_turn()
+            s.finish_turn(frame)
         if "win" in opts:
             self.last_prompt = t
             self.prompt_since = None
-            s.act(*opts["win"])
-            s.log("win")
+            s.win(opts["win"])
+            return
+        s.read_clock(frame, t, "call")
+        if "uncertain" in opts or set(opts) == {"skip"}:
             return
         if self.prompt_since is None:
             self.prompt_since = t
         if not s.riichi_active and {"chi", "pon", "kan"}.intersection(opts):
             p = self.position
             fresh = p and p.last and self.prompt_since - s.zero - 0.48 <= p.last[2] <= t - s.zero
-            if self.feed is not None and not fresh and t - self.prompt_since < 1.1:
+            if (self.feed is not None and not fresh and s.urgent is not True
+                    and t - self.prompt_since < 0.85):
                 return
             xs = layout(frame, packed=(13, 10, 7, 4))
             if xs and fresh:
@@ -136,8 +147,10 @@ class Tactics:
         # 左键只点已识别的跳过，避免右键在提示消失后摸切。
         self.last_prompt = t
         self.prompt_since = None
-        s.w.click(*opts["skip"])
-        s.log("skip")
+        if s.skip(opts["skip"]):
+            s.log("skip")
+        else:
+            self.last_prompt = -10
 
     def layout(self, frame):
         if self.pending_call:
@@ -214,23 +227,29 @@ class Tactics:
             return False
         if s.riichi_active and "kan" not in opts:
             # 修罗宣言牌放铳后可能没有足够点数立直。正常立直会自动摸切。
-            if t - s.turn < 1.2:
+            if t - s.turn < 0.9:
                 return True
             s.riichi_active = False
             s.log("riichi_recheck", "仍需手动出牌")
-        if t - s.turn < 0.12:
+        if t - s.turn < 0.12 and s.urgent is not True:
             return True
         if not self.matches(xs):
             if t - self.last_read < 0.12:
                 return True
             self.last_read = t
             hand = _read(frame, xs)
+            if self.partial and len(xs) == len(self.partial_xs) and all(
+                abs(x - y) <= 3 for x, y in zip(xs, self.partial_xs)
+            ):
+                hand = _merge_reads(self.partial, hand)
             if not strategy.valid(hand):
-                if t - s.turn < 1.5:
+                self.partial, self.partial_xs = hand, tuple(xs)
+                if t - s.turn < (0.24 if s.urgent is True else 0.65):
                     return True
-                if hand.count("?") > 2 or "?" not in hand:
+                if hand.count("?") > 2 or "?" not in hand or max(tiles._parse(hand)[1]) > 4:
                     raise Halt("无法确认手牌，已停止以免误打")
                 s.log("partial_read", hand)
+            self.partial = self.partial_xs = ()
             self.hand, self.xs = hand, tuple(xs)
             self.decision = None
         if self.declined:
@@ -251,7 +270,7 @@ class Tactics:
                 if "riichi" not in opts:
                     return self._pass(s, opts)
         if "riichi" in opts and "kan" not in opts:
-            d = self._decision()
+            d = self._decision(deep=s.urgent is not True and t - s.turn < 0.85)
             if (
                 not d
                 or d.shanten != 0
@@ -284,14 +303,16 @@ class Tactics:
     def _pass(self, s, opts):
         self.declined = True
         if "skip" in opts:
-            s.act(*opts["skip"])
+            if not s.skip(opts["skip"]):
+                self.declined = False
+                return True
             s.last_special = perf_counter()
             self.reset_turn()
             self.declined = True
             return True
         return False
 
-    def _decision(self):
+    def _decision(self, *, deep=True):
         if self.decision is None:
             allowed = self._allowed(range(len(self.hand)))
             self.decision = strategy.decide(
@@ -302,6 +323,7 @@ class Tactics:
                 allowed,
                 sent=self.custom_swap.values(),
                 position=self.position,
+                deep=deep,
             )
         return self.decision
 
@@ -321,7 +343,8 @@ class Tactics:
             allowed = [i for i in allowed if tiles._IDS.get(self.hand[i]) not in self.blocked]
         if not allowed:
             raise Halt("没有可选的出牌位置")
-        d = self._decision()
+        deep = s.urgent is not True and perf_counter() - s.first < 1.0
+        d = self._decision(deep=deep)
         if d and d.index not in allowed:
             d = strategy.decide(
                 self.hand,
@@ -331,6 +354,7 @@ class Tactics:
                 allowed,
                 sent=self.custom_swap.values(),
                 position=self.position,
+                deep=deep,
             )
         if d:
             s.log(
@@ -351,8 +375,11 @@ class Tactics:
         known = [i for i in allowed if self.hand[i] != "?"]
         if not known:
             raise Halt("无法确认可打的牌")
-        return xs[tiles.choose_discard(list(self.hand), known)]
+        dora = self.position.dora if self.position else ()
+        ordinary = [
+            i for i in known if self.hand[i][0] != "0" and tiles._IDS[self.hand[i]] not in dora
+        ]
+        return xs[tiles.choose_discard(list(self.hand), ordinary or known)]
 
-    def record(self, xs, pick):
-        self.river.append(self.hand[xs.index(pick)])
-        self.blocked = ()
+    def record(self, tile):
+        self.river.append(tile)

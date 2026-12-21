@@ -222,6 +222,7 @@ class Feed:
 
     def __init__(self):
         self.latest = None
+        self.valid_after = -1
         self.previous = None
         self.candidate = None
         self.button = None
@@ -231,16 +232,18 @@ class Feed:
         number = journal.round
         if not self.latest or self.latest[0] != number:
             self.previous = self.candidate = self.button = self.seen_dealer = None
-        if reader.status != "visible":
-            self.previous = self.candidate = None
+        if reader.status != "visible" or journal.last_status != "visible":
+            self.previous = self.candidate = self.seen_dealer = None
             self.latest = number, elapsed, None
             return
         button = dealer(frame, reader.board)
         if button and button == self.seen_dealer:
             self.button = button
         self.seen_dealer = button
-        rows = {s: tuple(t.name for t in journal.previous[s]) for s in SEATS}
-        if self.previous and elapsed - self.latest[1] <= 0.85:
+        rows = {s: tuple(t.name for t in journal.previous.get(s, ())) for s in SEATS}
+        # 局部遮挡时继续使用已确认的公开信息，但不能把画面恢复当成新增舍牌。
+        partial = bool(journal.obscured.intersection(SEATS))
+        if not partial and self.previous and elapsed - self.latest[1] <= 0.85:
             delta = [s for s in SEATS if self.previous[s] != rows[s]]
             if delta:
                 self.candidate = None
@@ -250,7 +253,7 @@ class Feed:
                         self.candidate = s, rows[s][-1], elapsed
         else:
             self.candidate = None
-        self.previous = rows
+        self.previous = None if partial else rows
         last = None
         if self.candidate:
             s, _, when = self.candidate
@@ -260,10 +263,15 @@ class Feed:
                 and rows[s] == tuple(t.name for t in journal.stable[s])
             ):
                 last = self.candidate
-        self.latest = number, elapsed, snapshot(journal, self.button, last)
+        position = snapshot(journal, self.button, last)
+        # 被鸣走的牌可能暂时同时出现在牌河和副露，等画面稳定后再采用。
+        if max(position.visible((), ())) > 4:
+            self.previous = self.candidate = None
+            position = None
+        self.latest = number, elapsed, position
 
     def read(self, number, elapsed):
         data = self.latest
-        if data and data[0] == number and 0 <= elapsed - data[1] <= 0.95:
+        if data and data[0] == number and data[1] > self.valid_after and 0 <= elapsed - data[1] <= 0.95:
             return data[2]
         return None

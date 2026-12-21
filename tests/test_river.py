@@ -126,6 +126,16 @@ class RiverHistory(unittest.TestCase):
             .splitlines()
         ]
 
+    def test_observer_error_is_logged_without_stopping_play(self):
+        obs = Observer(self.folder, Mock())
+        self.addCleanup(obs.close)
+        with patch.object(obs.reader, "read", side_effect=RuntimeError("private")):
+            obs._process(None, 1, 0)
+        self.assertTrue(obs.failed)
+        data = (self.folder / "diagnostics.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(data)["component"], "river")
+        self.assertNotIn("private", data)
+
     def test_history_dedup_and_reset(self):
         j = self.journal
         j.update(1, 0, rivers("1m"))

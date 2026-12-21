@@ -1,6 +1,7 @@
 """用标准客户区坐标识别牌桌与操作选项。"""
 
 from functools import lru_cache
+import re
 import cv2
 import numpy as np
 from room import score, sample
@@ -130,17 +131,50 @@ def switches(a):
     return result
 
 
+@lru_cache(maxsize=32)
+def _caption(shape, pixels):
+    from end_text import _read
+
+    crop = np.frombuffer(pixels, np.uint8).reshape(shape)
+    word, confidence = next(iter(_read([crop])))
+    # 零张还须同时读到三枚推荐标记，不能单凭这个弱读数确认提交。
+    return word if confidence >= (.65 if word == "已选0张" else .76) else ""
+
+
+def _text(crop):
+    return _caption(crop.shape, crop.tobytes())
+
+
 def exchange(a):
-    return score(a, "exchange", 373, 336) > 0.72
+    if score(a, "exchange", 373, 336) > .72:
+        return True
+    line = a[332:356, 367:551]
+    ink = cv2.inRange(line, (55, 158, 175), (255, 255, 255))
+    if not 230 <= cv2.countNonZero(ink) <= 2400 or cv2.boundingRect(ink)[2] < 118:
+        return False
+    # OCR 字表缺少「擇」，仅在完整的换牌提示行允许一个字不同。
+    return bool(re.fullmatch(r"请选.?[三3]张手牌进行交换", _text(line)))
 
 
 def exchange_waiting(a):
     """在换牌画面上区分已提交的「等待中」与仍可操作的选择框。"""
-    return _matches_strokes(a[349:389, 406:512, 2], "waiting")
+    if _matches_strokes(a[349:389, 406:512, 2], "waiting"):
+        return True
+    return "等待中" in _text(a[354:380, 412:501])
+
+
+def exchange_count(a):
+    zero = score(a, "zero", 425, 357)
+    three = score(a, "chosen", 425, 357)
+    if max(three, zero) > .86 and abs(three-zero) > .04:
+        return 3 if three > zero else 0
+    crop = a[354:379, 421:487]
+    match = re.fullmatch(r"已选([0-3])张", _text(crop) or _text(crop[1:-1, 1:-1]))
+    return int(match[1]) if match else None
 
 
 def recommended(a):
-    if not exchange(a) or score(a, "zero", 425, 357) < 0.8:
+    if not exchange(a) or exchange_count(a) != 0:
         return []
     tags = [x for x in SLOTS if tagged(a, x)]
     if len(tags) == 3:
@@ -150,9 +184,9 @@ def recommended(a):
 
 def tagged(a, x):
     mask = cv2.inRange(a[453:466, x - 15 : x + 15], (169, 169, 0), (255, 255, 101))
-    return (
-        cv2.countNonZero(mask) > 76
-        and max(score(a, k, x - 15, 451, 4) for k in ("tag", "tag2")) > 0.51
+    return cv2.countNonZero(mask) > 76 and (
+        max(score(a, k, x - 15, 451, 4) for k in ("tag", "tag2")) > .51
+        or _text(a[449:468, x-18:x+18]) == "推荐"
     )
 
 
@@ -165,8 +199,16 @@ def round_ok(a):
             return (x + 717 + pattern.shape[1] // 2, y + 458 + pattern.shape[0] // 2)
 
 
+def _confirm(a, minimum):
+    if score(a, "exchange_ok", 578, 391) > minimum:
+        return True
+    from buttons import _read
+
+    return _read(a[387:437, 573:673]) == "confirm"
+
+
 def action_ok(a):
-    return score(a, "exchange_ok", 578, 391) > 0.78 and (not exchange(a))
+    return _confirm(a, .78) and not exchange(a)
 
 
 def final_ok(a):
@@ -178,8 +220,8 @@ def final_ok(a):
 def selected(a):
     return (
         exchange(a)
-        and score(a, "chosen", 425, 357) > score(a, "zero", 425, 357)
-        and (score(a, "exchange_ok", 578, 391) > 0.71)
+        and exchange_count(a) == 3
+        and _confirm(a, .71)
         and (
             cv2.countNonZero(cv2.inRange(a[403:438, 575:674], (0, 50, 175), (160, 240, 255))) > 120
         )
@@ -187,8 +229,22 @@ def selected(a):
 
 
 def own(a):
-    bottom = a[263:273, 439:478]
-    return cv2.countNonZero(cv2.inRange(bottom, (0, 183, 215), (223, 255, 255))) > 98
+    # 自家回合标志位于计分盘下缘。滤掉贯穿左右两侧的金色棒体或整片闪光。
+    band = cv2.inRange(a[263:273, 420:497], (0, 183, 215), (223, 255, 255))
+    middle = band[:, 19:58]
+    if cv2.countNonZero(middle) <= 98:
+        return False
+    crossing = (band[:, :12].mean(axis=1) > 160) & (band[:, -12:].mean(axis=1) > 160)
+    return cv2.countNonZero(middle[~crossing]) > 98
+
+
+def scene_sample(frame):
+    # 不含操作栏、手牌和头像，单张弃牌或摸牌不应触发全屏转场。
+    return cv2.resize(frame[90:446, 170:748], (64, 40), interpolation=cv2.INTER_AREA)
+
+
+def scene_moved(previous, current):
+    return previous is not None and (cv2.absdiff(previous, current).max(axis=2) > 48).mean() > 0.24
 
 
 def has_draw(a, x=DRAW):

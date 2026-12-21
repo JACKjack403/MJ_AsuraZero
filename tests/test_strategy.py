@@ -7,7 +7,7 @@ from random import Random
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import numpy as np
 
@@ -135,6 +135,7 @@ class Integration(TestCase):
         self.addCleanup(self.stack.close)
         self.patch = self.stack.enter_context
         self.patch(patch.object(main, "OUT", Path(self.stack.enter_context(TemporaryDirectory()))))
+        self.patch(patch.object(runner, "OUT", main.OUT))
         self.patch(patch("builtins.print"))
         self.patch(patch.object(main, "sleep"))
         self.w = Mock()
@@ -167,6 +168,16 @@ class Integration(TestCase):
         with self.assertRaises(ValueError):
             runner.run(1, False, Event(), Mock(), level="bad")
 
+    def test_low_clock_avoids_normal_delay(self):
+        from countdown import Reading
+
+        t = main.now()
+        with patch("countdown.read", return_value=Reading(1, 20)):
+            self.s.step(None, t, t - 0.03)
+        self.assertTrue(self.s.urgent)
+        self.assertIsNotNone(self.s.pending_discard)
+        main.sleep.assert_not_called()
+
     def test_normal_discard_no_forecast_once_per_turn(self):
         with (
             patch("discard_priority.prepare") as original,
@@ -178,6 +189,10 @@ class Integration(TestCase):
             forecast.assert_not_called()
             self.read.assert_called_once()
             self.assertIn(self.w.click.call_args.args[0], self.xs[1:3])
+            self.assertEqual(self.s.tactics.river, [])
+            self.assertIsNotNone(self.s.pending_discard)
+            with patch("turn_guard.Discard.confirmed", return_value=True):
+                self.s.finish_turn()
             self.assertEqual(len(self.s.tactics.river), 1)
             self.s.clear_forecast(new_round=True)
             self.assertFalse(self.s.tactics.river)
@@ -214,7 +229,7 @@ class Integration(TestCase):
         self.buttons.return_value = {}
         with patch("main.bright_tiles", return_value=[self.xs[-1]]):
             self.s.step(None, main.now() + 1, 10.2)
-        self.w.click.assert_called_with(self.xs[-1], 502, discard=True)
+        self.w.click.assert_called_with(self.xs[-1], 502, discard=True, verify=ANY)
 
     def test_failed_riichi_resumes(self):
         self.s.riichi_active = True

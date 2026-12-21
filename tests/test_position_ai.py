@@ -168,7 +168,7 @@ class Calls(TestCase):
         ):
             for time in (2.0, 3.2):
                 t.response(s, None, time, [True, True, False])
-        s.w.click.assert_called_once_with(620, 414)
+        s.skip.assert_called_once_with((620, 414))
 
 
 class LiveFeed(TestCase):

@@ -27,7 +27,7 @@ def _anchor():
         return data["gray"]
 
 
-def locate(frame):
+def locate(frame, *, inner=False):
     h, w = frame.shape[:2]
     if h < 240 or w < 400:
         return None
@@ -41,15 +41,18 @@ def locate(frame):
         if width > gray.shape[1] or height > gray.shape[0]:
             return (0, 0, 0, sx, sy)
         ref = cv2.resize(anchor, (width, height), interpolation=cv2.INTER_AREA)
+        # 立直棒常贴着计分盘的四条外沿，完整模板失配时仅用内圈定位。
+        ix, iy = (round(width * .16), round(height * .14)) if inner else (0, 0)
+        ref = ref[iy:height-iy, ix:width-ix]
         _, quality, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, ref, cv2.TM_CCOEFF_NORMED))
-        return (quality, x + x0 + width / 2, y + y0 + height / 2, width / 224, height / 148)
+        return (quality, x + x0 + width / 2 - ix, y + y0 + height / 2 - iy, width / 224, height / 148)
 
     candidates = [(scale * f, scale * f) for f in (0.90, 0.95, 1.0, 1.05, 1.10)]
     if 0.8 < (w / h) / (1280 / 720) < 1.2:
         candidates.append((w / 1280, h / 720))
     best = max(match(*dims) for dims in candidates)
     if best[0] < 0.24:
-        return None
+        return None if inner or gray.max() == gray.min() else locate(frame, inner=True)
     # 精调时只在初始位置附近搜索，避免在每种缩放比例上重扫桌面。
     _, cx, cy, sx, sy = best
     rx, ry = round(122 * sx), round(85 * sy)
@@ -60,8 +63,8 @@ def locate(frame):
         for i in (-0.022, -0.01, 0, 0.01, 0.022)
         for j in (-0.042, -0.02, 0, 0.02, 0.042)
     )
-    if quality < 0.39:
-        return None
+    if quality < (.56 if inner else .39):
+        return None if inner else locate(frame, inner=True)
     return Board(x, y, sx, sy)
 
 
@@ -121,10 +124,51 @@ def classify_many(crops):
     return [(LABELS[i], round(float(row[i]), 3)) for i, row in zip(prob.argmax(axis=1), prob)]
 
 
-def _layout(row, seat):
+def detail(image):
+    """只看小尺度笔画，渐变、阴影和缓慢变化的底纹不算牌面。"""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return cv2.absdiff(gray, cv2.GaussianBlur(gray, (5, 5), 1.2))
+
+
+def cloth_bounds(sample):
+    """从牌区尾部学习纯色或双色底纹。分布不集中时不做颜色排除。"""
+    mean, std = cv2.meanStdDev(sample)
+    if std.max() < 8:
+        low = high = mean.ravel().round().astype(int)
+        margin = 6
+    else:
+        # 格纹经透视矫正后会产生两种原色之间的过渡色。
+        gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY)
+        hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+        peaks = np.flatnonzero(hist > gray.size * .15)
+        if len(peaks) != 2 or peaks[1] - peaks[0] < 24:
+            return None
+        a, b = [sample[gray == p].mean(axis=0).round().astype(int) for p in peaks]
+        low, high = np.minimum(a, b), np.maximum(a, b)
+        if (high - low).max() > 195:
+            return None
+        margin = 3
+    return tuple(map(int, low - margin)), tuple(map(int, high + margin))
+
+
+def is_cloth(patch, bounds):
+    if bounds is None or not patch.size:
+        return False
+    return cv2.countNonZero(cv2.inRange(patch, *bounds)) >= patch.shape[0] * patch.shape[1] * .995
+
+
+def _layout(row, seat, cloth=None):
     # 旋转并矫正后的每行六张。横置牌占 32 格，后续牌须整行偏移 8 格。
     lo = row.min(axis=2)
-    mask = (lo > 118) & ((row.max(axis=2) - lo) < 86)
+    # 亮蓝桌布也会被网络高分判成六索。先找连续的白色牌底或蓝色高亮，
+    # 不能只靠分类分数推断这里有牌。
+    blue, green, red = cv2.split(row)
+    mask = ((lo > 170) & ((row.max(axis=2) - lo) < 60)) | (
+        (blue > 210) & (green > 170) & (red > 95) & (blue > green) & (green > red)
+    )
+    if cloth is not None and min(cloth[1]) < 252:
+        # 浅桌布也能满足白牌阈值，需要排除与本家实际底色相同的像素。
+        mask &= cv2.inRange(row, *cloth) == 0
     coverage = mask[5:26].mean(axis=0)
     lit = np.flatnonzero(coverage > 0.36)
     if len(lit) < 9:
@@ -149,6 +193,24 @@ def _layout(row, seat):
         return total + (patch[6:25].mean() - (patch[:4].mean() + patch[28:].mean()) / 2) / 65
 
     return count, max(range(count), key=score)
+
+
+def _occupied(row, start, width, patch):
+    # 牌心需要有笔画。白板没有笔画，另查白底及边缘牌缝，排除纯色空位。
+    core = patch[3:-3, 3:-3]
+    mean, deviation = cv2.meanStdDev(core)
+    if deviation.max() >= 15:
+        return cv2.countNonZero((detail(patch)[3:-3, 3:-3] > 9).astype(np.uint8)) >= 12
+    if mean.min() < 185 or mean.max() - mean.min() > 35 or deviation.max() > 9:
+        return False
+    # 只看到前一张的尾部阴影时，不能把后面的纯白桌布当成白板。
+    line = patch[5:27].mean(axis=(0, 2))
+    if line.min() < mean.min() - 20 and np.abs(np.diff(line)).max() > 12:
+        return True
+    if start < 2 or start + width + 2 > row.shape[1]:
+        return False
+    edges = row[6:26, start - 2:start + width + 2].mean(axis=(0, 2))
+    return max(edges[:2].min(), edges[-2:].min()) < mean.min() - 24
 
 
 @dataclass(frozen=True)
@@ -199,7 +261,7 @@ class Reader:
         self.board = None
         self.shape = None
 
-    def read(self, frame, board=None):
+    def resolve(self, frame, board=None):
         if board is None and self.board and frame.shape == self.shape:
             b = self.board
             x, y = round(b.x - 112 * b.sx), round(b.y - 74 * b.sy)
@@ -207,22 +269,35 @@ class Reader:
             ref = cv2.resize(
                 _anchor(), (section.shape[1], section.shape[0]), interpolation=cv2.INTER_AREA
             )
-            if (
-                cv2.matchTemplate(
-                    cv2.cvtColor(section, cv2.COLOR_BGR2GRAY), ref, cv2.TM_CCOEFF_NORMED
-                )[0, 0]
-                >= 0.37
-            ):
-                board = b
+            gray = cv2.cvtColor(section, cv2.COLOR_BGR2GRAY)
+            # 仅当完整计分盘被部分覆盖才尝试内圈，绝不沿用无法核实的定位。
+            for margin, threshold in ((0, .37), (.16, .56)):
+                h, w = gray.shape
+                dy, dx = round(h * margin), round(w * margin)
+                roi = np.s_[dy:h-dy, dx:w-dx]
+                if cv2.matchTemplate(gray[roi], ref[roi], cv2.TM_CCOEFF_NORMED)[0, 0] >= threshold:
+                    board = b
+                    break
         board = board or locate(frame)
         if board is None:
             return None
         if board != self.board:
             self.cache.clear()
         self.board, self.shape = board, frame.shape
+        return board
+
+    def read(self, frame, board=None):
+        board = self.resolve(frame, board)
+        return self.read_rivers(frame, board) if board is not None else None
+
+    def read_rivers(self, frame, board, blocked=None):
         rivers = {}
         for seat in SEATS:
             region = strip(frame, board, seat)
+            if blocked and blocked(seat, region):
+                rivers[seat] = []
+                continue
+            cloth = cloth_bounds(region[-20:])
             tiles = []
             for i in range(ROWS):
                 row = region[i * H : (i + 1) * H]
@@ -232,7 +307,7 @@ class Reader:
                 if prev is not None and cv2.absdiff(stamp, prev[0]).mean() < 1.1:
                     current = prev[1]
                 else:
-                    n, side = _layout(row, seat)
+                    n, side = _layout(row, seat, cloth)
                     cells = []
                     for index in range(n):
                         start = index * W + (8 if side is not None and index > side else 0)
@@ -244,9 +319,11 @@ class Reader:
                                 else cv2.ROTATE_90_CLOCKWISE
                             )
                             patch = cv2.rotate(row[4:28, start : start + H], rotation)
+                        if is_cloth(patch, cloth) or not _occupied(row, start, H if index == side else W, patch):
+                            break
                         cells.append((patch, index == side))
                     current = _identify(cells)
-                    if seat == "left" and side == n - 1 and current[-1].name == "?":
+                    if seat == "left" and side == n - 1 and len(current) == n and current[-1].name == "?":
                         # 上家行尾有时能看到厚侧面，宽度接近横牌。仅在横读失败时复核。
                         upright = _identify([(row[:, side * W : (side + 1) * W], False)])[0]
                         if upright.name != "?" and upright.confidence >= 0.98:

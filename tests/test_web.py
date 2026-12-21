@@ -2,6 +2,8 @@
 
 import unittest
 from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from queue import Queue
 from threading import Event, get_ident
 from types import SimpleNamespace
@@ -45,6 +47,11 @@ def blank():
 
 class TestWeb(unittest.TestCase):
     def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = patch.object(runner, "OUT", Path(tmp.name))
+        out.start()
+        self.addCleanup(out.stop)
         self.browser = SimpleNamespace(page=Mock(), check=Mock(), capture=Mock())
         self.stop = Event()
         self.win = web.WebWindow(self.browser, self.stop)
@@ -112,9 +119,10 @@ class TestWeb(unittest.TestCase):
         a = blank()
         self.assertFalse(web.allowed(self.win.match, a, (128, 502), True))
         a[263:273, 439:478] = (30, 230, 230)
-        self.assertTrue(web.allowed(self.win.match, a, (128, 502), True))
-        self.win.match.on_table.return_value = False
         self.assertFalse(web.allowed(self.win.match, a, (128, 502), True))
+        self.assertTrue(web.allowed(self.win.match, a, (128, 502), True, verify=lambda _: True))
+        self.win.match.on_table.return_value = False
+        self.assertFalse(web.allowed(self.win.match, a, (128, 502), True, verify=lambda _: True))
 
     def test_recheck_after_motion_and_reject_blank(self):
         self.win.frame = Mock(return_value=blank())
@@ -144,14 +152,21 @@ class TestWeb(unittest.TestCase):
         a[263:273, 439:478] = (30, 230, 230)
         self.win.frame = Mock(return_value=a)
         with self.assertRaises(Halt):
-            self.win.click(174, 502, discard=True)
+            self.win.click(174, 502, discard=True, verify=lambda _: True)
         self.mouse.move.assert_called_once_with(218, web.point(174, 502).y)
         self.mouse.up.assert_called_once_with(button="left")
+
+    def test_left_skip_never_overrides_win(self):
+        with patch("web_window.buttons", return_value={"skip": (593,410), "win": (456,410)}):
+            self.assertFalse(web.allowed(self.win.match, blank(), (593,410)))
+            self.assertTrue(web.allowed(self.win.match, blank(), (456,410)))
 
     def test_skip_never_opens_browser_context_menu(self):
         self.stop.wait = Mock()
         a = blank()
         stamp(a, "skip", 556, 392)
+        self.assertFalse(web.allowed(self.win.match, a, (593, 410), right=True))
+        stamp(a, "pon", 432, 392)
         self.win.frame = Mock(return_value=a)
         self.win.click(593, 410, right=True)
         self.mouse.down.assert_called_once_with(button="left")
@@ -196,6 +211,51 @@ class TestWeb(unittest.TestCase):
         with patch("web_window.v.exchange", return_value=True):
             self.assertTrue(web.allowed(m, frame, (128, 503)))
             self.assertFalse(web.allowed(m, frame, (265, 503)))
+
+    def test_fast_exchange_never_confirms_early_or_while_waiting(self):
+        self.win.move = Mock()
+        self.win.frame = Mock(return_value=blank())
+        with patch("web_window.v.selected", return_value=False):
+            self.assertFalse(self.win.click(618, 414, exchange=True))
+        with patch("web_window.v.selected", return_value=True), patch(
+            "web_window.v.exchange_waiting", return_value=True
+        ):
+            self.assertFalse(self.win.click(618, 414, exchange=True))
+        self.mouse.down.assert_not_called()
+
+    def test_idle_motion_is_move_only_and_skips_prompts(self):
+        frame = blank()
+        m = fake_match(last_board=10, recovering=None, animation_since=None, notice=None,
+                       wait_hint=False, tactics=None)
+        self.win.match = m
+        self.stop.wait = Mock()
+        with patch("web_window.buttons", return_value={}) as buttons, patch(
+            "web_window.random.random", return_value=0.9
+        ):
+            self.win.idle_motion(frame, 10)
+            self.mouse.move.assert_not_called()
+            self.win.next_idle = 0
+            self.win.idle_motion(frame, 10)
+            self.assertGreater(self.mouse.move.call_count, 1)
+            self.mouse.move.reset_mock()
+            self.win.next_idle = 0
+            buttons.return_value = {"skip": (510, 410)}
+            self.win.idle_motion(frame, 10)
+            buttons.return_value = {}
+            for key, value in (("turn", 9), ("notice", "reward"), ("animation_since", 8),
+                               ("recovering", 7), ("playing", False), ("last_board", 9)):
+                with patch.object(m, key, value):
+                    self.win.next_idle = 0
+                    self.win.idle_motion(frame, 10)
+            self.win.next_idle = 0
+            frame[263:273, 439:478] = (30, 230, 230)
+            self.win.idle_motion(frame, 10)
+            self.win.random_mouse = False
+            self.win.next_idle = 0
+            self.win.idle_motion(blank(), 10)
+        self.mouse.move.assert_not_called()
+        self.mouse.down.assert_not_called()
+        self.browser.capture.assert_not_called()
 
     def test_sampling_rate(self):
         m = fake_match()

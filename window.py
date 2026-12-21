@@ -45,6 +45,10 @@ class Interrupted(Halt):
     """截图暂时不可用。只有已接管的任务可进入等待恢复流程。"""
 
 
+class SceneChanged(Halt):
+    """网页复核时进入全屏演出或结算，只取消旧动作。"""
+
+
 class ClientClosed(Interrupted):
     """原客户端窗口已经销毁，区别于用户切到其他窗口。"""
 
@@ -54,7 +58,7 @@ def _validate_point(x, y):
         raise Halt("点击点超出游戏画面")
 
 
-def _curve(start, end, bounds):
+def _curve(start, end, bounds, speed=1.0):
     """二次贝塞尔曲线，随机选择弯曲方向、弧度和用时。"""
     dx, dy = end.x - start.x, end.y - start.y
     distance = hypot(dx, dy)
@@ -66,6 +70,7 @@ def _curve(start, end, bounds):
     cx = min(left + width - 1, max(left, start.x + along * dx - bend * dy))
     cy = min(top + height - 1, max(top, start.y + along * dy + bend * dx))
     duration = min(0.19, 0.06 + 0.16 * distance / width) * random.uniform(0.85, 1.1)
+    duration /= speed
     steps = max(4, round(duration / 0.015))
     for i in range(1, steps):
         t = i / steps
@@ -76,10 +81,16 @@ def _curve(start, end, bounds):
         yield W.POINT(round(x), round(y)), duration / steps
 
 
-def click_plan(x, y, discard, random_mouse):
+def click_plan(x, y, discard, random_mouse, *, urgent=False):
     """在基准画面生成落点和时序，两个操作方式使用相同参数。"""
     _validate_point(x, y)
+    if urgent:
+        return x, y, .012, .036, .008
     settle, hold, pause = (0.11, 0.08, 0.105) if discard else (0.055, 0.057, 0.055)
+    if y == 503 or (x, y) == (618, 414):
+        settle, hold, pause = 0.025, 0.04, 0.025
+    elif discard and random_mouse:
+        settle, hold, pause = 0.065, 0.06, 0.055
     if random_mouse:
         radius = 7 if discard else 3
         x = random.randint(max(1, x - radius), min(SIZE[0] - 1, x + radius))
@@ -91,6 +102,8 @@ def click_plan(x, y, discard, random_mouse):
 
 
 class Window:
+    urgent = False
+
     def __init__(self, stop=None, *, random_mouse=True):
         self.stop = stop
         self.random_mouse = random_mouse
@@ -195,8 +208,9 @@ class Window:
         (l, t, w, h) = self.bounds
         p = W.POINT(l + round(x * w / SIZE[0]), t + round(y * h / SIZE[1]))
         self._check_target(p)
-        if self.random_mouse:
-            for point, delay in _curve(self._cursor(), p, self.bounds):
+        if self.random_mouse and self.urgent is not True:
+            speed = 1.8 if 495 <= y <= 509 or (x, y) == (792, 356) else 1.0
+            for point, delay in _curve(self._cursor(), p, self.bounds, speed):
                 self._set_cursor(point)
                 sleep(delay)
                 self._check_target(p)
@@ -206,11 +220,21 @@ class Window:
         self._check_target(p)
         self._check_cursor(p)
 
-    def click(self, x, y, right=False, discard=False, *, notice=None):
+    def click(self, x, y, right=False, discard=False, *, notice=None, verify=None):
         u = self.u
         target = (x, y)
-        x, y, settle, hold, pause = click_plan(x, y, discard, self.random_mouse)
+        x, y, settle, hold, pause = click_plan(x, y, discard, self.random_mouse,
+                                               urgent=self.urgent is True)
         self.move(x, y, settle)
+        if verify is not None:
+            before, cursor = self.bounds, self._cursor()
+            fresh = self.frame()
+            if self.bounds != before:
+                raise Halt("复核时窗口位置发生变化")
+            if not verify(fresh):
+                return False
+            self._check_target(cursor)
+            self._check_cursor(cursor)
         if notice is not None:
             import end_text
 

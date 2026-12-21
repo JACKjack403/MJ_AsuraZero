@@ -161,6 +161,7 @@ class FaceReader:
         self.directory = Path(directory)
         self.fonts = _fonts()
         self.samples = {}
+        self.patches = {}
         red_bamboo = []
         for path in sorted(self.directory.glob("*.png")):
             match = _FILES.fullmatch(path.stem)
@@ -173,6 +174,7 @@ class FaceReader:
             symbol = _extract(image)
             if isinstance(symbol, np.ndarray):
                 self.samples.setdefault(match[1], []).append(_vector(symbol))
+                self._add_patch(match[1], image)
                 if match[1] == "5s":
                     ink = symbol[:, :, 0]
                     red_bamboo.append(_vector(cv2.merge([ink, ink, np.zeros_like(ink)])))
@@ -187,6 +189,25 @@ class FaceReader:
             return
         self.templates = None
 
+    def _add_patch(self, name, image):
+        center = cv2.blur(image, (3, 3))[9:-9, 6:-6].copy()
+        self.patches.setdefault(name, []).append(center)
+
+    def _aligned(self, crop):
+        # 网页缩放会改变二值笔画的连通性。只对未确定的牌在原彩色图上
+        # 搜索 ±3 像素，保留赤五颜色，并要求第一名明显优于其他牌种。
+        area = cv2.blur(crop, (3, 3))[6:-6, 3:-3]
+        best, runner_up, label = 0.0, 0.0, "?"
+        for name, refs in self.patches.items():
+            score = max(
+                float(cv2.matchTemplate(area, ref, cv2.TM_CCOEFF_NORMED).max()) for ref in refs
+            )
+            if score > best:
+                best, runner_up, label = score, best, name
+            else:
+                runner_up = max(runner_up, score)
+        return label if best >= 0.91 and best - runner_up >= 0.045 else "?"
+
     def read(self, crops: list[np.ndarray]) -> list[str]:
         result = []
         for crop in crops:
@@ -195,7 +216,12 @@ class FaceReader:
                 result.append(symbol or "?")
                 continue
             guess = self.templates.choose(_vector(symbol), 0.955, 0.023) if self.templates else "?"
-            result.append(_honor(symbol, self.fonts) if guess == "?" else guess or "?")
+            if guess in (None, "?"):
+                fallback = self._aligned(crop)
+                if fallback == "?" and guess == "?":
+                    fallback = _honor(symbol, self.fonts)
+                guess = fallback
+            result.append(guess or "?")
         return result
 
     def label(self, crop: np.ndarray, name: str) -> Path:
@@ -220,5 +246,6 @@ class FaceReader:
                 index += 1
         if isinstance(symbol, np.ndarray):
             self.samples.setdefault(name, []).append(_vector(symbol))
+            self._add_patch(name, crop)
             self.templates = _Templates(self.samples)
         return path

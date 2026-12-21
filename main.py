@@ -9,13 +9,18 @@ from window import OUT, Window, Halt, save
 import room
 import vision as v
 from handlayout import layout, bright_tiles
-from buttons import buttons, warmup
+from buttons import buttons, safe_to_skip, warmup
+from action_recovery import recover_special, remaining_tags
 import discard_priority
 from strategy import LEVELS, ORIGINAL, EXPERT
 from tactics import Tactics
+from turn_guard import Discard
+from countdown import Countdown
+from diagnostics import background_error
 
-_DISCARD_BUDGET = 3.5
-_EARLIEST_CLICK = 0.6799999999999999
+# 从上次观察起预留移动、网页复核、按键和网络时间，不依赖长考时间。
+_DISCARD_BUDGET = 1.15
+_EARLIEST_CLICK = 0.50
 
 
 class Session:
@@ -38,6 +43,15 @@ class Session:
         self.tags = []
         self.select_at = -10
         self.selection_tries = 0
+        self.selection_progress = None
+        self.selection_retry_at = 0
+        self.exchange_active = False
+        self.exchange_submitted = False
+        self.round_closed = False
+        self.grab = 0
+        self.timer_retry_at = 0
+        self.timer_errors = 0
+        self.last_event = None
         self.seen = False
         self.finished = False
         self.finished_clicks = 0
@@ -60,11 +74,16 @@ class Session:
             )
 
     def reset(self):
+        self.timer = Countdown()
+        self.urgent = self.w.urgent = False
+        self.special_started = self.ordinary_layout = None
+        self.verify_since = None
         if self.tactics:
             self.tactics.reset_turn()
         self.turn = None
         self.first = None
         self.clicked = None
+        self.pending_discard = None
         self.attempts = 0
         self.pick = None
         self.discard_plan = None
@@ -89,49 +108,121 @@ class Session:
             self.discarded = frozenset()
             return
 
+    def read_clock(self, frame, t, phase):
+        if phase and t < self.timer_retry_at:
+            self.urgent = self.w.urgent = self.timer.urgent(t) and self.timer.phase == phase
+            return
+        try:
+            reading = self.timer.update(frame, t, phase)
+        except Exception as exc:
+            self.timer_errors += 1
+            self.timer_retry_at = t + min(12, 2 ** min(4, self.timer_errors))
+            self.urgent = self.w.urgent = self.timer.urgent(t)
+            background_error(self.folder, "countdown", exc)
+            self.log("countdown_error", type(exc).__name__)
+            return
+        self.urgent = self.w.urgent = self.timer.urgent(t)
+        if reading is not None:
+            if self.timer_errors:
+                self.log("countdown_recovered", self.timer_errors)
+                self.timer_errors = 0
+                self.timer_retry_at = 0
+            self.log("countdown", (phase, reading.seconds, reading.reserve, self.urgent))
+
+    def begin_exchange(self, t):
+        if self.exchange_active:
+            return
+        self.clear_forecast(new_round=True)
+        self.reset()
+        self.exchange_active = True
+        self.exchange_submitted = False
+        self.round_closed = False
+        self.playing = self.riichi_active = False
+        self.tags = []
+        self.last_confirm = self.select_at = self.last_skip = -10
+        self.switch_count = 0
+        self.missing_switches = None
+        self.selection_tries = 0
+        self.selection_progress = None
+        self.selection_retry_at = self.timer_retry_at = 0
+        self.frozen_until = -1
+        self.last_exchange = t
+        self.index += 1
+        self.log("round_start", self.index)
+
     def confirm(self):
-        self.act(618, 414)
+        if getattr(self.w, "web_mode", False) is True:
+            # 网页在移动到确认按钮后取新帧。未选满或已经提交时不点击。
+            submitted = self.w.click(618, 414, exchange=True)
+            self.w.move(792, 356)
+            if not submitted:
+                return
+        else:
+            self.act(618, 414)
         self.log("confirm", round(now() - self.last_exchange, 3))
         self.last_confirm = now()
         self.playing = True
-        self.frozen_until = now() + 1.3
+        self.frozen_until = now() + 0.55
 
     def swap(self, a, t):
         if v.selected(a):
             if t - self.last_confirm > 0.65:
                 self.confirm()
             return
-        if t - self.select_at < 0.36:
+        if t - self.select_at < (0.14 if self.urgent else 0.23):
             return
         tags = v.recommended(a)
-        if tags and (not self.tags or t - self.last_exchange > 12):
-            self.playing = False
-            self.riichi_active = False
-            self.clear_forecast(new_round=True)
-            self.reset()
-            self.index += 1
+        if tags and len(self.tags) < 3:
             self.tags = tags
-            if self.tactics:
+            if self.tactics and not self.urgent:
                 self.tags = self.tactics.swap(a, tags)
             self.selection_tries = 0
-            self.last_exchange = t
             self.snapshot(a, "exchange")
-            sleep(0.25)
         if not self.tags:
-            return
+            self.tags = remaining_tags(a, ())
+            if not self.tags:
+                return
+            self.log("exchange_resume", self.tags)
         if self.tactics and self.tactics.custom_swap:
             # 选中后牌会上移。只重试仍在原位置且牌面未变的牌。
             pending = self.tactics.pending(a, self.tags)
+            if v.exchange_count(a) != 3 - len(pending):
+                return
         else:
-            pending = [x for x in self.tags if v.tagged(a, x)]
-        if not pending or self.selection_tries >= 3:
+            pending = remaining_tags(a, self.tags)
+        if not pending:
             return
+        if tuple(pending) != self.selection_progress:
+            self.selection_progress = tuple(pending)
+            self.selection_tries = 0
+        if self.selection_tries >= 3 and t < self.selection_retry_at:
+            return
+        if self.selection_tries >= 3:
+            self.log("exchange_retry", pending)
+            self.selection_tries = 0
         self.selection_tries += 1
+        self.selection_retry_at = t + (.45 if self.urgent else .85)
         for x in pending:
-            self.w.click(x, 503)
-        self.w.move(792, 356)
+            def still_available(frame, slot=x):
+                if not (self.on_table(frame) and v.exchange(frame)) or v.exchange_waiting(frame):
+                    return False
+                if v.exchange_count(frame) not in (0, 1, 2):
+                    return False
+                if self.tactics and self.tactics.custom_swap:
+                    # 鼠标悬停时上移，选中状态按点击前后计数和下一帧落下的牌复核。
+                    return slot in self.tactics.custom_swap
+                return v.tagged(frame, slot)
+
+            if not self.w.click(x, 503, verify=still_available):
+                self.w.move(792, 356)
+                self.log("exchange_changed", x)
+                return
         self.select_at = now()
         self.log("select", pending)
+        if getattr(self.w, "web_mode", False) is True:
+            self.confirm()
+            return
+        self.w.move(792, 356, settle=0.012)
         b = self.w.frame()
         self.snapshot(b, "selected")
         if self.on_table(b) and v.selected(b):
@@ -144,6 +235,8 @@ class Session:
         return v.all_cpu(a)
 
     def log(self, name, info="", action=False):
+        if name != "countdown":
+            self.last_event = name
         t = now()
         row = [
             round(t - self.zero, 3),
@@ -195,28 +288,121 @@ class Session:
         self.w.click(int(x), int(y))
         self.w.move(792, 356)
 
-    def finish_turn(self):
+    def skip(self, target, *, right=False):
+        def verify(frame):
+            if not self.on_table(frame) or v.exchange(frame):
+                return False
+            opts = buttons(frame, include_pon=True)
+            return safe_to_skip(opts) and all(
+                abs(x-y) <= 6 for x, y in zip(target, opts["skip"])
+            )
+
+        accepted = self.w.click(*target, right=right, verify=verify)
+        self.w.move(792, 356)
+        if not accepted:
+            self.log("skip_cancelled", "按钮变化或出现和牌")
+        return accepted
+
+    def win(self, target):
+        def verify(frame):
+            if not self.on_table(frame) or v.exchange(frame):
+                return False
+            fresh = buttons(frame, include_pon=True).get("win")
+            return fresh is not None and all(abs(x-y) <= 6 for x, y in zip(fresh, target))
+
+        if self.w.click(*target, verify=verify):
+            self.last_special = now()
+            self.log("win", target, self.turn is not None)
+        self.w.move(792, 356)
+
+    def click_discard(self, xs, pick):
         if self.tactics:
-            self.tactics.after_pon = 0
-        if self.riichi_choice is not None:
-            self.riichi_active = True
+            hand = self.tactics.hand
+        else:
+            choices = discard_priority._readout(self.discard_plan, xs)
+            hand = choices.hand if choices else ()
+        if len(hand) != len(xs) or pick not in xs or hand[xs.index(pick)] == "?":
+            self.log("discard_cancelled", "未读清目标牌")
+            self.pick = None
+            return False
+        plan = Discard(tuple(xs), tuple(hand), pick, bool(self.declared))
+        started = now()
+        checked = None
+
+        def verify(frame):
+            nonlocal checked
+            checked = now()
+            return self.on_table(frame) and plan.matches(frame)
+
+        if not self.w.click(pick, 502, discard=True, verify=verify):
+            self.w.move(792, 356)
+            self.log("discard_cancelled", "目标牌或回合变化")
+            if self.clicked is None and not self.declared:
+                self.pick = self.discard_plan = self.retry_plan = None
+                if self.tactics:
+                    self.tactics.reset_turn()
+            return False
+        self.clicked = now()
+        self.pending_discard = plan
+        self.log("timing_ms", {
+            "capture": round(self.grab * 1000, 1),
+            "turn_to_move": round((started - self.turn) * 1000, 1) if self.turn is not None else None,
+            "move_and_capture": round((checked - started) * 1000, 1) if checked else None,
+            "verify_and_click": round((self.clicked - checked) * 1000, 1) if checked else None,
+            "urgent": self.urgent,
+        })
+        self.clear_forecast()
+        self.w.move(792, 356)
+        return True
+
+    def finish_turn(self, frame=None, *, verified=None):
+        if self.tactics:
+            self.tactics.end_call_turn()
+        pending = self.pending_discard
         if self.declared and self.clicked is None:
             self.log("unconfirmed", "立直选择未确认")
-        if self.clicked is not None:
+        if pending and (verified if verified is not None else pending.confirmed(frame)):
+            if self.tactics:
+                self.tactics.record(pending.tile)
+            else:
+                self.discarded, self.forecast = discard_priority.after_discard(
+                    self.discard_plan, pending.xs, pending.pick, self.discarded, folder=self.folder
+                )
+            if pending.riichi:
+                self.riichi_active = True
+            self.log("discard_confirmed", pending.tile)
             self.log("cleared", round(self.clicked - self.first, 3), True)
+        elif pending:
+            self.log("unconfirmed", "未核实出牌后的余牌，不计入本地舍牌")
         self.reset()
+
+    def original_pick(self, frame, xs, bright=None):
+        self.discard_plan = discard_priority.clearer_plan(self.discard_plan, self.retry_plan, xs)
+        result = discard_priority._readout(self.discard_plan, xs)
+        if result is not None:
+            known = [x for x, tile in zip(xs, result.hand)
+                     if tile != "?" and (bright is None or x in bright)]
+            if known:
+                eligible = discard_priority.candidates(
+                    self.discard_plan, xs, bright=known if len(known) != len(xs) else None
+                )
+                return random.choice(eligible)
+        # 在后台读牌期间等待下一帧。如布局变化、读取失败或所有候选未知，重新取样。
+        job = self.discard_plan[1] if self.discard_plan else None
+        if job is None or job.done():
+            self.discard_plan = discard_priority.prepare(
+                frame, xs, self.discarded, self.forecast, folder=self.folder
+            )
+            self.retry_plan = None
+        return None
 
     def pick_random(self, a, xs):
         early = _EARLIEST_CLICK - (now() - self.first)
-        if early > 0:
+        if early > 0 and not self.urgent:
             sleep(early)
         if self.tactics:
             return self.tactics.choose(self, xs)
-        use_shape = now() - self.first < _DISCARD_BUDGET
-        self.discard_plan = discard_priority.clearer_plan(self.discard_plan, self.retry_plan, xs)
-        return random.choice(
-            discard_priority.candidates(self.discard_plan, xs, allow_strategy=use_shape)
-        )
+        return self.original_pick(a, xs)
 
     def declare(self, a, t, opts):
         if self.riichi_choice is not None and v.action_ok(a) and (not self.riichi_confirmed):
@@ -240,24 +426,14 @@ class Session:
             if self.tactics:
                 self.riichi_choice = self.tactics.choose(self, self.declared, choices)
             else:
-                self.discard_plan = discard_priority.clearer_plan(
-                    self.discard_plan, self.retry_plan, self.declared
-                )
-                eligible = discard_priority.candidates(
-                    self.discard_plan,
-                    self.declared,
-                    bright=choices,
-                    allow_strategy=now() - self.first < _DISCARD_BUDGET,
-                )
-                self.riichi_choice = random.choice(eligible)
+                self.riichi_choice = self.original_pick(a, self.declared, choices)
+                if self.riichi_choice is None:
+                    return
             self.clear_forecast()
         self.snapshot(a, "riichi_choice")
-        self.w.click(self.riichi_choice, 502, discard=True)
-        if self.tactics and not self.riichi_attempts:
-            self.tactics.record(self.declared, self.riichi_choice)
-        self.w.move(792, 356)
+        if not self.click_discard(self.declared, self.riichi_choice):
+            return
         self.riichi_attempts += 1
-        self.clicked = now()
         self.log("riichi_discard", (self.riichi_choice, choices), True)
 
     def step(self, a, t, prev):
@@ -285,6 +461,9 @@ class Session:
                 self.playing = False
                 self.finish_turn()
                 self.clear_forecast(new_round=True)
+                self.riichi_active = self.exchange_active = self.exchange_submitted = False
+                self.round_closed = True
+                self.timer_retry_at = 0
                 self.settled_at = t
                 return
         if not self.on_table(a):
@@ -295,13 +474,24 @@ class Session:
             self.seen = True
             self.log("table")
         if v.exchange(a):
-            if not v.exchange_waiting(a):
+            self.begin_exchange(t)
+            if v.exchange_waiting(a):
+                self.exchange_submitted = True
+            elif not self.exchange_submitted:
+                self.read_clock(a, t, "exchange")
                 self.swap(a, t)
             return
         if not self.playing:
             self.switch_count = 0
             self.missing_switches = None
             return
+        own = v.own(a)
+        if own:
+            self.read_clock(a, t, "discard")
+        elif self.timer.phase != "call":
+            self.read_clock(a, t, None)
+        if t >= self.frozen_until:
+            self.exchange_active = False
         status = v.switches(a)
         desired = (True, True, self.level != EXPERT)
         missing = [i for i, (on, wanted) in enumerate(zip(status, desired)) if on != wanted]
@@ -336,42 +526,66 @@ class Session:
                 and "self" in self.tactics.position.retired
             ):
                 return
-        own = v.own(a)
         if not own:
             self.gone += 1
+            if self.gone >= 2 and self.tactics and self.turn is None:
+                self.tactics.end_call_turn()
             if self.turn is not None and self.gone >= 2:
-                self.finish_turn()
+                pending = self.pending_discard
+                verified = pending is not None and pending.confirmed(a)
+                if pending and not verified and self.verify_since is None:
+                    self.verify_since = t
+                # 仅复用后续自然帧，不阻塞和牌、鸣牌或下一巡。
+                if (not pending or verified or self.gone >= 4 or t - self.verify_since >= .65
+                        or buttons(a, include_pon=True)):
+                    self.finish_turn(a, verified=verified)
             if self.tactics:
                 self.tactics.response(self, a, t, status)
             elif not layout(a) and t - self.last_skip > 0.75 and (not status[2]):
                 opts = buttons(a)
                 if "skip" in opts and "win" not in opts:
-                    self.w.click(*opts["skip"], right=True)
-                    self.last_skip = now()
-                    self.log("skip")
+                    if self.skip(opts["skip"], right=True):
+                        self.last_skip = now()
+                        self.log("skip")
             return
+        if self.verify_since is not None:
+            self.finish_turn()
+            self.read_clock(a, t, "discard")
         self.gone = 0
         xs = self.tactics.layout(a) if self.tactics else layout(a)
+        opts = buttons(a, include_pon=True) if self.level == EXPERT else buttons(a)
+        if "win" in opts:
+            if t - self.last_special >= .3:
+                self.win(opts["win"])
+            return
+        if "uncertain" in opts:
+            self.ordinary_layout = None
+            return
+        if (not xs and self.tactics and self.tactics.pending_call
+                and self.tactics.pending_call.kind == "kan"):
+            recover_special(self, a, t, "kan", opts)
+            return
         if self.tactics and self.tactics.kan:
             if self.tactics.commit_kan(a, xs):
                 self.reset()
-            elif t - self.last_special < 0.55 or "kan" not in buttons(
-                a, include_pon=self.level == EXPERT
-            ):
-                return
+            else:
+                if recover_special(self, a, t, "kan", opts) or "kan" not in opts:
+                    return
         elif self.kan_size:
             if len(xs) == self.kan_size - 3:
                 self.reset()
-            elif t - self.last_special < 0.55 or "kan" not in buttons(a):
-                return
+            else:
+                if recover_special(self, a, t, "kan", opts) or "kan" not in opts:
+                    return
         if not (xs or self.declared):
             return
         if self.turn is None:
             self.turn = t
             self.first = prev
             self.snapshot(a, "draw")
-        opts = buttons(a, include_pon=True) if self.level == EXPERT else buttons(a)
         if self.declared:
+            if recover_special(self, a, t, "riichi", opts):
+                return
             self.declare(a, t, opts)
             return
         if t - self.last_special < 0.6:
@@ -380,19 +594,21 @@ class Session:
             if self.tactics.prepare(self, a, t, xs, opts):
                 return
         if not self.clicked:
-            for key in ("win", "kan", "riichi"):
+            for key in ("kan", "riichi"):
                 if key in opts:
                     if self.special_tries >= 3:
                         return
                     if key == "riichi" and not self.tactics and self.discard_plan is None:
                         self.discard_plan = discard_priority.prepare(
-                            a, xs, self.discarded, self.forecast
+                            a, xs, self.discarded, self.forecast, folder=self.folder
                         )
-                    elif key in ("kan", "win"):
+                    elif key == "kan":
                         self.clear_forecast()
                     self.snapshot(a, key)
                     self.act(*opts[key])
                     self.special_tries += 1
+                    if key in ("kan", "riichi") and self.special_started is None:
+                        self.special_started = t
                     self.last_special = now()
                     self.log(key, opts[key], True)
                     if key == "riichi":
@@ -401,12 +617,17 @@ class Session:
                         self.kan_size = len(xs)
                     return
         if self.riichi_active:
-            return
+            if self.tactics or t - self.turn < (.5 if self.urgent else .9):
+                return
+            self.riichi_active = False
+            self.log("riichi_recheck", "未自动摸切，重新核实手牌")
         if self.tactics:
             if not self.tactics.matches(xs):
                 return
         elif self.discard_plan is None and (not self.attempts):
-            self.discard_plan = discard_priority.prepare(a, xs, self.discarded, self.forecast)
+            self.discard_plan = discard_priority.prepare(
+                a, xs, self.discarded, self.forecast, folder=self.folder
+            )
         elif (
             not self.attempts
             and self.retry_plan is None
@@ -415,7 +636,7 @@ class Session:
             and discard_priority.needs_retry(self.discard_plan, xs)
         ):
             self.retry_plan = discard_priority.prepare(
-                a, xs, self.discarded, self.forecast, retry_of=self.discard_plan
+                a, xs, self.discarded, self.forecast, retry_of=self.discard_plan, folder=self.folder
             )
         if "skip" in opts and (not self.clicked) and (self.prompt_misses < 2):
             self.snapshot(a, "unknown_button")
@@ -423,23 +644,16 @@ class Session:
             return
         if self.clicked is not None and (t - self.clicked < 0.32 or self.attempts >= 4):
             return
-        if t - self.turn < 0.39 and now() - self.first < _DISCARD_BUDGET:
+        if not self.urgent and t - self.turn < 0.28 and now() - self.first < _DISCARD_BUDGET:
             return
         if self.attempts and self.pick not in xs:
             return
         if self.pick not in xs:
             self.pick = self.pick_random(a, xs)
-        self.w.click(self.pick, 502, discard=True)
-        if not self.attempts:
-            self.clear_forecast()
-            if self.tactics:
-                self.tactics.record(xs, self.pick)
-            else:
-                (self.discarded, self.forecast) = discard_priority.after_discard(
-                    self.discard_plan, xs, self.pick, self.discarded
-                )
-        self.w.move(792, 356)
-        self.clicked = now()
+            if self.pick is None:
+                return
+        if not self.click_discard(xs, self.pick):
+            return
         self.attempts += 1
         self.log("discard" if self.attempts == 1 else "retry", (len(xs), self.pick), True)
         self.snapshot(a, "discard")

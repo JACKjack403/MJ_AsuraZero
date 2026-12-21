@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from threading import Event
 from faces import FaceReader, crops
+from diagnostics import submit_job
 from tiles import best_indices, discard_order, possible_draws, safe_indices
 from window import BASE
 
@@ -96,7 +97,7 @@ def _merge_reads(first, second):
     return merged
 
 
-def _read(frame, centers, discarded, forecast, previous=()):
+def _read(frame, centers, discarded, forecast, previous=(), folder=None):
     hand = tuple(reader().read(crops(frame, centers)))
     if len(hand) != len(centers):
         raise ValueError("手牌数量与位置不符")
@@ -108,19 +109,21 @@ def _read(frame, centers, discarded, forecast, previous=()):
         if groups:
             return Choices(fallback, hand=hand, predicted=groups)
     try:
-        return Choices(fallback, _strategy_pool.submit(discard_order, hand, discarded), hand)
+        job = submit_job(folder, "discard_order", _strategy_pool, discard_order, hand, discarded)
+        return Choices(fallback, job, hand)
     except RuntimeError:
         return Choices(fallback, hand=hand)
 
 
-def prepare(frame, xs, discarded=frozenset(), forecast=None, *, retry_of=None):
+def prepare(frame, xs, discarded=frozenset(), forecast=None, *, retry_of=None, folder=None):
     centers = tuple(xs)
     prior = _readout(retry_of, centers)
     try:
         return (
             centers,
-            _reader_pool.submit(
-                _read, frame, centers, discarded, forecast, prior.hand if prior else ()
+            submit_job(
+                folder, "hand_read", _reader_pool, _read, frame, centers, discarded, forecast,
+                prior.hand if prior else (), folder
             ),
         )
     except RuntimeError:
@@ -159,8 +162,8 @@ def clearer_plan(plan, retry, xs):
     return plan
 
 
-def after_discard(plan, xs, pick, discarded):
-    """首击后立即投递下一巡任务。记录本次牌名，未识别的留牌不参与预判。"""
+def after_discard(plan, xs, pick, discarded, *, folder=None):
+    """核实余牌后投递下一巡任务。未识别的留牌不参与预判。"""
     choices = _readout(plan, xs)
     if not choices or not choices.hand or pick not in xs:
         return (discarded, None)
@@ -174,7 +177,7 @@ def after_discard(plan, xs, pick, discarded):
         return (discarded, None)
     stop = Event()
     try:
-        job = _forecast_pool.submit(_forecast, base, discarded, draws, stop)
+        job = submit_job(folder, "forecast", _forecast_pool, _forecast, base, discarded, draws, stop)
     except RuntimeError:
         return (discarded, None)
     return (discarded, Forecast(base, discarded, stop, job))

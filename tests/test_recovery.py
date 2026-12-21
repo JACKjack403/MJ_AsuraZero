@@ -14,7 +14,7 @@ import series
 import vision
 from tools.check_web import notification, stamp
 from web_window import WebWindow, allowed
-from window import SIZE, ClientClosed, Halt, Interrupted, Window
+from window import SIZE, ClientClosed, Halt, Interrupted, SceneChanged, Window
 
 
 def board():
@@ -209,6 +209,58 @@ class RecoveryTests(unittest.TestCase):
         self.m.check_desktop(a, 18)
         self.assertEqual(self.m.changed_at, 18)
 
+    def test_long_animation_suspends_old_action_and_rechecks_table(self):
+        self.m.pick = 128
+        self.m.turn = 0.7
+        flash = np.full_like(board(), (12, 105, 230))
+        dim = np.full_like(flash, (68, 30, 22))
+        self.w.frame.side_effect = [board(), flash, dim, flash, dim, board(), board(), Halt("停止")]
+        times = [1, 2, 3, 12, 16, 17, 17.25, 18]
+        with (
+            patch("series.perf_counter", side_effect=[0] + [v for t in times for v in (t, t)]),
+            patch("end_text.notice", return_value=None),
+            self.assertRaisesRegex(Halt, "停止"),
+        ):
+            self.m._run_game(1, 2, self.stop, Mock())
+        self.assertIsNone(self.m.pick)
+        self.assertIsNone(self.m.animation_since)
+        self.assertEqual(self.m.last_board, 17.25)
+        self.w.click.assert_not_called()
+        self.assertFalse(any(c.args[0] in ("attention", "completed") for c in self.emit.call_args_list))
+
+    def test_recent_effect_then_result_is_not_a_disconnect(self):
+        self.m.effect_at = 1
+        unknown = notification("役满")
+        self.m.advance(unknown, 1.5, 1)
+        self.assertEqual(self.m.animation_since, 1.5)
+        result = np.zeros_like(unknown)
+        stamp(result, "view_record", 840, 76)
+        self.m.advance(result, 13, 12)
+        self.m.advance(result, 13.5, 13)
+        self.assertTrue(self.m.ended)
+        self.assertIsNone(self.m.recovering)
+        self.w.click.assert_not_called()
+
+    def test_animation_during_web_move_cancels_only_the_action(self):
+        web = WebWindow(Mock(), self.stop, random_mouse=False)
+        web.match = self.m
+        self.m.scene = vision.scene_sample(board())
+        web.move = Mock()
+        web.frame = Mock(return_value=np.full_like(board(), (50, 50, 220)))
+        with self.assertRaises(SceneChanged):
+            web.click(128, 502, discard=True)
+        web.browser.page.mouse.down.assert_not_called()
+
+    def test_animation_wait_has_a_limit(self):
+        self.m.start_animation(1)
+        self.w.frame.side_effect = [notification("未知画面"), Halt("停止")]
+        with (
+            patch("series.perf_counter", side_effect=[0, 32, 32, 33]),
+            self.assertRaisesRegex(Halt, "停止"),
+        ):
+            self.m._run_game(1, 2, self.stop, Mock())
+        self.assertEqual(sum(c.args[0] == "attention" for c in self.emit.call_args_list), 1)
+
     def test_unknown_screen_alerts_once_then_recovers(self):
         unknown = notification("未知提示")
         self.w.frame.side_effect = [unknown, unknown, board(), Halt("人工停止")]
@@ -220,6 +272,15 @@ class RecoveryTests(unittest.TestCase):
         kinds = [args[0] for args, _ in self.emit.call_args_list]
         self.assertEqual(kinds.count("attention"), 1)
         self.assertEqual(kinds.count("recovered"), 1)
+        self.w.click.assert_not_called()
+
+    def test_missing_layout_still_warns_before_time_runs_out(self):
+        a = board()
+        a[263:273, 439:478] = (10, 230, 244)
+        for t in (1, 2, 3.6, 4):
+            self.m.advance(a, t, t - .2)
+        self.assertIsNone(self.m.turn)
+        self.assertEqual(sum(c.args[0] == "attention" for c in self.emit.call_args_list), 1)
         self.w.click.assert_not_called()
 
     def test_unconfirmed_turn_alert_does_not_repeat(self):

@@ -10,7 +10,7 @@ import vision as v
 from main import Session
 from river_log import Observer
 from strategy import ORIGINAL
-from window import ClientClosed, Halt, Interrupted, ManualStop
+from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged
 
 
 class Match(Session):
@@ -20,7 +20,6 @@ class Match(Session):
         self.last_check = -10
         self.first_board = None
         self.resume_after = None
-        self.exchange_submitted = False
         self.reported_wait = False
         self.ending_since = None
         self.ended = False
@@ -47,6 +46,13 @@ class Match(Session):
         self.sample_at = self.changed_at = 0
         self.wait_hint = False
         self.progress_at = 0
+        self.scene = None
+        self.motion_count = 0
+        self.effect_at = None
+        self.recheck_table = False
+        self.animation_since = None
+        self.returning_at = None
+        self.own_at = None
 
     def need_help(self, reason):
         if not self.wait_hint:
@@ -82,10 +88,21 @@ class Match(Session):
         self.log("interrupted", reason)
         self.emit("status", "连接中断，等待恢复")
         self.emit("log", f"{reason}。保留当前进度，最多等待 120 秒。")
-        # 不沿用中断前选中的牌、鸣牌按钮或尚未确认的立直操作。
+        self.animation_since = self.returning_at = self.scene = None
+        self.motion_count = 0
+        self.drop_actions()
+
+    def drop_actions(self):
+        # 不沿用转场前选中的牌、鸣牌按钮或尚未确认的立直操作。
+        self.own_at = None
+        self.recheck_table = True
+        if self.pending_discard:
+            self.log("unconfirmed", "画面中断，撤销待确认的出牌")
         self.reset()
         self.clear_forecast()
-        self.tags = []
+        if not self.exchange_active:
+            self.tags = []
+        self.selection_tries = 0
         self.switch_count = 0
         self.frozen_until = -1
         if self.tactics:
@@ -93,9 +110,46 @@ class Match(Session):
             self.tactics.pending_pon.clear()
             self.tactics.position = None
 
+    def start_animation(self, t):
+        if self.animation_since is None:
+            self.animation_since = t
+            self.drop_actions()
+            self.log("animation_wait")
+            self.emit("status", "画面正在切换，等待牌桌或结算")
+
+    def animation_wait(self, a, t, on_table):
+        sample = v.scene_sample(a)
+        moving = v.scene_moved(self.scene, sample)
+        self.scene = sample
+        self.motion_count = self.motion_count + 1 if moving else 0
+        recent = self.effect_at is not None and 0 <= t - self.effect_at < 2
+        if on_table and recent and moving and self.motion_count >= 2:
+            # 演出开始时游戏标题和侧栏可能仍然可见。
+            self.start_animation(t)
+        if not on_table:
+            self.own_at = None
+            self.returning_at = None
+            if (recent or self.motion_count >= 2) and not end_text.dialog_bounds(a):
+                self.start_animation(t)
+            return self.animation_since is not None
+        if self.animation_since is None:
+            return False
+        if moving or self.returning_at is None:
+            self.returning_at = t
+            return True
+        if t - self.returning_at < 0.08:
+            return True
+        self.animation_since = self.returning_at = None
+        self.log("animation_end")
+        self.emit("status", "已核验牌桌，继续对局")
+        return False
+
     def resumed(self, t):
         self.clear_help(t)
         self.recovering = None
+        self.reloaded = False
+        self.notice_clicks[end_text.RECONNECT] = 0
+        self.retry_notice.pop(end_text.RECONNECT, None)
         self.last_board = t
         self.log("resumed")
         self.emit("log", "已重新核验游戏画面，继续原任务。")
@@ -114,6 +168,8 @@ class Match(Session):
             return self.notice is not None
         if v.controls(a) and not end_text.dialog_bounds(a):
             self.notice = None
+            self.notice_clicks[end_text.REWARD] = 0
+            self.retry_notice.pop(end_text.REWARD, None)
             self.next_notice = t + 0.55
             return False
         target = end_text.notice(a)
@@ -234,7 +290,8 @@ class Match(Session):
                 self.resumed(t)
                 self.playing = not v.exchange(a)
                 if self.playing:
-                    self.index = max(self.index, 1)
+                    self.index = max(1, self.index + int(self.round_closed))
+                    self.round_closed = False
                 self.finished = False
                 self.resume_after = None
         if self.ended:
@@ -254,6 +311,7 @@ class Match(Session):
                 return
             self.pending = None
         if result:
+            self.animation_since = self.returning_at = None
             if self.seen:
                 if self.ending_since is None:
                     self.ending_since = t
@@ -267,20 +325,35 @@ class Match(Session):
                     self.log("completed")
             return
         self.ending_since = None
-        if self.on_table(a):
+        on_table = self.on_table(a)
+        if self.seen and self.playing:
+            if (not on_table or self.animation_since is not None) and (
+                v.round_ok(a) or v.final_ok(a)
+            ):
+                self.animation_since = self.returning_at = None
+            elif self.animation_wait(a, t, on_table):
+                return
+        if on_table:
             self.last_board = t
-            if self.playing and self.turn is not None and t - self.turn >= 6 and v.own(a):
-                self.need_help("本次出牌已等待 6 秒，仍未确认操作成功，请检查牌桌。")
+            exchanging = v.exchange(a)
+            # 布局读不全时 Session.turn 还未开始，仍要在基础时间内提醒。
+            if not self.playing or exchanging or t < self.frozen_until or not v.own(a):
+                self.own_at = None
+            elif self.own_at is None:
+                self.own_at = self.turn if self.turn is not None else t
+            if self.own_at is not None and t - self.own_at >= 2.5:
+                self.need_help("本次出牌已等待 2.5 秒，仍未确认操作成功，请检查牌桌。")
             else:
                 self.clear_help(t)
             if self.first_board is None:
                 self.first_board = t
-                self.resume_after = t + 1.15
+                self.resume_after = t + 0.35
                 return
             if not self.seen and t - self.first_board < 0.08:
                 return
-            exchanging = v.exchange(a)
             if exchanging:
+                self.begin_exchange(t)
+                self.effect_at = None
                 # 中途接入时换牌可能已由用户提交。提示消失后仍要能进入打牌状态。
                 if not self.playing:
                     self.resume_after = t + 0.45
@@ -292,7 +365,8 @@ class Match(Session):
                 self.resume_after = None
                 if not self.playing:
                     self.playing = True
-                    self.index = max(1, self.index)
+                    self.index = max(1, self.index + int(self.round_closed))
+                    self.round_closed = False
                     if not self.exchange_submitted:
                         self.emit("status", "已接入当前对局")
             if self.exchange_submitted and not exchanging and self.playing:
@@ -301,7 +375,11 @@ class Match(Session):
         elif not self.seen:
             self.first_board = None
             return
+        was_closed = self.round_closed
         super().step(a, t, prev)
+        if self.round_closed and not was_closed:
+            self.first_board = None
+            self.resume_after = None
         if self.seen and self.awaiting_next:
             self.log("next_table", self.rematch_clicks)
             self.awaiting_next = False
@@ -448,7 +526,20 @@ class Match(Session):
                     return False
                 if getattr(self.w, "web_mode", False) is not True:
                     self.check_desktop(a, t)
+                if self.recheck_table:
+                    observer.recalibrate(t - self.zero)
+                    self.recheck_table = False
+                effect = getattr(observer, "last_effect", None)
+                if isinstance(effect, tuple) and effect[0] == self.index:
+                    self.effect_at = self.zero + effect[1]
                 self.advance(a, t, prev)
+                if getattr(self.w, "web_mode", False) is True and not stop.is_set():
+                    self.w.idle_motion(a, t)
+            except SceneChanged:
+                self.start_animation(t)
+                prev = t
+                stop.wait(0.12)
+                continue
             except Interrupted as exc:
                 if not (self.seen or self.awaiting_next):
                     raise
@@ -485,7 +576,8 @@ class Match(Session):
                 self.emit("status", "等待结算和续局按钮")
             if self.requeued:
                 return True
-            if self.seen and not self.wait_hint and t - max(start, self.progress_at) > 10:
+            animation = self.animation_since is not None and t - self.animation_since < 30
+            if self.seen and not animation and not self.wait_hint and t - max(start, self.progress_at) > 10:
                 self.snapshot(a, "waiting_screen")
                 self.need_help("连续 10 秒未能识别下一步操作，请检查游戏弹窗或网络。")
             if not self.seen and t - max(start, self.progress_at) > 45:

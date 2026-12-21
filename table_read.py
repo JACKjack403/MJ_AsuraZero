@@ -7,6 +7,7 @@ import numpy as np
 
 import river
 from river import SEATS
+from table_effects import Effects, central_flash, crosses_digits
 
 
 @lru_cache(None)
@@ -111,9 +112,11 @@ def _source(seat, side, n):
     return SEATS[(SEATS.index(seat) + delta) % 4]
 
 
-def _group(img, seat):
+def _group(img, seat, cloth=None):
     # 三张副露占约 79 像素。明杠与暗杠分别占 103 和 96 像素。
     if img.shape[1] < 103:
+        return None
+    if not _has_faces(img):
         return None
 
     def face(x, w=24):
@@ -142,15 +145,23 @@ def _group(img, seat):
         ratio = face(x, 31)
         if ratio < 0.23:
             continue
-        band = img[26:31, x + 5 : x + 26].min(axis=2).mean()
+        # 亮色桌布也会满足白牌条件。先检查横牌外侧是否与空桌一致。
+        exposed = river.is_cloth(img[33:47, x + 1:x + 30], cloth)
+        if exposed and min(cloth[1]) >= 252:
+            # 纯白桌布与白板同色。加杠的第二张横牌应有横贯牌宽的接缝。
+            seam = img[23:27, x + 3:x + 28].mean(axis=(1, 2))
+            exposed = seam.min() > 235
+        band = 0 if exposed else img[26:31, x + 5 : x + 26].min(axis=2).mean()
         stacked = (
-            _face_ratio(img[34:46, x + 4 : x + 27]) > 0.34
+            not exposed and _face_ratio(img[34:46, x + 4 : x + 27]) > 0.34
             and _face_ratio(img[42:46, x + 4 : x + 27]) > 0.27
         )
         if not stacked and band > (210 if seat == "top" else 162):
             continue
         for n in [3] if stacked else [3, 4]:
             if side >= n:
+                continue
+            if n == 4 and river.is_cloth(img[:24, 79:103], cloth):
                 continue
             keys = [(24 * i + 7 * (i > side), i == side, 0) for i in range(n)]
             if stacked:
@@ -206,14 +217,23 @@ def _group(img, seat):
     return None
 
 
+def _has_faces(img):
+    # 连续白板也应有牌缝。空白浅色桌布不能仅凭亮度被组合成碰或加杠。
+    detail = river.detail(img[:32, :76])[3:29, 2:-2]
+    return cv2.countNonZero(cv2.inRange(detail, 10, 255)) >= 20
+
+
 def melds(img, seat):
     groups = []
     start = 0
+    cloth = river.cloth_bounds(img[:, -80:])
     for _ in range(4):
-        group = _group(img[:, start:], seat)
+        if river.is_cloth(img[:32, start:start + 76], cloth):
+            break
+        group = _group(img[:, start:], seat, cloth)
         if not group:
             # 有牌形却无法成组时，明确该区域没有读完。
-            if (
+            if _has_faces(img[:, start:]) and (
                 _face_ratio(img[4:21, start + 4 : start + 67]) > 0.24
                 or _face_ratio(img[4:21, start + 4 : start + 22]) > 0.3
             ):
@@ -248,20 +268,7 @@ def view(frame, b):
 
 
 def animation(img):
-    patch = img[20:232, 90:434]
-    B, G, R = cv2.split(patch)
-    warm = cv2.inRange(patch, (0, 0, 166), (195, 219, 255)) & cv2.inRange(
-        cv2.subtract(R, B), 84, 255
-    )
-    bright = cv2.inRange(patch, (244, 244, 244), (255, 255, 255))
-    vivid = cv2.inRange(
-        cv2.subtract(cv2.max(R, cv2.max(G, B)), cv2.min(R, cv2.min(G, B))), 108, 255
-    )
-    glow = warm | bright | (vivid & cv2.inRange(cv2.max(B, G), 180, 255))
-    regions = cv2.connectedComponentsWithStats(
-        cv2.morphologyEx(glow, cv2.MORPH_CLOSE, np.ones((4, 4), np.uint8))
-    )[2][1:]
-    return cv2.countNonZero(glow) > 4200 or any(v[4] > 1050 for v in regions)
+    return central_flash(img)
 
 
 def markers(view):
@@ -279,6 +286,8 @@ def markers(view):
             continue
         x, y = x - 1, y - 1
         cx, cy = round((x + w / 2) * 2) - 525, round((y + h / 2) * 2) - 224
+        if abs(cx) <= 119 and abs(cy) <= 74:
+            continue  # 计分盘上的棒头和装饰不属于牌河和牌标记。
         fill = cv2.countNonZero(mask[max(0, y) : y + h, max(0, x) : x + w])
         river_zone = (abs(cx) < 150 and -219 < cy < 262) or (abs(cx) < 365 and -110 < cy < 90)
         outer = abs(cx) > 320 and abs(cx) < 502 and 100 < abs(cy) < 180
@@ -364,7 +373,16 @@ class TableReader(river.Reader):
         self.hud = None
         self.status = "unavailable"
         self.geometry = None
-        self.last_frame = None
+        self.effects = Effects()
+        self.rechecking = False
+
+    def recalibrate(self):
+        """保留日志已确认的牌，废弃转场前的所有像素、位置和识别缓存。"""
+        self.board = self.geometry = self.hud = None
+        self.memo.clear()
+        self.cache.clear()
+        self.effects = Effects()
+        self.rechecking = True
 
     def _cached(self, name, image, func, threshold=1.1):
         old = self.memo.get(name)
@@ -381,29 +399,31 @@ class TableReader(river.Reader):
         return value
 
     def read(self, frame, board=None):
-        rivers = super().read(frame, board)
         self.extra = None
         self.status = "unavailable"
-        if rivers is None:
-            self.last_frame = None
+        before = self.geometry
+        b = self.resolve(frame, board)
+        if b is None:
+            if before is not None:
+                self.recalibrate()
             return None
-        b = self.board
-        if (b, frame.shape) != self.geometry:
+        if (b, frame.shape) != before:
             self.geometry = b, frame.shape
             self.memo.clear()
+            self.cache.clear()
             self.hud = None
-            self.last_frame = None
+            self.effects = Effects()
+            self.rechecking |= before is not None
         center = view(frame, b)
-        # 逐帧突变只拦截大范围遮挡，正常摸打、横牌和翻宝牌仍可通过。
-        patch = cv2.resize(center[16:243, 74:450], (94, 57), interpolation=cv2.INTER_AREA)
-        moving = (
-            self.last_frame is not None
-            and (cv2.absdiff(self.last_frame, patch).max(axis=2) > 50).mean() > 0.125
-        )
-        self.last_frame = patch
-        if moving or animation(center):
+        if self.effects.global_change(center):
             self.status = "effect"
+            self.recalibrate()
             return None
+        if self.rechecking:
+            self.status = "rechecking"
+            self.rechecking = False
+            return None
+        rivers = self.read_rivers(frame, b, self.effects.blocked)
 
         if self.hud is None:
             self.hud = panel(frame, b)
@@ -419,12 +439,15 @@ class TableReader(river.Reader):
         strip = indicator_strip(frame, b, hud) if hud else None
         dora = (
             self._cached("dora", strip, lambda: indicators(strip), 0.75)
-            if strip is not None
+            if strip is not None and not self.effects.blocked("dora_indicators", strip)
             else None
         )
         groups = {}
         for seat in SEATS[:3]:
             region = rect(frame, b, seat)
+            if self.effects.blocked("melds." + seat, region):
+                groups[seat] = {"complete": False, "groups": []}
+                continue
             stamp = cv2.resize(region, (212, 26), interpolation=cv2.INTER_AREA)
             groups[seat] = self._cached(
                 seat,
@@ -438,8 +461,11 @@ class TableReader(river.Reader):
         if mode is True:
             crops = list(score_inputs(frame, b))
             stamp = cv2.resize(np.vstack(crops), (64, 60), interpolation=cv2.INTER_AREA)
-            scores = self._cached("points", stamp, lambda: read_scores(crops))
-            found = markers(center)
+            if any(crosses_digits(crop) for crop in crops):
+                self.effects.hidden.add("scores")
+            else:
+                scores = self._cached("points", stamp, lambda: read_scores(crops))
+            found = None if self.effects.hidden.intersection(SEATS) else markers(center)
             marked = len(found) if found is not None else None
             if marked:
                 status = retirement(marked, source="markers")
@@ -451,6 +477,7 @@ class TableReader(river.Reader):
             ):
                 status = retirement(0, source="opening")
         self.extra = {
+            "obscured": sorted(self.effects.hidden),
             "melds": groups,
             "dora_indicators": dora,
             "dora": [dora_for(code) for code in dora] if dora else None,

@@ -71,6 +71,14 @@ def _boxes(region, wide=False):
             yield (start, y1, end, y2)
 
 
+_CHINESE = str.maketrans(dict(pair for pair in (
+    "來来 確确 認认 繼继 續续 請请 選选 擇择 張张 進进 換换 薦荐 過过 榮荣 槓杠 "
+    "網网 絡络 連连 線线 斷断 開开 異异 時时 穩稳 錯错 誤误 敗败 對对 結结 試试 "
+    "遊游 戲戏 關关 閉闭 後后 獲获 禮礼 獎奖 勵励 寶宝 點点 擊击 輕轻 觸触 區区 處处 畫画 "
+    "購购 買买 費费 離离 棄弃 廳厅 刪删 兌兑 錄录 帳账 賬账 號号 贈赠 領领 羅罗 戰战 東东"
+).split()))
+
+
 def _read(parts):
     letters = _alphabet()
     batch = np.zeros((len(parts), 3, 48, 320), np.float32)
@@ -84,7 +92,7 @@ def _read(parts):
         keep = (idx != 0) & (idx != np.r_[0, idx[:-1]])
         text = "".join(letters[c] for c in idx[keep]).replace(" ", "")
         confidence = float(scores.max(axis=1)[keep].mean()) if keep.any() else 0.0
-        yield (text.translate(str.maketrans("來確認繼續", "来确认继续")), confidence)
+        yield (text.translate(_CHINESE), confidence)
 
 
 def labels(region, wide=False):
@@ -197,6 +205,7 @@ def dialog_button(frame, bounds):
             "删除",
             "兑换",
             "登录",
+            "登入",
             "账号",
             "帐号",
             "切换",
@@ -211,12 +220,22 @@ def dialog_button(frame, bounds):
     if "修罗之战" in mode and any(s in mode for s in ("三人", "四人南")):
         return None
     actions = [(word, pos) for ((pos, _), (word, c)) in zip(boxes, decoded) if c >= 0.82]
-    retry = {"重试", "重连", "重新连接", "重新连接游戏", "返回对局", "继续对局", "重新进入对局"}
+    retry = {"重试", "重连", "重新连接", "重新连线", "重新连接游戏", "返回对局", "继续对局", "重新进入对局"}
     lost = re.search(
-        r"网络.{0,6}(异常|超时|中断|断开|不稳定|错误|失败)|连接.{0,5}(断开|失败|中断|超时)"
-        r"|断开.{0,4}连接|重新连接|对局尚未结束|未结束的对局|正在进行的对局",
+        r"网[络路].{0,6}(异常|超时|中断|断开|不稳定|错误|失败)|连[接线].{0,5}(断开|失败|中断|超时)"
+        r"|断开.{0,4}连[接线]|重新连[接线]|对局尚未结束|未结束的对局|正在进行的对局",
         body,
     )
+    # 模型字表不含「斷」「認」。仅允许固定断线句省略该字，确认还需按钮字形独立通过。
+    lost = lost or re.fullmatch(r"网[络路]连[线接]已(?:中|开)[！!。]?", body)
+    if lost:
+        from buttons import _read as glyph
+
+        actions = [
+            ("确认" if word == "确" and confidence >= .85 and glyph(255 - crop) == "confirm"
+             else word, pos)
+            for (pos, crop), (word, confidence) in zip(boxes, decoded) if confidence >= .82
+        ]
     if lost or any(word in retry for word, _ in actions):
         targets = [
             pos for word, pos in actions if word in retry or (lost and word in {"确认", "确定"})
@@ -267,7 +286,7 @@ def reward(frame):
             continue
         if (
             re.search(
-                "选择|自选|赠送|购买|消耗|使用|支付|充值|兑换|领取|登录|匹配|返回大厅|再来一局|取消|网络|连接",
+                "选择|自选|赠送|购买|消耗|使用|支付|充值|兑换|领取|登录|登入|匹配|返回大厅|再来一局|取消|网[络路]|连[接线]",
                 word,
             )
             or word in NEXT

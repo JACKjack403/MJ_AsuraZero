@@ -1,6 +1,7 @@
 """AsuraZero 面板。后台任务只经消息队列更新界面。"""
 
 import ctypes
+from functools import partial
 import math
 import os
 from pathlib import Path
@@ -38,7 +39,7 @@ def _sound():
             pass  # 没有可用的音频设备时仍保留弹窗。
 
 
-def _worker(games, record, stop, events, random_mouse, level, web=None):
+def _worker(games, record, stop, events, random_mouse, level, web=None, *, show_pointer=False):
 
     def emit(kind, value):
         events.put((kind, value))
@@ -54,7 +55,8 @@ def _worker(games, record, stop, events, random_mouse, level, web=None):
             from web_session import light_worker
 
             with light_worker():
-                run(games, record, stop, emit, random_mouse=random_mouse, level=level, web=web)
+                run(games, record, stop, emit, random_mouse=random_mouse, level=level, web=web,
+                    show_pointer=show_pointer)
     except Exception as exc:
         if stop.is_set() or getattr(exc, "manual_stop", False):
             emit("log", str(exc) or "已手动停止")
@@ -86,6 +88,7 @@ class Panel:
         self.count = tk.StringVar(value="1")
         self.record = tk.BooleanVar(value=False)
         self.random_mouse = tk.BooleanVar(value=True)
+        self.show_pointer = tk.BooleanVar(value=True)
         self.level = tk.StringVar(value=ORIGINAL)
         self.mode = tk.StringVar(value="desktop")
         self.web = None
@@ -238,6 +241,7 @@ class Panel:
 
     def _refresh_web(self):
         web = self.mode.get() == "web"
+        self.pointer_option.configure(state="normal" if web and not self.busy else "disabled")
         linked = self.connection == "ready"
         filling = self.connection == "filling"
         pending = self.connection in ("pending", "filling")
@@ -461,10 +465,16 @@ class Panel:
             "highlightthickness": 0,
             "cursor": "hand2",
         }
+        mouse_row = tk.Frame(box, bg=WHITE)
+        mouse_row.pack(fill="x")
         self.mouse = tk.Checkbutton(
-            box, text=" 随机鼠标操作", variable=self.random_mouse, **options
+            mouse_row, text=" 随机鼠标操作", variable=self.random_mouse, **options
         )
-        self.mouse.pack(anchor="w")
+        self.mouse.pack(side="left")
+        self.pointer_option = tk.Checkbutton(
+            mouse_row, text=" 网页指针", variable=self.show_pointer, **options
+        )
+        self.pointer_option.pack(side="right", padx=(p(8), 0))
         self._label(box, "随机落点、点击时间和移动弧线", 12, MUTED).pack(
             anchor="w", pady=(p(5), p(12))
         )
@@ -682,7 +692,7 @@ class Panel:
         self.stop = threading.Event()
         args = (games, self.record.get(), self.stop, self.events, self.random_mouse.get(), self.level.get())
         if web:
-            self.web.submit(_worker, *args)
+            self.web.submit(partial(_worker, show_pointer=self.show_pointer.get()), *args)
         else:
             threading.Thread(target=_worker, args=args, name="task-worker", daemon=False).start()
 
@@ -816,9 +826,11 @@ def main():
                 assert sample(key).size
             assert ui.go.cget("text") == "开始" and (not ui.record.get())
             assert ui.random_mouse.get()
+            assert ui.show_pointer.get() and ui.pointer_option.cget("state") == "disabled"
             assert ui.level.get() == ORIGINAL
             assert ui.mode.get() == "desktop"
             ui.mode_buttons[1].invoke()
+            assert ui.pointer_option.cget("state") == "normal"
             assert ui.mode.get() == "web" and ui.go.cget("state") == "disabled"
             assert ui.web_button.cget("state") == "normal"
             ui._handle("web", ("ready", "测试"))
