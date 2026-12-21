@@ -1,0 +1,8 @@
+Local character recognition uses the unmodified Chinese PP-OCRv4 detection and
+recognition models from the RapidOCR rapidocr-onnxruntime 1.4.4 distribution.
+PaddleOCR: https://github.com/PaddlePaddle/PaddleOCR
+RapidOCR: https://github.com/RapidAI/RapidOCR
+License: Apache License 2.0, see LICENSE-2.0.txt.
+
+ONNX Runtime is distributed under the MIT License. See ORT-LICENSE.txt and
+ORT-ThirdPartyNotices.txt in this folder.

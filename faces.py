@@ -1,0 +1,224 @@
+"""只读取裁好的 BGR 手牌图片。字牌顺序为东南西北白发中，未知牌用 ?。"""
+
+from functools import lru_cache
+import os
+from pathlib import Path
+import re
+import cv2
+import numpy as np
+
+_NAME = "(?:[0-9][mps]|[1-7]z)"
+_FILES = re.compile(f"({_NAME})(?:_[\\w-]+)?")
+_INK_WEIGHTS = np.array([[1, -1, -1], [0, 0.8, 0], [0, 0, 0.8]], np.float32)
+
+
+def crops(a: np.ndarray, xs: list[int]) -> list[np.ndarray]:
+    """从 918 × 562 的画面取落下的手牌。只裁牌面，排除牌顶的换牌提示。"""
+    if a.shape != (562, 918, 3) or a.dtype != np.uint8:
+        raise ValueError("需要 918 × 562 BGR 画面")
+    if any(x < 22 or x > 895 for x in xs):
+        raise ValueError("牌面中心超出画面")
+    return [a[469:540, x - 22 : x + 23] for x in xs]
+
+
+def _vector(image):
+    size = (20, 34) if image.ndim == 3 else (24, 24)
+    small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+    if image.ndim == 3:
+        smooth = cv2.transform(cv2.blur(small, (3, 3)), _INK_WEIGHTS)
+        smooth[18:, :, 1] //= 2
+    else:
+        smooth = cv2.GaussianBlur(small, (5, 5), 0.95)
+    return cv2.normalize(smooth, None, norm_type=cv2.NORM_L2, dtype=cv2.CV_32F).ravel()
+
+
+class _Templates:
+    """按名称分组，一次计算所有样本的相似度。"""
+
+    def __init__(self, samples):
+        self.names = list(samples)
+        groups = list(samples.values())
+        self.starts = np.cumsum([0] + [len(rows) for rows in groups[:-1]])
+        self.vectors = np.vstack(groups)
+
+    def choose(self, sample, minimum, margin):
+        scores = np.einsum("ij,j->i", self.vectors, sample)
+        best = np.maximum.reduceat(scores, self.starts)
+        i = best.argmax()
+        score = best[i]
+        if score < minimum:
+            return "?"
+        best[i] = -1
+        if score - best.max() < margin:
+            return None
+        return self.names[i]
+
+
+def _extract(crop):
+    if not isinstance(crop, np.ndarray) or crop.shape != (71, 45, 3) or crop.dtype != np.uint8:
+        return None
+    face = crop[5:-5, 3:-3]
+    (b, g, r) = cv2.split(face)
+    ink = cv2.compare(cv2.min(cv2.min(b, g), r), 170, cv2.CMP_LT)
+    neighbors = cv2.boxFilter(ink, cv2.CV_16S, (3, 3), normalize=False)
+    ink[neighbors < 765] = 0
+    n = cv2.countNonZero(ink)
+    if n == 0:
+        if min(cv2.mean(face)[:3]) >= 200:
+            return "5z"
+        return None
+    (x, y, w, h) = cv2.boundingRect(ink)
+    if n < 40 or n > 0.72 * ink.size or w < 5 or (h < 10):
+        return None
+    red = cv2.compare(cv2.subtract(r, cv2.max(g, b)), 36, cv2.CMP_GT)
+    green = cv2.compare(cv2.subtract(g, r), 22, cv2.CMP_GT)
+    red = cv2.bitwise_and(ink, red)
+    green = cv2.bitwise_and(ink, green)
+    rect = np.s_[y : y + h, x : x + w]
+    return cv2.merge([ink[rect], red[rect], green[rect]])
+
+
+@lru_cache(maxsize=1)
+def _fonts():
+    """只在本机有 Pillow 及相应字体时生成参考字形，不下载字体。"""
+    try:
+        from PIL import ImageFont
+    except ImportError:
+        return {}
+    samples = {}
+    for file in ("simkai.ttf", "STKAITI.TTF", "simsun.ttc", "msyh.ttc", "simfang.ttf"):
+        try:
+            font = ImageFont.truetype(
+                str(Path(os.getenv("WINDIR", "C:/Windows")) / "Fonts" / file), 36
+            )
+        except OSError:
+            continue
+        for name, chars in (
+            ("1z", "東东"),
+            ("2z", "南"),
+            ("3z", "西"),
+            ("4z", "北"),
+            ("6z", "發发"),
+            ("7z", "中"),
+        ):
+            for ch in chars:
+                for stroke in (0, 1):
+                    bitmap = font.getmask(ch, mode="L", stroke_width=stroke)
+                    pixels = np.asarray(bitmap, np.uint8).reshape(bitmap.size[::-1])
+                    mask = cv2.compare(pixels, 90, cv2.CMP_GE)
+                    (x, y, w, h) = cv2.boundingRect(mask)
+                    if w and h:
+                        samples.setdefault(name, []).append(_vector(mask[y : y + h, x : x + w]))
+    banks = {}
+    for color, names in (("black", ("1z", "2z", "3z", "4z")), ("green", ("6z",)), ("red", ("7z",))):
+        group = {name: samples[name] for name in names if name in samples}
+        if group:
+            banks[color] = _Templates(group)
+    return banks
+
+
+def _zhong(ink):
+    (h, w) = ink.shape
+    stems = np.count_nonzero(ink[:, w * 2 // 5 : w * 3 // 5 + 1], axis=0)
+    if max(stems) < 0.85 * h:
+        return False
+    (contours, tree) = cv2.findContours(ink, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    sides = set()
+    for contour, node in zip(contours, tree[0]):
+        if node[3] < 0 or cv2.contourArea(contour) < 0.025 * w * h:
+            continue
+        (x, y, a, b) = cv2.boundingRect(contour)
+        if 0.25 * h < y + b / 2 < 0.7 * h:
+            sides.add(x + a / 2 < w / 2)
+    return len(sides) == 2
+
+
+def _honor(symbol, fonts):
+    (ink, red, green) = cv2.split(symbol)
+    (h, w) = ink.shape
+    n = cv2.countNonZero(ink)
+    if w < 16 or h < 18 or (not 0.6 <= w / h <= 1.5) or (not 0.1 < n / (w * h) < 0.74):
+        return "?"
+    if cv2.countNonZero(red) > 0.78 * n:
+        if _zhong(ink):
+            return "7z"
+        color = "red"
+    elif cv2.countNonZero(green) > 0.72 * n:
+        color = "green"
+    elif cv2.countNonZero(red) + cv2.countNonZero(green) < 0.08 * n:
+        color = "black"
+    else:
+        return "?"
+    if color not in fonts:
+        return "?"
+    return fonts[color].choose(_vector(ink), 0.91, 0.035) or "?"
+
+
+class FaceReader:
+    """目录中可放 1m.png、1m_a.png 等 45 × 71 像素的牌面样本。"""
+
+    def __init__(self, directory: Path):
+        self.directory = Path(directory)
+        self.fonts = _fonts()
+        self.samples = {}
+        red_bamboo = []
+        for path in sorted(self.directory.glob("*.png")):
+            match = _FILES.fullmatch(path.stem)
+            if not match:
+                continue
+            try:
+                image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+            except (OSError, cv2.error):
+                continue
+            symbol = _extract(image)
+            if isinstance(symbol, np.ndarray):
+                self.samples.setdefault(match[1], []).append(_vector(symbol))
+                if match[1] == "5s":
+                    ink = symbol[:, :, 0]
+                    red_bamboo.append(_vector(cv2.merge([ink, ink, np.zeros_like(ink)])))
+                    (b, g, r) = cv2.split(image)
+                    shaded = _extract(cv2.merge([b, cv2.min(g, r), cv2.max(g, r)]))
+                    if isinstance(shaded, np.ndarray):
+                        red_bamboo.append(_vector(shaded))
+        if red_bamboo:
+            self.samples.setdefault("0s", red_bamboo)
+        if self.samples:
+            self.templates = _Templates(self.samples)
+            return
+        self.templates = None
+
+    def read(self, crops: list[np.ndarray]) -> list[str]:
+        result = []
+        for crop in crops:
+            symbol = _extract(crop)
+            if not isinstance(symbol, np.ndarray):
+                result.append(symbol or "?")
+                continue
+            guess = self.templates.choose(_vector(symbol), 0.955, 0.023) if self.templates else "?"
+            result.append(_honor(symbol, self.fonts) if guess == "?" else guess or "?")
+        return result
+
+    def label(self, crop: np.ndarray, name: str) -> Path:
+        """保存并立即启用样本。以独占方式创建文件，不覆盖已有标注。"""
+        if not (isinstance(name, str) and re.fullmatch(_NAME, name)):
+            raise ValueError("牌名应为 0m–9m、0p–9p、0s–9s 或 1z–7z")
+        symbol = _extract(crop)
+        if symbol is None or (isinstance(symbol, str) and symbol != name):
+            raise ValueError("需要清晰的 45 × 71 BGR 牌面，空白牌只能标为 5z")
+        (ok, png) = cv2.imencode(".png", crop)
+        if not ok:
+            raise ValueError("PNG 编码失败")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        index = 0
+        while True:
+            path = self.directory / (f"{name}_{index}.png" if index else f"{name}.png")
+            try:
+                with path.open("xb") as stream:
+                    stream.write(png)
+                break
+            except FileExistsError:
+                index += 1
+        if isinstance(symbol, np.ndarray):
+            self.samples.setdefault(name, []).append(_vector(symbol))
+            self.templates = _Templates(self.samples)
+        return path

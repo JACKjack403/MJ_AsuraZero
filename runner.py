@@ -1,0 +1,63 @@
+"""桌面窗口和运行逻辑之间的接口。"""
+
+from contextlib import contextmanager
+from time import monotonic
+import ctypes as C
+from ctypes import wintypes as W
+from window import OUT, Window, Halt
+from series import Match
+from buttons import warmup
+from strategy import LEVELS, ORIGINAL
+
+
+@contextmanager
+def exclusive():
+    kernel = C.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = (C.c_void_p, W.BOOL, W.LPCWSTR)
+    kernel.CreateMutexW.restype = W.HANDLE
+    handle = kernel.CreateMutexW(None, False, "Local\\QueHunFriendPractice_Desktop")
+    exists = C.get_last_error() == 183
+    if not handle:
+        raise Halt("无法检查是否已有任务运行")
+    try:
+        if exists:
+            raise Halt("已有任务正在运行")
+        yield None
+    finally:
+        kernel.CloseHandle(W.HANDLE(handle))
+
+
+def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL):
+    if level not in LEVELS:
+        raise ValueError("未知策略")
+    if not isinstance(games, int) or not 1 <= games <= 99:
+        raise ValueError("局数须为 1 到 99")
+    with exclusive():
+        w = Window(stop, random_mouse=random_mouse)
+        if stop.is_set():
+            return
+        if not w.activate():
+            emit("status", "请在 15 秒内切至雀魂")
+            limit = monotonic() + 15
+            while not w.focused() and monotonic() < limit:
+                w.check_cancel()
+                if stop.wait(0.1):
+                    return
+        w.check()
+        warmup()
+        for position in range(1, games + 1):
+            if stop.is_set():
+                return
+            w.check()
+            emit("status", f"等待第 {position} 局 · 修罗之战")
+            emit(
+                "log", "等待你已匹配的牌桌。" if position == 1 else "正在检查续局弹窗，等待下一桌。"
+            )
+            s = Match(w, record, emit, level)
+            try:
+                if not s.run_game(position, games, stop):
+                    return
+            except Exception as exc:
+                if s.awaiting_next or s.ended:
+                    s.log("transition_error", f"{type(exc).__name__}: {exc}")
+                raise

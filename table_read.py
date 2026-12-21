@@ -1,0 +1,463 @@
+"""四人牌桌的公开牌区。只分析已捕获的画面。"""
+
+from functools import lru_cache
+
+import cv2
+import numpy as np
+
+import river
+from river import SEATS
+
+
+@lru_cache(None)
+def _coords(seat):
+    # 从各家的右手端沿外沿展开。图中每 24 像素为一张直立牌的宽度。
+    y, x = np.indices((52, 424), np.float32)
+    t = (x + 0.5) / 24
+    depth = (y + 0.5) / 24
+    x0, y0 = {"top": (-372, -260), "left": (-597, 347), "right": (406, -256)}[seat]
+    dx, dy = {"top": (t, depth), "left": (depth, -t), "right": (-depth, t * 0.98)}[seat]
+    scale = 1 + 0.00064 * (y0 + 14)
+    q = 1 / (1 - 0.017 * dy * scale)
+    return (x0 + 37.35 * scale * dx) * q, y0 + 26.25 * scale * scale * dy * q
+
+
+def rect(a, b, seat):
+    x, y = _coords(seat)
+    return cv2.remap(a, x * b.sx + b.x - 0.5, y * b.sy + b.y - 0.5, cv2.INTER_LINEAR)
+
+
+def normal(code):
+    return "5" + code[1] if code.startswith("0") else code
+
+
+def dora_for(code):
+    if code == "?":
+        return "?"
+    n, s = normal(code)
+    n = int(n)
+    if s != "z":
+        return str(n % 9 + 1) + s
+    return str(n % 4 + 1 if n <= 4 else (n - 4) % 3 + 5) + "z"
+
+
+@lru_cache(None)
+def _hud():
+    with np.load(river.BASE / "models" / "river_anchor.npz") as data:
+        return data["hud"]
+
+
+def panel(a, b):
+    """找宝牌框下的供托与本场栏，避开随时会变的五个牌面。"""
+    h, w = a.shape[:2]
+    x0 = max(0, round(b.x - 660 * b.sx))
+    if x0 < w * 0.16:
+        x0 = 0
+    y0 = max(0, round(b.y - 232 * b.sy))
+    roi = a[y0 : min(h, round(b.y - 127 * b.sy)), x0 : round(b.x - 355 * b.sx)]
+    if not roi.size:
+        return None
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    best = 0.48
+    result = None
+    for f in (1, 0.965, 1.035, 1.08, 0.92):
+        width, height = round(205 * b.sx * f), round(39 * b.sy * f)
+        if width > gray.shape[1] or height > gray.shape[0] or height < 5:
+            continue
+        ref = cv2.resize(_hud(), (width, height), interpolation=cv2.INTER_AREA)
+        _, q, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, ref, cv2.TM_CCOEFF_NORMED))
+        if q > best:
+            best = q
+            result = x + x0, y + y0, width / 205, b.sy * f
+    return result
+
+
+def indicator_strip(frame, b, found=None):
+    found = found or panel(frame, b)
+    if found is None:
+        return None
+    x, y, sx, sy = found
+    x, y = x + 10 * sx, y - 56 * sy
+    if y < -1:
+        return None
+    matrix = np.float32([[185 * sx / 120, 0, x], [0, 53 * sy / 32, y]])
+    return cv2.warpAffine(frame, matrix, (120, 32), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+
+def indicators(strip):
+    if strip is None:
+        return None
+    cells = []
+    for tile in np.hsplit(strip, 5):
+        core = tile[3:29, 3:21]
+        # 浅色花纹牌背也可能被分类为发或白，先核对正面的中性白底。
+        paper = (np.ptp(core, axis=2) < 16) & (core.min(axis=2) > 168)
+        if _face_ratio(core) < 0.29 or paper.mean() < 0.21:
+            break
+        cells.append((tile, False))
+    if not cells:
+        return None
+    return [t.name for t in river._identify(cells)]
+
+
+def _face_ratio(crop):
+    lo = crop.min(axis=2)
+    return float(((lo > 116) & (crop.max(axis=2) - lo < 85)).mean())
+
+
+def _source(seat, side, n):
+    # 图中从右往左，第一张横牌来自下家，末张来自上家。
+    delta = -1 if side == 0 else 1 if side == n - 1 else 2
+    return SEATS[(SEATS.index(seat) + delta) % 4]
+
+
+def _group(img, seat):
+    # 三张副露占约 79 像素。明杠与暗杠分别占 103 和 96 像素。
+    if img.shape[1] < 103:
+        return None
+
+    def face(x, w=24):
+        return _face_ratio(img[3:22, x + 3 : x + w - 3])
+
+    if max(face(0), face(25), face(51)) < 0.24:
+        return None
+    if face(0) < 0.18 and face(72) < 0.18 and min(face(24), face(48)) > 0.3:
+        tiles = river._identify(
+            [(cv2.rotate(img[:32, x : x + 24], cv2.ROTATE_180), False) for x in (24, 48)]
+        )
+        codes = [t.name for t in tiles]
+        if "?" not in codes and normal(codes[0]) == normal(codes[1]):
+            return 96, {
+                "kind": "ankan",
+                "tiles": ["?", *reversed(codes), "?"],
+                "base": normal(codes[0]),
+                "source": None,
+                "called_index": None,
+            }
+    # 横牌长边紧贴桌沿，其内侧会露出桌面或牌的侧面。加杠则有第二张横牌。
+    candidates = []
+    crops = {}
+    for side in range(4):
+        x = side * 24
+        ratio = face(x, 31)
+        if ratio < 0.23:
+            continue
+        band = img[26:31, x + 5 : x + 26].min(axis=2).mean()
+        stacked = (
+            _face_ratio(img[34:46, x + 4 : x + 27]) > 0.34
+            and _face_ratio(img[42:46, x + 4 : x + 27]) > 0.27
+        )
+        if not stacked and band > (210 if seat == "top" else 162):
+            continue
+        for n in [3] if stacked else [3, 4]:
+            if side >= n:
+                continue
+            keys = [(24 * i + 7 * (i > side), i == side, 0) for i in range(n)]
+            if stacked:
+                keys.append((x, True, 24))
+            if any(face(k) < 0.21 for k, h, _ in keys if not h):
+                continue
+            for k, h, dy in keys:
+                if (k, h, dy) not in crops:
+                    patch = img[dy : dy + 24, k : k + 32] if h else img[:32, k : k + 24]
+                    crops[k, h, dy] = cv2.rotate(
+                        patch, cv2.ROTATE_90_COUNTERCLOCKWISE if h else cv2.ROTATE_180
+                    )
+            candidates.append((side, n, stacked, keys, band))
+    if not crops:
+        return None
+    pred = dict(zip(crops, river.classify_many(list(crops.values()))))
+    for key, tile in crops.items():
+        core = tile[5:-5, 4:-4]
+        if _face_ratio(core) > 0.97 and core.std() < 18:
+            pred[key] = ("5z", 0.99)
+    best = None
+    for side, n, stacked, keys, band in candidates:
+        labels = [pred[k] for k in keys]
+        codes = [code if q >= 0.73 else "?" for code, q in labels]
+        known = [normal(c) for c in codes if c != "?"]
+        kind = None
+        if len(known) >= 2 and len(set(known)) == 1:
+            kind = "kakan" if stacked else "daiminkan" if n == 4 else "pon"
+            if len(known) < len(codes) - 1 or (n == 4 and codes[-1] == "?"):
+                continue
+        elif n == 3 and not stacked and side == 2 and len(known) == 3:
+            a, b, c = sorted(known)
+            if a[1] == b[1] == c[1] != "z" and int(a[0]) + 1 == int(b[0]) == int(c[0]) - 1:
+                kind = "chi"
+        if not kind:
+            continue
+        value = sum(q for _, q in labels) - 0.6 * codes.count("?") - band / 500
+        if best is None or value > best[0]:
+            out = {
+                "kind": kind,
+                "tiles": codes[:n][::-1] + codes[n:],
+                "source": _source(seat, side, n),
+                "called_index": n - side,
+            }
+            if kind != "chi":
+                out["base"] = known[0]
+            if "?" in out["tiles"] and known[0] not in ("5m", "5p", "5s"):
+                out["inferred"] = [out["tiles"].index("?") + 1]
+                out["tiles"][out["inferred"][0] - 1] = known[0]
+            best = value, 24 * n + 7, out
+    if best:
+        return best[1:]
+    return None
+
+
+def melds(img, seat):
+    groups = []
+    start = 0
+    for _ in range(4):
+        group = _group(img[:, start:], seat)
+        if not group:
+            # 有牌形却无法成组时，明确该区域没有读完。
+            if (
+                _face_ratio(img[4:21, start + 4 : start + 67]) > 0.24
+                or _face_ratio(img[4:21, start + 4 : start + 22]) > 0.3
+            ):
+                return {"groups": groups, "complete": False}
+            break
+        width, info = group
+        groups.append(info)
+        start += width
+    return {"groups": groups, "complete": True}
+
+
+def read_melds(frame, board, seat, region):
+    result = melds(region, seat)
+    if not result["complete"]:
+        # 中央定位误差会在桌沿放大，只有遇到断组才沿水平方向复核。
+        for factor in (0.99, 1.01):
+            adjusted = river.Board(board.x, board.y, board.sx * factor, board.sy)
+            candidate = melds(rect(frame, adjusted, seat), seat)
+            groups = candidate["groups"]
+            if (
+                candidate["complete"]
+                and len(groups) > len(result["groups"])
+                and groups[: len(result["groups"])] == result["groups"]
+            ):
+                return candidate
+    return result
+
+
+def view(frame, b):
+    mat = np.float32([[2 * b.sx, 0, b.x - 525 * b.sx], [0, 2 * b.sy, b.y - 224 * b.sy]])
+    return cv2.warpAffine(frame, mat, (525, 258), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+
+def animation(img):
+    patch = img[20:232, 90:434]
+    B, G, R = cv2.split(patch)
+    warm = cv2.inRange(patch, (0, 0, 166), (195, 219, 255)) & cv2.inRange(
+        cv2.subtract(R, B), 84, 255
+    )
+    bright = cv2.inRange(patch, (244, 244, 244), (255, 255, 255))
+    vivid = cv2.inRange(
+        cv2.subtract(cv2.max(R, cv2.max(G, B)), cv2.min(R, cv2.min(G, B))), 108, 255
+    )
+    glow = warm | bright | (vivid & cv2.inRange(cv2.max(B, G), 180, 255))
+    regions = cv2.connectedComponentsWithStats(
+        cv2.morphologyEx(glow, cv2.MORPH_CLOSE, np.ones((4, 4), np.uint8))
+    )[2][1:]
+    return cv2.countNonZero(glow) > 4200 or any(v[4] > 1050 for v in regions)
+
+
+def markers(view):
+    """红色和牌标记可能在放铳者的牌河里。位置不能用于判定赢家。"""
+    blue, green, red = cv2.split(view)
+    mask = cv2.inRange(view, (111, 111, 166), (207, 210, 255))
+    mask &= cv2.inRange(cv2.subtract(red, green), 23, 80)
+    mask &= cv2.inRange(cv2.absdiff(green, blue), 0, 22)
+    _, _, stats, _cent = cv2.connectedComponentsWithStats(
+        cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((4, 4), np.uint8))
+    )
+    out = []
+    for x, y, w, h, area in stats[1:]:
+        if w < 8 or h < 7 or area < 63:
+            continue
+        x, y = x - 1, y - 1
+        cx, cy = round((x + w / 2) * 2) - 525, round((y + h / 2) * 2) - 224
+        fill = cv2.countNonZero(mask[max(0, y) : y + h, max(0, x) : x + w])
+        river_zone = (abs(cx) < 150 and -219 < cy < 262) or (abs(cx) < 365 and -110 < cy < 90)
+        outer = abs(cx) > 320 and abs(cx) < 502 and 100 < abs(cy) < 180
+        if not (river_zone or outer) or not (12 <= w <= 42 and 10 <= h <= 27):
+            continue
+        # 赤五和红色筒子仍有白底，和牌标记会令整张牌底色变粉。
+        px, py = (cx + 525) // 2, (cy + 224) // 2
+        core = view[max(py - 6, 0) : py + 7, max(px - 8, 0) : px + 9]
+        if fill >= 128 and fill >= 0.36 * w * h and (core.min(axis=2) > 190).mean() < 0.18:
+            out.append([cx, cy])
+    return out if len(out) <= 3 else None
+
+
+def score_inputs(a, b):
+    x, y = b.x, b.y
+    for dx, dy, w, h, rotation in [
+        (-56, -1, 21, 45, 1),
+        (-1, -40, 58, 16, 2),
+        (59, -3, 21, 45, 3),
+        (0, 39, 58, 16, 0),
+    ]:
+        crop = a[
+            round(y + (dy - h / 2) * b.sy) : round(y + (dy + h / 2) * b.sy),
+            round(x + (dx - w / 2) * b.sx) : round(x + (dx + w / 2) * b.sx),
+        ]
+        yield cv2.resize(np.rot90(crop, rotation), (128, 40), interpolation=cv2.INTER_CUBIC)
+
+
+def read_scores(crops):
+    from end_text import _read
+
+    result = {}
+    for seat, (text, q) in zip(SEATS, _read(crops)):
+        if q < 0.92 or not text.isdecimal() or len(text) > 6 or int(text) % 100:
+            return None
+        result[seat] = int(text)
+    total = sum(result.values())
+    if len(result) != 4 or not 90000 <= total <= 100000 or total % 1000:
+        return None
+    return result
+
+
+def _shura(frame, hud):
+    import vision
+
+    if frame.shape[:2] == (562, 918) and vision.match_name(frame):
+        return True
+    if hud is None:
+        return None
+    from end_text import _read
+
+    x, y, sx, sy = hud
+    title = frame[y + round(39 * sy) : y + round(74 * sy), x : x + round(212 * sx)]
+    if title.size == 0:
+        return None
+    text, q = next(_read([title]))
+    if q < 0.58:
+        return None
+    if "修罗" in text or "修羅" in text or ("修" in text and "の" in text):
+        return True
+    if any(t in text for t in ("之间", "之間", "の间", "の間")):
+        return False
+    return None
+
+
+def retirement(count=None, seats=(), source="unknown"):
+    return {
+        "retired_count": count,
+        "remaining_count": 4 - count if count is not None else None,
+        "retired_seats": list(seats),
+        "source": source,
+    }
+
+
+class TableReader(river.Reader):
+    """与牌河共用定位，未变化的分区不重复推理。"""
+
+    def __init__(self, shura=None):
+        super().__init__()
+        self.shura = shura
+        self.extra = None
+        self.memo = {}
+        self.hud = None
+        self.status = "unavailable"
+        self.geometry = None
+        self.last_frame = None
+
+    def _cached(self, name, image, func, threshold=1.1):
+        old = self.memo.get(name)
+        if old is not None:
+            change = cv2.absdiff(old[0], image)
+            # 一个位上的数字变化占比很小，不能被其他三家相同点数稀释。
+            if name == "points":
+                if change.max() < 24:
+                    return old[1]
+            elif change.mean() < threshold:
+                return old[1]
+        value = func()
+        self.memo[name] = image.copy(), value
+        return value
+
+    def read(self, frame, board=None):
+        rivers = super().read(frame, board)
+        self.extra = None
+        self.status = "unavailable"
+        if rivers is None:
+            self.last_frame = None
+            return None
+        b = self.board
+        if (b, frame.shape) != self.geometry:
+            self.geometry = b, frame.shape
+            self.memo.clear()
+            self.hud = None
+            self.last_frame = None
+        center = view(frame, b)
+        # 逐帧突变只拦截大范围遮挡，正常摸打、横牌和翻宝牌仍可通过。
+        patch = cv2.resize(center[16:243, 74:450], (94, 57), interpolation=cv2.INTER_AREA)
+        moving = (
+            self.last_frame is not None
+            and (cv2.absdiff(self.last_frame, patch).max(axis=2) > 50).mean() > 0.125
+        )
+        self.last_frame = patch
+        if moving or animation(center):
+            self.status = "effect"
+            return None
+
+        if self.hud is None:
+            self.hud = panel(frame, b)
+        hud = self.hud
+        mode = self.shura
+        if mode is None and hud is not None:
+            x, y, sx, sy = hud
+            title = frame[y + round(39 * sy) : y + round(74 * sy), x : x + round(212 * sx)]
+            if title.size:
+                mode = self._cached(
+                    "mode", cv2.resize(title, (72, 14)), lambda: _shura(frame, hud), 5
+                )
+        strip = indicator_strip(frame, b, hud) if hud else None
+        dora = (
+            self._cached("dora", strip, lambda: indicators(strip), 0.75)
+            if strip is not None
+            else None
+        )
+        groups = {}
+        for seat in SEATS[:3]:
+            region = rect(frame, b, seat)
+            stamp = cv2.resize(region, (212, 26), interpolation=cv2.INTER_AREA)
+            groups[seat] = self._cached(
+                seat,
+                stamp,
+                lambda region=region, seat=seat: read_melds(frame, b, seat, region),
+                0.48,
+            )
+        scores = None
+        marked = None
+        status = retirement()
+        if mode is True:
+            crops = list(score_inputs(frame, b))
+            stamp = cv2.resize(np.vstack(crops), (64, 60), interpolation=cv2.INTER_AREA)
+            scores = self._cached("points", stamp, lambda: read_scores(crops))
+            found = markers(center)
+            marked = len(found) if found is not None else None
+            if marked:
+                status = retirement(marked, source="markers")
+            elif (
+                marked == 0
+                and all(len(row) <= 1 for row in rivers.values())
+                and all(g["complete"] and not g["groups"] for g in groups.values())
+                and (dora or all(not row for row in rivers.values()))
+            ):
+                status = retirement(0, source="opening")
+        self.extra = {
+            "melds": groups,
+            "dora_indicators": dora,
+            "dora": [dora_for(code) for code in dora] if dora else None,
+            "scores": scores,
+            "shura": mode,
+            "win_markers": marked,
+            "retirement": status,
+        }
+        self.status = "visible"
+        return rivers
