@@ -1,5 +1,6 @@
 """专用 Chrome 临时会话。所有 Playwright 对象均留在同一个工作线程。"""
 
+import base64
 import ctypes as C
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 ENTRY = "https://game.maj-soul.com/1/"
 VIEW = (1152, 720)
+CHROME_ARGS = ["--window-size=1200,840", "--force-device-scale-factor=1", "--mute-audio"]
 USER = C.WinDLL("user32", use_last_error=True)
 USER.GetForegroundWindow.restype = W.HWND
 USER.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
@@ -71,9 +73,45 @@ def light_worker():
             kernel.SetThreadPriority(thread, priority)
 
 
+class ViewportCapture:
+    """复用专用页面的一条连接。直接取当前可视区，不要求 Chrome 临时缩放或裁切。"""
+
+    def __init__(self, page):
+        self.session = page.context.new_cdp_session(page)
+
+    def __call__(self):
+        result = self.session.send(
+            "Page.captureScreenshot",
+            {"format": "png", "fromSurface": True, "captureBeyondViewport": False},
+            timeout=2500,
+        )
+        return base64.b64decode(result["data"])
+
+
+def decode_view(raw, page=None):
+    """只对 CSS 坐标仍为标准尺寸的 125% 原生帧作本地缩小。"""
+    import cv2
+    import numpy as np
+    from window import Halt
+
+    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if image is not None:
+        if image.shape[:2] == VIEW[::-1]:
+            return image
+        if image.shape[:2] == (900, 1440) and page is not None:
+            geometry = page.evaluate(
+                "[innerWidth,innerHeight,visualViewport.width,visualViewport.height,"
+                "visualViewport.scale,scrollX,scrollY]"
+            )
+            if geometry == [*VIEW, *VIEW, 1, 0, 0]:
+                return cv2.resize(image, VIEW, interpolation=cv2.INTER_AREA)
+    raise Halt("网页尺寸变化，已停止。请恢复 100% 缩放")
+
+
 class Browser:
     def __init__(self):
         self.driver = self.browser = self.page = None
+        self.capture = None
         self.hwnd = self.pid = None
 
     def open(self):
@@ -88,7 +126,7 @@ class Browser:
                 headless=False,
                 chromium_sandbox=True,
                 timeout=20000,
-                args=["--window-size=1200,840", "--mute-audio"],
+                args=CHROME_ARGS,
             )
             context = self.browser.new_context(
                 viewport={"width": VIEW[0], "height": VIEW[1]},
@@ -96,6 +134,7 @@ class Browser:
                 accept_downloads=False,
             )
             page = self.page = context.new_page()
+            self.capture = ViewportCapture(page)
             page.set_default_timeout(3000)
             # 在打开官网之前绑定空白窗口，不枚举 GPU，不附加用户浏览器。
             tag = "Shura-" + uuid4().hex
@@ -144,6 +183,7 @@ class Browser:
 
     def close(self):
         browser, driver = self.browser, self.driver
+        self.capture = None
         self.page = self.browser = self.driver = self.hwnd = self.pid = None
         try:
             if browser:

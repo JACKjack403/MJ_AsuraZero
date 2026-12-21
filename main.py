@@ -295,7 +295,8 @@ class Session:
             self.seen = True
             self.log("table")
         if v.exchange(a):
-            self.swap(a, t)
+            if not v.exchange_waiting(a):
+                self.swap(a, t)
             return
         if not self.playing:
             self.switch_count = 0

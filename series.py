@@ -20,6 +20,8 @@ class Match(Session):
         self.last_check = -10
         self.first_board = None
         self.resume_after = None
+        self.exchange_submitted = False
+        self.reported_wait = False
         self.ending_since = None
         self.ended = False
         self.requeued = False
@@ -277,14 +279,25 @@ class Match(Session):
                 return
             if not self.seen and t - self.first_board < 0.08:
                 return
-            if self.resume_after is not None:
-                if v.exchange(a):
-                    self.resume_after = None
-                elif t >= self.resume_after and (not self.playing):
+            exchanging = v.exchange(a)
+            if exchanging:
+                # 中途接入时换牌可能已由用户提交。提示消失后仍要能进入打牌状态。
+                if not self.playing:
+                    self.resume_after = t + 0.45
+                if v.exchange_waiting(a) and not self.exchange_submitted:
+                    self.exchange_submitted = True
+                    self.emit("status", "已提交换牌，等待其他玩家。")
+                    self.emit("log", "识别到换牌等待画面，不再点击。")
+            elif self.resume_after is not None and t >= self.resume_after:
+                self.resume_after = None
+                if not self.playing:
                     self.playing = True
-                    self.index = 1
-                    self.resume_after = None
-                    self.emit("status", "已接入当前对局")
+                    self.index = max(1, self.index)
+                    if not self.exchange_submitted:
+                        self.emit("status", "已接入当前对局")
+            if self.exchange_submitted and not exchanging and self.playing:
+                self.exchange_submitted = False
+                self.emit("status", "换牌结束，已接入对局。")
         elif not self.seen:
             self.first_board = None
             return
@@ -477,6 +490,12 @@ class Match(Session):
                 self.need_help("连续 10 秒未能识别下一步操作，请检查游戏弹窗或网络。")
             if not self.seen and t - max(start, self.progress_at) > 45:
                 self.need_help("等待修罗牌桌超过 45 秒，请检查是否已进入对局或仍在匹配。")
+            elif not self.seen and not self.reported_wait and t - start > 4 and position == 1:
+                self.reported_wait = True
+                reason = "未识别到修罗之战标题" if v.controls(a) else "未识别到左侧操作栏"
+                self.log("waiting_table", reason)
+                self.emit("log", reason + "，继续等待。请检查是否已入桌、界面是否被遮挡。")
+                self.emit("status", reason + "，暂不点击。")
             if self.ended:
                 if t - self.ending_since > 60:
                     self.snapshot(a, "missing_replay")
