@@ -45,7 +45,7 @@ def blank():
 
 class TestWeb(unittest.TestCase):
     def setUp(self):
-        self.browser = SimpleNamespace(page=Mock(), check=Mock())
+        self.browser = SimpleNamespace(page=Mock(), check=Mock(), capture=Mock())
         self.stop = Event()
         self.win = web.WebWindow(self.browser, self.stop)
         self.win.match = fake_match()
@@ -134,7 +134,7 @@ class TestWeb(unittest.TestCase):
         with self.assertRaises(Halt):
             self.win.frame()
         self.assertTrue(self.stop.is_set())
-        self.browser.page.screenshot.assert_not_called()
+        self.browser.capture.assert_not_called()
 
     def test_release_on_interruption(self):
         self.win.random_mouse = False
@@ -209,14 +209,14 @@ class TestWeb(unittest.TestCase):
         self.assertGreater(period(m, 12), idle)
 
     def test_stalled_and_black_screens(self):
-        self.browser.page.screenshot.return_value = cv2.imencode(
+        self.browser.capture.return_value = cv2.imencode(
             ".png", np.full((720, 1152, 3), 92, np.uint8)
         )[1]
         with patch("web_window.monotonic", side_effect=[1, 17]):
             self.win.frame()
             with self.assertRaisesRegex(Halt, "未更新"):
                 self.win.frame()
-        self.browser.page.screenshot.return_value = cv2.imencode(
+        self.browser.capture.return_value = cv2.imencode(
             ".png", np.zeros((720, 1152, 3), np.uint8)
         )[1]
         with patch("web_window.monotonic", side_effect=[18, 19, 20]):
@@ -228,6 +228,30 @@ class TestWeb(unittest.TestCase):
 
 
 class TestBrowser(unittest.TestCase):
+    def test_capture_reuses_unscaled_surface(self):
+        page = Mock()
+        session = page.context.new_cdp_session.return_value
+        session.send.return_value = {"data": "cG5n"}
+        capture = web_session.ViewportCapture(page)
+        for _ in range(2):
+            self.assertEqual(capture(), b"png")
+        page.context.new_cdp_session.assert_called_once_with(page)
+        for args in session.send.call_args_list:
+            self.assertEqual(args.args[0], "Page.captureScreenshot")
+            self.assertFalse(args.args[1]["captureBeyondViewport"])
+            self.assertNotIn("clip", args.args[1])
+            self.assertEqual(args.kwargs["timeout"], 2500)
+
+    def test_native_125_percent_requires_unchanged_css_geometry(self):
+        page = Mock()
+        raw = cv2.imencode(".png", np.full((900, 1440, 3), 87, np.uint8))[1]
+        page.evaluate.return_value = [1152, 720, 1152, 720, 1, 0, 0]
+        self.assertEqual(web.normalize(raw, page).shape, (562, 918, 3))
+        for geometry in ([1440, 900, 1440, 900, 1, 0, 0], [1152, 720, 1152, 720, 1.25, 0, 0]):
+            page.evaluate.return_value = geometry
+            with self.assertRaises(Halt):
+                web.normalize(raw, page)
+
     def test_site_and_hotkey(self):
         self.assertTrue(web_session.official(web_session.ENTRY))
         for url in [

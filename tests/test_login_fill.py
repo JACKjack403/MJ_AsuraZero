@@ -32,16 +32,17 @@ class LoginTests(unittest.TestCase):
         self.input.count.return_value = 0
         self.page.evaluate.return_value = True
         self.cancel = Event()
+        self.capture = Mock()
 
     def fill(self):
         with patch.object(login, "login_screen", return_value=True):
-            return login.autofill(self.page, self.account, self.cancel)
+            return login.autofill(self.page, self.account, self.cancel, self.capture)
 
     def test_only_two_fields_and_no_submit(self):
         self.assertTrue(self.fill())
         self.assertEqual([c.args for c in self.page.mouse.click.call_args_list],
                          [(830, 222), (830, 291)])
-        self.assertEqual(self.page.screenshot.call_count, 1)
+        self.capture.assert_called_once_with()
         self.assertEqual(self.page.evaluate.call_args.args[1][1:], [True, self.account.password])
         self.page.keyboard.press.assert_not_called()
 

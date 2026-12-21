@@ -2,7 +2,9 @@
 
 from functools import lru_cache
 import cv2
+import numpy as np
 from room import score, sample
+from window import BASE
 
 HAND = [round(128.5 + i * 45.3) for i in range(13)]
 DRAW = 732
@@ -31,10 +33,28 @@ def _titles():
     return [cv2.resize(suffix, None, fx=k, fy=k) for k in (1.0, 0.92, 1.08, 0.85, 1.15)]
 
 
+@lru_cache(maxsize=2)
+def _web_strokes(key):
+    # 两个标识只保留字形亮度。OCR 字表没有繁体「戰」。
+    with np.load(BASE / "models" / "web_title.npz") as data:
+        mask = data[key]
+    sizes = ((58, 17), (59, 18), (58, 18)) if key == "strokes" else ((69, 21), (68, 20))
+    return [cv2.resize(mask, size) for size in sizes]
+
+
+def _matches_strokes(area, key):
+    return any(
+        cv2.matchTemplate(area, ref, cv2.TM_CCOEFF_NORMED).max() > 0.76
+        for ref in _web_strokes(key)
+    )
+
+
 def match_name(a):
     """只识别玩法名称，忽略入口前缀、头像和玩家昵称。"""
     header = cv2.cvtColor(a[65:141, :235], cv2.COLOR_BGR2GRAY)
-    return any(cv2.matchTemplate(header, b, cv2.TM_CCOEFF_NORMED).max() > 0.71 for b in _titles())
+    return any(cv2.matchTemplate(header, b, cv2.TM_CCOEFF_NORMED).max() > 0.71 for b in _titles()) or (
+        _matches_strokes(a[100:141, 6:111, 2], "strokes")
+    )
 
 
 def controls(a):
@@ -112,6 +132,11 @@ def switches(a):
 
 def exchange(a):
     return score(a, "exchange", 373, 336) > 0.72
+
+
+def exchange_waiting(a):
+    """在换牌画面上区分已提交的「等待中」与仍可操作的选择框。"""
+    return _matches_strokes(a[349:389, 406:512, 2], "waiting")
 
 
 def recommended(a):

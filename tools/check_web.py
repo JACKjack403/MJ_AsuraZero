@@ -21,7 +21,7 @@ from playwright.sync_api import sync_playwright
 import runner
 import vision
 from strategy import EXPERT, LEVELS
-from web_session import VIEW, light_worker
+from web_session import CHROME_ARGS, VIEW, ViewportCapture, light_worker
 from web_window import HEIGHT, TOP
 from window import SIZE, load
 
@@ -96,14 +96,14 @@ def scene(level, interruptions=False):
     </script>"""
 
 
-def exercise(page, level, interruptions=False):
+def exercise(page, level, capture, interruptions=False):
     page.set_content(scene(level, interruptions))
 
     def check():
         if page.url != "about:blank":
             raise RuntimeError("只允许本地空白页")
 
-    web = SimpleNamespace(page=page, check=check)
+    web = SimpleNamespace(page=page, check=check, capture=capture)
     stop = Event()
     trace = []
 
@@ -138,13 +138,27 @@ def exercise(page, level, interruptions=False):
 
 def main():
     with sync_playwright() as pw, TemporaryDirectory() as tmp, light_worker():
-        browser = pw.chromium.launch(channel="chrome", headless=True, chromium_sandbox=True)
+        browser = pw.chromium.launch(channel="chrome", headless=True, chromium_sandbox=True, args=CHROME_ARGS)
         try:
             page = browser.new_page(viewport={"width": VIEW[0], "height": VIEW[1]}, offline=True)
+            capture = ViewportCapture(page)
+            # 忽略创建窗口时设置初始尺寸触发的事件，再测连续截图本身。
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            page.evaluate("""() => {
+                window.viewChanges = 0;
+                window.addEventListener('resize', () => window.viewChanges++);
+                visualViewport.addEventListener('resize', () => window.viewChanges++);
+            }""")
+            for _ in range(12):
+                frame = cv2.imdecode(np.frombuffer(capture(), np.uint8), cv2.IMREAD_COLOR)
+                assert frame.shape[:2] == VIEW[::-1]
+            page.evaluate("() => new Promise(done => requestAnimationFrame(done))")
+            assert page.evaluate("[innerWidth,innerHeight,devicePixelRatio,viewChanges]") == [*VIEW, 1, 0]
+            print("连续 12 帧均为 1152 × 720，视口变化 0 次。")
             with patch("main.OUT", Path(tmp)), patch("runner.Window", side_effect=AssertionError):
                 for level in LEVELS:
-                    exercise(page, level)
-                exercise(page, EXPERT, interruptions=True)
+                    exercise(page, level, capture)
+                exercise(page, EXPERT, capture, interruptions=True)
         finally:
             browser.close()
 

@@ -12,7 +12,7 @@ import vision as v
 from buttons import buttons
 from room import score
 from strategy import EXPERT
-from web_session import VIEW, emergency
+from web_session import VIEW, decode_view, emergency
 from window import SIZE, Halt, Interrupted, _curve, _validate_point, click_plan
 
 # 用实测牌面上沿 y=593 对齐读牌模板 (约 y=468)，鼠标走相反映射。
@@ -26,10 +26,8 @@ def point(x, y):
     return POINT(round(x * VIEW[0] / SIZE[0]), TOP + round(y * HEIGHT / SIZE[1]))
 
 
-def normalize(raw):
-    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-    if img is None or img.shape[:2] != VIEW[::-1]:
-        raise Halt("网页尺寸变化，已停止。请恢复 100% 缩放")
+def normalize(raw, page=None):
+    img = decode_view(raw, page)
     return cv2.resize(img[TOP : TOP + HEIGHT], SIZE, interpolation=cv2.INTER_LINEAR)
 
 
@@ -80,11 +78,12 @@ def allowed(match, frame, target, discard=False, right=False):
     if discard:
         return y == 502 and 55 <= x <= 860 and v.own(frame) and not v.exchange(frame)
     if y == 503:
-        return x in match.tags and v.exchange(frame)
+        return x in match.tags and v.exchange(frame) and not v.exchange_waiting(frame)
     if (
         target == (618, 414)
         and not right
-        and (v.selected(frame) or (bool(match.declared) and v.action_ok(frame)))
+        and ((v.selected(frame) and not v.exchange_waiting(frame))
+             or (bool(match.declared) and v.action_ok(frame)))
     ):
         return True
     if x == 19 and y in (284, 315, 345):
@@ -133,12 +132,12 @@ class WebWindow:
 
         self.check()
         try:
-            raw = self.browser.page.screenshot(type="png", scale="css", timeout=2500)
+            raw = self.browser.capture()
         except CaptureTimeout as exc:
             self.check()
             raise Interrupted("网页截图超时") from exc
         self.check()
-        a = normalize(raw)
+        a = normalize(raw, self.browser.page)
         if self.match is not None and is_lobby(a):
             raise Halt("当前在大厅，请先手动匹配修罗首局。网页不会点击大厅入口")
         now = monotonic()

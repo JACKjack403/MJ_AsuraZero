@@ -6,7 +6,7 @@ from time import monotonic
 import pywintypes
 import win32cred as cred
 
-from web_session import ENTRY, VIEW
+from web_session import ENTRY, VIEW, decode_view
 
 TARGET = "AsuraZero/game.maj-soul.com/1"
 
@@ -53,15 +53,11 @@ def save_account(account):
     }, 0)
 
 
-def login_screen(png):
+def login_screen(png, page):
     """仅在填入前检查空白表单。截图只在内存中解码。"""
-    import cv2
-    import numpy as np
     import end_text
 
-    image = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
-    if image is None or image.shape[:2] != (330, 390):
-        return False
+    image = decode_view(png, page)[130:460, 710:1100]
     # 邮箱标签的蓝色下划线和进入按钮的金色底。避开加载动画和手机号页。
     if image[48:51, 31:136, 0].mean() < 140 or image[265:309, 30:258, 2].mean() < 145:
         return False
@@ -96,7 +92,7 @@ _FILL = """([url, secret, text]) => {
 }"""
 
 
-def autofill(page, account, cancel, timeout=75):
+def autofill(page, account, cancel, capture, timeout=75):
     """只在新开的、尺寸及地址均未变化的单页窗口尝试一次。"""
     def safe():
         return (
@@ -113,10 +109,7 @@ def autofill(page, account, cancel, timeout=75):
         if canvas.count() == 1 and canvas.bounding_box() == {
             "x": 0, "y": 36, "width": 1152, "height": 648,
         }:
-            region = page.screenshot(
-                clip={"x": 710, "y": 130, "width": 390, "height": 330}, timeout=2500
-            )
-            if login_screen(region):
+            if login_screen(capture(), page):
                 break
         page.wait_for_timeout(900)
     else:

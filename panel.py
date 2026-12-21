@@ -25,7 +25,7 @@ LIGHT = "#eaf4ff"
 GREEN = "#087e69"
 RED = "#ba3849"
 MAX_GAMES = 99
-APP_TITLE = "AsuraZero · 账号预填版"
+APP_TITLE = "AsuraZero · 账号预填版（缩放修复）"
 
 
 def _sound():

@@ -11,8 +11,9 @@ from playwright.sync_api import TimeoutError as CaptureTimeout
 
 import end_text
 import series
+import vision
 from tools.check_web import notification, stamp
-from web_window import WebWindow
+from web_window import WebWindow, allowed
 from window import SIZE, ClientClosed, Halt, Interrupted, Window
 
 
@@ -39,6 +40,41 @@ class RecoveryTests(unittest.TestCase):
         self.m.grab = self.m.last_board = 0
         self.m.index = 3
         self.m.first_board = 1
+
+    def test_traditional_title_wait_then_resume(self):
+        frame = board()
+        frame[77:140, :220] = 0
+        title = vision._web_strokes("strokes")[0]
+        frame[114:114+title.shape[0], 22:22+title.shape[1], 2] = title * 15
+        self.assertTrue(vision.match_name(frame))
+        hidden = frame.copy()
+        hidden[260:406, :60] = 0
+        self.assertFalse(self.m.on_table(hidden))
+        self.assertTrue(self.m.on_table(frame))
+        self.m.first_board = None
+        self.m.playing = self.m.seen = False
+        self.m.index = 0
+        self.w.web_mode = True
+        waiting = frame.copy()
+        stamp(waiting, "exchange", 373, 336)
+        mask = vision._web_strokes("waiting")[0]
+        waiting[357:357+mask.shape[0], 425:425+mask.shape[1], 2] = mask * 15
+        self.assertTrue(vision.exchange_waiting(waiting))
+        self.m.tags = [128, 174, 732]
+        with patch.object(self.m, "swap") as swap:
+            for t in (1, 1.2, 2, 3):
+                self.m.advance(waiting, t, t - 0.2)
+            swap.assert_not_called()
+        self.assertTrue(self.m.seen)
+        self.assertFalse(self.m.playing)
+        self.assertFalse(allowed(self.m, waiting, (128, 503)))
+        self.w.click.assert_not_called()
+        self.m.advance(frame, 3.2, 3)
+        self.assertFalse(self.m.playing)
+        self.m.advance(frame, 3.7, 3.2)
+        self.assertTrue(self.m.playing)
+        self.assertEqual(self.m.index, 1)
+        self.assertFalse(self.m.exchange_submitted)
 
     def test_chinese_rewards_and_vetoes(self):
         for title, hint in [
@@ -155,7 +191,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_timeout_then_manual_stop_never_reloads(self):
         browser = Mock()
-        browser.page.screenshot.side_effect = CaptureTimeout("timeout")
+        browser.capture.side_effect = CaptureTimeout("timeout")
         self.m.w = WebWindow(browser, self.stop)
         self.m.w.match = self.m
         self.stop.wait.side_effect = lambda _: self.stop.set()
