@@ -12,6 +12,8 @@
 
 ### 真实截图回归
 
+两类结算回归见 [test_settlement34.py](../tests/test_settlement34.py)。合成用例仅使用仓库内模板。另可将本机留存的 3.4 局部样本放到 `out/settlement34/`，或用环境变量 `ASURA34_TESTDATA` 指定目录。所需文件为 `standings_bright.png`、`standings_regions.png`、`reward_regions.png`、`replay_buttons.png` 和 `rematch_dialog.png`。目录缺失时只跳过这组实图用例。请勿提交个人截图。
+
 `check.cmd` 会自动发现 [test_real_frames.py](../tests/test_real_frames.py)。样本只在本机 `out/real_cases/` 保存，禁止提交或随发布包分发。目录缺失时单独标为跳过，目录内缺图则报错。可在设置 `$env:OPENCV_OPENCL_RUNTIME="disabled"` 后执行以下命令，只跑实图用例。
 
 ```powershell
