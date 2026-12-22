@@ -7,6 +7,7 @@
 | 日常变更 | ` .\check.cmd ` 单元测试和隐藏面板自检全部通过 |
 | 识别与策略 | 将固定样本交给 observe.cmd，与基线逐项核对手牌和牌河。策略变更补充固定牌例 |
 | 网页交互 | ` .\.venv\Scripts\python.exe tools\check_web.py ` 在离线模拟页验证操作、重连和结算 |
+| 防误触 | ` .\.venv\Scripts\python.exe tools\check_web.py --guard ` 用独立离线 Chrome 验证窗口禁用、页面点击、抓图及正常和异常解锁 |
 | 发布前 | 在获准的测试环境分别验证客户端和网页的启动、停止、异常恢复及连续运行。记录时长和异常次数 |
 
 ### 真实截图回归
@@ -27,6 +28,7 @@
 
 [实图测试](../tests/test_table_screens.py) 从本机 out/cloth_review 读取 22 张实战图。来源包括[浅蓝云纹](https://teissue2.hatenablog.com/entry/2026/03/09/005855)、[同款其他牌局](https://teissue2.hatenablog.com/entry/2026/02/22/135226)、[紫色猫咪](https://note.com/hi_muro_dani/n/na9dad255586a)、[宽屏蓝色桌面](https://note.com/nagomi_258/n/n4677898917bd)、[深色渐变](https://note.com/ymdesign/n/nfe58bb1640d0)、[浅蓝牌桌](https://note.com/rich_curlew6607/n/n1c8770eae30f)、[空牌河](https://note.com/ymdesign/n/nea7d8d13079e)和[红色格纹](https://note.com/ka438_nt/n/ne56cd291ecb4)。人工核对 569 张牌的名称和横置方向，同一组画面分别检查原尺寸、等比缩到 1152 和 918 宽。缩小图属于重复验证。该组覆盖识别开发中见过的场景，不代表独立样本准确率。
 
+- [本机网页实战回归](../tests/test_live_regressions.py) 从 out 下三个对局目录读取截图，复核悬停、余牌、牌河遮挡恢复、计分演出、换牌和白色基础读秒切到金色长考的过程。常规鸣牌复核测试固定为未进入长考，长考用例直接读取实战画面。验证点击条件时不向在线游戏发送输入。
 - out/failure-1330.png 只保留网页友人场游戏区。用这张图重复送入观察器和主循环，验证错过新增事件后的处理以及熄灯取消。没有实际发送点击。
 - out/failure-1435 保存本机网页碰牌失败时的游戏区及相邻帧。核对下家连续两张七筒和自家第五张九万。模拟两家舍牌在同一次观察中更新，验证错过新增事件后仍能重新确认，熄灯或提示消失时取消点击。
 - out/replay 中 407 张连续录像抽帧按帧号排序。同一个定位算法分别启用和清空行缓存，对比每帧的四家牌名和横置。统计送入 _identify 的牌数，包含边界复核，不包含分类器内部的多次平移投票。全量结果只能用于检查缓存一致性。

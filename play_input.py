@@ -39,9 +39,9 @@ class GameInput:
         self.rest()
         return accepted
 
-    def skip(self, target, verify, right):
+    def skip(self, target, verify, right, *, reserve=False):
         previous = self.window.urgent
-        if self.window.random_mouse is not True or getattr(self.window, "web_mode", False) is True:
+        if reserve or self.window.random_mouse is not True or getattr(self.window, "web_mode", False) is True:
             self.window.urgent = True
         try:
             accepted = self.press(*target, right=right, verify=verify)

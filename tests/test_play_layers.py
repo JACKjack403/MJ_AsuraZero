@@ -56,6 +56,12 @@ class Layers(TestCase):
             self.assertEqual(GameInput(w).skip((620, 414), lambda frame: True, False), web or urgent)
             self.assertEqual(w.urgent, urgent)
 
+    def test_reserve_skip_also_accelerates_desktop(self):
+        w = Mock(urgent=False, web_mode=False, random_mouse=True)
+        w.click.side_effect = lambda *args, **kw: w.urgent
+        self.assertTrue(GameInput(w).skip((620, 414), lambda frame: True, False, reserve=True))
+        self.assertFalse(w.urgent)
+
     def test_countdown_interrupts_wait_and_restores_mode(self):
         w = Mock(urgent=False)
         w.click.side_effect = Halt("停止")

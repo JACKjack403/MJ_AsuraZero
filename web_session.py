@@ -17,7 +17,8 @@ CHROME_ARGS = ["--window-size=1200,840", "--force-device-scale-factor=1", "--mut
 USER = C.WinDLL("user32", use_last_error=True)
 USER.GetForegroundWindow.restype = W.HWND
 USER.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
-USER.IsWindow.argtypes = USER.IsIconic.argtypes = [W.HWND]
+USER.IsWindow.argtypes = USER.IsIconic.argtypes = USER.IsWindowEnabled.argtypes = [W.HWND]
+USER.EnableWindow.argtypes = [W.HWND, W.BOOL]
 
 
 def official(url):
@@ -111,6 +112,7 @@ def decode_view(raw, page=None):
 
 class Browser:
     def __init__(self):
+        self.input_locked = False
         self.driver = self.browser = self.page = None
         self.capture = None
         self.hwnd = self.pid = None
@@ -165,6 +167,28 @@ class Browser:
             and process_id(self.hwnd) == self.pid
         )
 
+    @contextmanager
+    def protect_input(self):
+        """仅禁用已绑定的专用 Chrome 原生窗口。页面输入继续走 Playwright。"""
+        from window import Halt
+
+        self.check()
+        hwnd, pid = self.hwnd, self.pid
+        if not USER.IsWindowEnabled(hwnd):
+            raise Halt("专用网页当前不可操作，请先关闭浏览器弹窗")
+        try:
+            USER.EnableWindow(hwnd, False)
+            if not USER.IsWindow(hwnd) or process_id(hwnd) != pid or USER.IsWindowEnabled(hwnd):
+                raise Halt("未能开启专用网页防误触，任务未启动")
+            self.input_locked = True
+            yield
+        finally:
+            self.input_locked = False
+            if USER.IsWindow(hwnd) and process_id(hwnd) == pid:
+                USER.EnableWindow(hwnd, True)
+                if USER.IsWindow(hwnd) and not USER.IsWindowEnabled(hwnd):
+                    raise Halt("无法恢复网页输入，请在面板关闭并重新打开专用网页")
+
     def check(self):
         from window import Halt, ManualStop
 
@@ -179,7 +203,10 @@ class Browser:
             raise Halt("网页地址、标签页或尺寸变了，请只保留专用雀魂页面")
         if USER.IsIconic(self.hwnd):
             raise Halt("请还原网页并用其他窗口覆盖，不要最小化")
-        if USER.GetForegroundWindow() == self.hwnd:
+        if self.input_locked:
+            if USER.IsWindowEnabled(self.hwnd):
+                raise Halt("专用网页防误触已失效，已停止操作")
+        elif USER.GetForegroundWindow() == self.hwnd:
             raise ManualStop("已切回专用网页，停止自动操作")
 
     def close(self):

@@ -197,6 +197,39 @@ def exercise(page, level, capture, interruptions=False, partial=False, urgent=Fa
         raise RuntimeError(str(trace))
 
 
+def check_guard(page, capture, browser):
+    """只锁定这个离线测试页的顶层窗口，不发送系统按键或点击。"""
+    from uuid import uuid4
+    from web_session import Browser, USER, find_window, process_id
+
+    tag = "Guard-" + uuid4().hex
+    page.set_content(f"<title>{tag}</title><script>window.n=0;onclick=()=>n++</script>")
+    deadline = perf_counter() + 3
+    while not (owner := find_window(tag)) and perf_counter() < deadline:
+        page.wait_for_timeout(40)
+    assert owner
+    session = Browser()
+    session.page, session.browser = page, browser
+    session.hwnd, session.pid = owner, process_id(owner)
+    # 离线页没有线上地址，模拟面板在前台启动任务。
+    with patch("web_session.official", return_value=True), patch.object(
+            USER, "GetForegroundWindow", return_value=0):
+        try:
+            with session.protect_input():
+                assert session.input_locked and not USER.IsWindowEnabled(owner)
+                session.check()
+                page.mouse.click(230, 184)
+                assert page.evaluate("n") == 1 and capture()
+                raise InterruptedError("模拟任务中断")
+        except InterruptedError:
+            pass
+        assert USER.IsWindowEnabled(owner) and not session.input_locked
+        with session.protect_input():
+            assert not USER.IsWindowEnabled(owner)
+        assert USER.IsWindowEnabled(owner)
+    print("已验证专用窗口防误触、页面点击、抓图和正常或异常退出后解锁。")
+
+
 def check_pointer(page, capture):
     """--pointer 单独打开离线 Chrome，验证系统叠加窗口和识别图。"""
     import win32con as wc
@@ -318,11 +351,15 @@ def check_exchange(page, capture, level=ORIGINAL):
 def main():
     with sync_playwright() as pw, TemporaryDirectory() as tmp, light_worker():
         pointer_only = "--pointer" in sys.argv
-        browser = pw.chromium.launch(channel="chrome", headless=not pointer_only,
+        guard_only = "--guard" in sys.argv
+        browser = pw.chromium.launch(channel="chrome", headless=not (pointer_only or guard_only),
                                      chromium_sandbox=True, args=CHROME_ARGS)
         try:
             page = browser.new_page(viewport={"width": VIEW[0], "height": VIEW[1]}, offline=True)
             capture = ViewportCapture(page)
+            if guard_only:
+                check_guard(page, capture, browser)
+                return
             if pointer_only:
                 check_pointer(page, capture)
                 return

@@ -62,6 +62,16 @@ def layout(a: np.ndarray, *, packed=()) -> list[int]:
                 best = xs.tolist()
                 if len(best) == 14:
                     return best
+    if not best:
+        # 深色悬停牌校正后，可能仅白面边缘比相邻牌低两行。
+        # 必须实际检测到缺口处的单独边缘，不按间距猜测缺失的牌。
+        lower = _centers(delta[-2], .54)
+        if len(lower) == 1:
+            for y in rows:
+                centers = _centers(delta[y], .54)
+                xs = np.sort(np.append(centers, lower))
+                if _spacing(xs, packed) and _levels(a, xs).min() >= 150:
+                    return xs.tolist()
     return best
 
 

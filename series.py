@@ -136,7 +136,7 @@ class Match(Session):
         if not on_table:
             self.own_at = None
             self.returning_at = None
-            if (recent or self.motion_count >= 2) and not end_text.dialog_bounds(a):
+            if (recent or self.motion_count >= 2 or v.scoring_animation(a)) and not end_text.dialog_bounds(a):
                 self.start_animation(t)
             return self.animation_since is not None
         if self.animation_since is None:
@@ -278,9 +278,19 @@ class Match(Session):
     def ready_to_resume(self, frame, t):
         # 发牌、两次结算确认之间也会显示桌面。先等换牌、摸牌灯或行动提示。
         # 中途接入且暂时无操作时，给发牌动画留出时间，再接管公开信息。
+        # 换牌提示消失后，庄家灯会在三张牌飞回前亮起。此时手中仅有 11 张连牌。
+        if self.exchange_active and not self.playing and t - self.resume_after < 5:
+            if ((v.own(frame) or layout(frame, packed=(11,))) and not layout(frame)
+                    and not buttons(frame, include_pon=True)):
+                return False
         return (self.playing or self.exchange_active or (v.own(frame) and bool(layout(frame)))
                 or bool(buttons(frame, include_pon=True))
                 or (t - self.first_board >= 4.5 and not self.round_closed))
+
+    def finish_turn(self, frame=None, *, verified=None):
+        super().finish_turn(frame, verified=verified)
+        self.own_at = None
+        self.missing_light = 0
 
     def update_help(self, a, t, exchanging):
         # 在处理本帧后判断，避免刚完成动作时仍弹出旧提醒。
@@ -290,6 +300,9 @@ class Match(Session):
             self.missing_light = 0
             if self.own_at is None:
                 self.own_at = self.turn if self.turn is not None else t
+            elif self.turn is not None and self.turn > self.own_at:
+                # 能读到完整手牌之后才开始计算思考时间。
+                self.own_at = self.turn
         elif self.own_at is not None:
             self.missing_light += 1
             if self.playing and not exchanging and self.missing_light < 2:
@@ -301,7 +314,8 @@ class Match(Session):
             self.need_help(f"换牌已等待 2.5 秒，{self.exchange_issue}，请检查牌桌。")
         elif own and self.clicked is not None:
             # 点击后的出牌动画、理牌和余牌复核单独计时。重试不能无限延期。
-            if t - self.clicked >= 2.5 or t - self.own_at >= 6:
+            if t - self.own_at >= 6 or (t - self.clicked >= 2.5 and not (
+                    self.pending_discard and self.pending_discard.remaining_matches(a))):
                 self.need_help("已点击出牌，仍未确认牌桌响应，请检查牌桌。")
             else:
                 self.clear_help(t)

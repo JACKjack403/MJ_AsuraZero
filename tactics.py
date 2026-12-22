@@ -26,7 +26,8 @@ class Tactics(RoundState):
         if len(xs) not in (13, 14) or any(min(abs(x - r) for x in xs) > 4 for r in recommended):
             return recommended
         hand = view.hand(frame, xs)
-        picks = strategy.exchange(hand)
+        official = tuple(min(range(len(xs)), key=lambda i: abs(xs[i] - x)) for x in recommended)
+        picks = strategy.exchange(hand, official)
         if not picks:
             return recommended
         self.custom_swap = {xs[i]: hand[i] for i in picks}
@@ -46,6 +47,9 @@ class Tactics(RoundState):
             self.last_prompt = t
             self.clear_prompt()
             s.win(opts["win"])
+            return
+        if frame is not None and "skip" in opts and s.reserve_skip(frame, opts) is True:
+            self.last_prompt = t
             return
         if self.level not in strategy.CALL_LEVELS or status[2] is not False:
             self.clear_prompt()

@@ -61,6 +61,16 @@ class TestWeb(unittest.TestCase):
         self.hotkey = self.key.start()
         self.addCleanup(self.key.stop)
 
+    def test_locked_page_ignores_hotkey_and_honors_panel_stop(self):
+        self.browser.input_locked = True
+        self.hotkey.return_value = True
+        self.win.check()
+        self.hotkey.assert_not_called()
+        self.assertFalse(self.stop.is_set())
+        self.stop.set()
+        with self.assertRaises(Halt):
+            self.win.check()
+
     def test_four_levels_and_two_games_never_use_desktop(self):
         for level in strategy.LEVELS:
             events = Queue()

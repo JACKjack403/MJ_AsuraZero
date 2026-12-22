@@ -410,6 +410,18 @@ def own(a):
     return cv2.countNonZero(middle[~crossing]) > 98
 
 
+def scoring_animation(frame):
+    """和牌演出中可能连续结算多家。核对蓝色计分区及下缘的橙色斜边。"""
+    panel = frame[203:380:5, 390:879:5].astype(np.int16)
+    blue, _, red = cv2.split(panel)
+    if ((blue - red > 55) & (blue > 93) & (red < 88)).mean() < .55:
+        return False
+    x = np.arange(733, 904)
+    y = 476 - np.rint(x * .105).astype(int)
+    b, g, r = frame[y, x].astype(np.int16).T
+    return ((r - b > 65) & (r > 135) & (g > b)).mean() > .65
+
+
 def scene_sample(frame):
     # 不含操作栏、手牌和头像，单张弃牌或摸牌不应触发全屏转场。
     return cv2.resize(frame[90:446, 170:748], (64, 40), interpolation=cv2.INTER_AREA)

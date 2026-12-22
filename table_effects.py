@@ -37,6 +37,7 @@ class Effects:
         self.pending = {}
         self.river_extent = {}
         self.river_candidates = {}
+        self.river_images = {}
 
     def global_change(self, center):
         self.hidden.clear()
@@ -80,7 +81,10 @@ class Effects:
                             or not self._clear_faces(current, changed)):
                         self.hidden.add(name)
                         return True
-        self.pending.pop(name, None)
+        # 遮挡刚消退时还需要下一帧确认新基准。保留这次读数，避免每隔一帧
+        # 又从首次遮挡开始等待，导致牌河一直无法连续确认。
+        if name not in self.river_extent:
+            self.pending.pop(name, None)
         self.clean[name] = current
         return False
 
@@ -89,15 +93,24 @@ class Effects:
         # 两次一致才替换遮挡检测的基准，否则动画消失后会一直把桌布判成特效。
         if seat in self.hidden:
             self.river_candidates.pop(seat, None)
+            self.river_images.pop(seat, None)
             return
         signature = tuple((tile.name, tile.sideways) for tile in row)
         before = self.river_candidates.get(seat)
+        current = self.clean[seat]
         if any(tile.name == "?" or tile.confidence < .88 for tile in row):
             self.river_candidates.pop(seat, None)
+            self.river_images.pop(seat, None)
         else:
+            # 手指可能只伸入下一格，旧牌名完全不变。也要核对牌区像素。
+            extent = (len(row) // 6 + 1) * row_height
+            last = self.river_images.get(seat)
+            self.river_images[seat] = current
             self.river_candidates[seat] = signature
-            if before == signature or previous is None:
-                self.river_extent[seat] = (len(row) // 6 + 1) * row_height
+            if previous is None or (before == signature and last is not None and
+                    np.count_nonzero(cv2.absdiff(last[:extent], current[:extent]).max(axis=2) > 50) < 90):
+                self.river_extent[seat] = extent
+                self.pending.pop(seat, None)
                 return
         if previous is None:
             self.clean.pop(seat, None)

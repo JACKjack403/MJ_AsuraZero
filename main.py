@@ -18,7 +18,7 @@ from play_input import GameInput
 from pointer_profile import think_delay
 from play_read import drawn_frame
 from turn_guard import Discard, align_hover
-from countdown import Countdown
+from countdown import Countdown, reserve_active
 from diagnostics import background_error
 
 # 从上次观察起预留移动、网页复核、按键和网络时间，不依赖长考时间。
@@ -389,18 +389,34 @@ class Session:
     def act(self, x, y, *, verify):
         return self.actions.act(x, y, verify=verify)
 
-    def skip(self, target, *, right=False, check_offer=None):
+    def reserve_skip(self, frame, opts):
+        """消耗长考时允许舍弃未能复核的鸣牌。仍需新帧确认读秒、跳过和无和牌。"""
+        if "skip" not in opts or "win" in opts or not reserve_active(frame):
+            return False
+        if self.skip(opts["skip"], reserve=True):
+            self.last_skip = now()
+            self.log("skip", "已进入长考，应急跳过")
+            if self.tactics:
+                self.tactics.clear_prompt()
+        return True
+
+    def skip(self, target, *, right=False, check_offer=None, reserve=False):
         def verify(frame):
             if not self.on_table(frame) or v.exchange(frame):
                 return False
             opts = buttons(frame, include_pon=True)
             if self.prompt_options and set(opts) != set(self.prompt_options):
                 return False
-            return safe_to_skip(opts) and all(
+            if reserve:
+                if "skip" not in opts or "win" in opts or not reserve_active(frame):
+                    return False
+            elif not safe_to_skip(opts):
+                return False
+            return all(
                 abs(x-y) <= 6 for x, y in zip(target, opts["skip"])
             ) and (check_offer is None or check_offer(frame, opts))
 
-        accepted = self.actions.skip(target, verify, right)
+        accepted = self.actions.skip(target, verify, right, reserve=reserve)
         if not accepted:
             self.log("skip_cancelled", "复核时按钮或牌面变化、未读清或出现和牌")
         return accepted
@@ -703,6 +719,8 @@ class Session:
                 self.report_options(opts, a)
                 if "win" in opts:
                     self.win(opts["win"])
+                elif "skip" in opts and self.reserve_skip(a, opts):
+                    return
                 elif status[2] is False and safe_to_skip(opts) and not layout(a):
                     if self.skip(opts["skip"], right=True):
                         self.last_skip = now()
@@ -725,6 +743,8 @@ class Session:
         if "win" in opts:
             if t - self.last_special >= .3:
                 self.win(opts["win"])
+            return
+        if not self.declared and t - self.last_skip > .4 and self.reserve_skip(a, opts):
             return
         if "uncertain" in opts:
             self.ordinary_layout = None

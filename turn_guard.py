@@ -26,6 +26,13 @@ def align_hover(frame, x):
         valid = raised
     edge = int(np.argmax(np.where(valid, delta.mean(axis=1), 0)))
     lift = 467 - (435 + edge)
+    # 深色牌背顶边与桌布接近时，检测到的可能是下方的白面边缘。
+    # 同时检查上方白面和下方牌底的落差，避免把字内横笔当成顶边。
+    if not raised.any() and 16 <= lift <= 18:
+        bottom = frame[510:518, x-15:x+16].min(axis=2)
+        if (band[19:24].mean() > 185 and np.median(bottom[:2]) > 170
+                and np.median(bottom[-3:]) < 105):
+            lift = 23
     if not 5 <= lift <= 32:
         return frame
     aligned = frame.copy()
@@ -72,6 +79,10 @@ class Discard:
     def confirmed(self, frame):
         if frame is None or vision.own(frame) or vision.exchange(frame):
             return False
+        return self.remaining_matches(frame)
+
+    def remaining_matches(self, frame):
+        """余牌相符可延后提醒。记账还需通过 confirmed 的回合灯检查。"""
         xs = layout(frame, packed=(len(self.hand) - 1,))
         if not xs:
             return False

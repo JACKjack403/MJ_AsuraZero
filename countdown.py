@@ -60,6 +60,28 @@ def read(frame):
     return candidates.pop() if len(candidates) == 1 else None
 
 
+def reserve_active(frame):
+    """基础秒数是白色大字，长考阶段才把右侧小数字换成金色大字。"""
+    if not isinstance(frame, np.ndarray) or frame.shape != (562, 918, 3):
+        return False
+    area = frame[363:452, 670:785]
+    gold = cv2.inRange(area, (0, 113, 185), (158, 255, 255))
+    if cv2.countNonZero(gold) < 110:
+        return False
+    digits = [box for box in cv2.connectedComponentsWithStats(gold)[2][1:]
+              if 35 <= box[3] <= 65 and 8 <= box[2] <= 56 and box[4] >= 110
+              and 0 < box[0] and box[0] + box[2] < area.shape[1]]
+    if len(digits) not in (1, 2):
+        return False
+    # 仅凭金色光效或读秒旁的小号 +20 不授权点击。
+    try:
+        value = read(frame)
+    except Exception:
+        # 无法核验读秒时保留常规流程，由 Session.read_clock 记录异常和退避。
+        return False
+    return value is not None and value.reserve is None and len(str(value.seconds)) == len(digits)
+
+
 class Countdown:
     """读数只会缩短等待，读不到时仍按本地时间操作。"""
 

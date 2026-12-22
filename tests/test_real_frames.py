@@ -110,7 +110,9 @@ class RealFrames(TestCase):
         frame, = self.frames("114636_0025*frame.jpg", 1)
         self.assertIn(Reader().read(frame)["top"][4].name, ("?", "2z"))
 
-    def test_real_call_sequence(self):
+    @patch("main.reserve_active", return_value=False)
+    def test_real_call_sequence(self, _normal_time):
+        # 固定为常规时间，单独验证特效复读，长考应急另用原始读秒测试。
         # 按原次序回放留存帧。间隔按观察线程采样周期重设，不用来估计实战用时。
         frames = list(self.frames("114636_*.jpg", 9))
         with TemporaryDirectory() as folder, patch("main.OUT", Path(folder)):

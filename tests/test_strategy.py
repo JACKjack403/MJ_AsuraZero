@@ -47,6 +47,13 @@ class Decisions(TestCase):
         self.assertGreater(d.future, 0)
         self.assertEqual(ai.decide(hand, ai.STANDARD).future, 0)
 
+    def test_strong_official_preference_with_clear_exception(self):
+        hand = "2m 3m 4m 4p 0p 6p 6s 7s 8s 5z 5z 3z 4z 9p".split()
+        self.assertEqual(ai.exchange(hand), (11, 12, 13))
+        self.assertEqual(ai.exchange(hand, (2, 12, 13)), (2, 12, 13))
+        self.assertEqual(ai.exchange(hand, (0, 3, 6)), (11, 12, 13))
+        self.assertEqual(ai.exchange(hand, (1, 1, 3)), ai.exchange(hand))
+
     def test_swap_from_real_tile_crops(self):
         hand = "2m 3m 4m 4p 0p 6p 6s 7s 8s 5z 5z 3z 4z 9p".split()
         for size in (13, 14):

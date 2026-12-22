@@ -315,7 +315,7 @@ def decide(
     return max(deeper, key=key)
 
 
-def exchange(hand):
+def exchange(hand, recommended=()):
     """比较所有换三张的组合，保护特殊手、成组牌和赤五，减少送同张。"""
     if len(hand) not in (13, 14) or not valid(hand):
         return ()
@@ -327,7 +327,20 @@ def exchange(hand):
         penalty = 5 * (3 - len(set(sent))) + 8 * sum(hand[i].startswith("0") for i in picks)
         return (distance(kept, 4), penalty - _shape(kept), sum(t in VALUE_HONORS for t in sent))
 
-    return min(combinations(range(len(hand)), 3), key=key)
+    options = combinations(range(len(hand)), 3)
+    official = frozenset(recommended)
+    if len(official) != 3 or not official.issubset(range(len(hand))):
+        return min(options, key=key)
+    # 换入牌未知，只有保留手牌至少少两向听时才替换官方方案。
+    # 同向听下优先保留原推荐位置，不额外送赤五。
+    red = sum(hand[i].startswith("0") for i in official)
+    candidates = (p for p in options if sum(hand[i].startswith("0") for i in p) <= red)
+    def preference(p):
+        shanten, cost, honors = key(p)
+        return shanten, cost + 6 * len(official.difference(p)), honors
+
+    best = min(candidates, key=preference)
+    return best if key(best)[0] + 2 <= key(official)[0] else tuple(sorted(official))
 
 
 def concealed_kan(hand, river=(), shown=(), position=None):

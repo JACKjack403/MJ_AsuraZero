@@ -1,6 +1,6 @@
 """桌面窗口和运行逻辑之间的接口。"""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from time import monotonic
 import ctypes as C
 from ctypes import wintypes as W
@@ -33,7 +33,9 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
         raise ValueError("未知策略")
     if not isinstance(games, int) or not 1 <= games <= 99:
         raise ValueError("局数须为 1 到 99")
-    with task_log(OUT, games, level, web is not None, stop) as state, exclusive():
+    from web_session import Browser
+    protect = web.protect_input if isinstance(web, Browser) else nullcontext
+    with task_log(OUT, games, level, web is not None, stop) as state, exclusive(), protect():
         if stop.is_set():
             return
         if web is None:

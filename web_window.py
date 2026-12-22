@@ -13,6 +13,7 @@ import idle_motion
 import rematch
 import vision as v
 from buttons import buttons, safe_to_skip
+from countdown import reserve_active
 from action_recovery import BACK
 from room import score
 from strategy import CALL_LEVELS
@@ -125,10 +126,10 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     opts = buttons(frame, include_pon=True)
     if "win" in opts:
         return not right and _near(target, opts["win"])
+    if _near(target, opts.get("skip")):
+        return safe_to_skip(opts) or (verify is not None and not right and reserve_active(frame))
     if "uncertain" in opts:
         return False
-    if _near(target, opts.get("skip")):
-        return safe_to_skip(opts)
     if right:
         return False
     # 移动期间提示可能切换，吃、碰、杠按钮也可能复用同一坐标。
@@ -163,7 +164,7 @@ class WebWindow:
             self.pointer = Pointer(browser.hwnd)
 
     def check(self):
-        if self.stop.is_set() or emergency():
+        if self.stop.is_set() or (getattr(self.browser, "input_locked", False) is not True and emergency()):
             self.stop.set()
             raise Halt("已按要求停止网页操作")
         self.browser.check()

@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image, ImageFont, ImageDraw
 
-from countdown import Countdown, Reading, read
+from countdown import Countdown, Reading, read, reserve_active
 
 
 def draw_timer(sec, reserve=None, color="white"):
@@ -25,6 +25,16 @@ class TimerTests(TestCase):
             with self.subTest(sec=sec, extra=extra):
                 self.assertEqual(read(draw_timer(sec, extra)), Reading(sec, extra))
         self.assertEqual(read(draw_timer(2, color="#ffd43b")), Reading(2, None))
+
+    def test_reserve_needs_large_gold_digits(self):
+        self.assertFalse(reserve_active(draw_timer(1, 20)))
+        self.assertFalse(reserve_active(draw_timer(10)))
+        for sec in (20, 10, 2):
+            self.assertTrue(reserve_active(draw_timer(sec, color="#ffd43b")))
+        with patch("countdown.read", side_effect=RuntimeError("读秒失败")):
+            self.assertFalse(reserve_active(draw_timer(2, color="#ffd43b")))
+        with patch("countdown.read", return_value=None):
+            self.assertFalse(reserve_active(draw_timer(2, color="#ffd43b")))
 
     def test_dubious_digits(self):
         with patch("end_text._read") as ocr:

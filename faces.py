@@ -235,9 +235,9 @@ class FaceReader:
                 runner_up = max(runner_up, score)
         if best >= .91 and best - runner_up >= .045:
             return label
-        # 一筒的大圆纹在个别牌位会被压扁。只对双色和轮廓同时远胜次选的一筒补读。
-        if (label == "1p" and best >= .90 and best - runner_up >= .25 and self.templates
-                and self.templates.choose(_vector(symbol), .92, .08) == "1p"):
+        # 网页个别牌位的圆纹、索子被压扁。要求彩色图和轮廓都明显优于次选。
+        if (label in ("1p", "4s", "6s") and best >= .90 and best - runner_up >= .25 and self.templates
+                and self.templates.choose(_vector(symbol), .92, .08) == label):
             return label
         return self._glare(crop, symbol) if self.templates else "?"
 

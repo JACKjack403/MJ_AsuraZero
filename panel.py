@@ -229,8 +229,8 @@ class Panel:
 
     def _mode_changed(self):
         web = self.mode.get() == "web"
-        self.key.configure(text="Ctrl + Alt + F12" if web else "F12")
-        self.key_hint.configure(text="停止网页操作    ·    可切换至其他游戏" if web
+        self.key.configure(text="防误触" if web else "F12")
+        self.key_hint.configure(text="运行中锁定专用网页    ·    点击「停止」接管" if web
                                 else "立即停止    ·    切换到其他窗口也会停止")
         self.status.configure(text=(
             ("打开网页后请保持浏览器在前台，填好后自行点击「进入游戏」。"
@@ -779,16 +779,11 @@ class Panel:
         if self.closing and (not self.busy):
             self.close()
             return
-        if self.web and self.connection == "ready":
-            if self.busy and self.mode.get() == "web":
-                from web_session import emergency
-
-                if emergency():
-                    self.cancel()
-            elif not self.health_pending and time.monotonic() >= self.health_at:
-                self.health_pending = True
-                self.health_at = time.monotonic() + 2
-                self.web.health()
+        if (self.web and self.connection == "ready" and not self.busy
+                and not self.health_pending and time.monotonic() >= self.health_at):
+            self.health_pending = True
+            self.health_at = time.monotonic() + 2
+            self.web.health()
         self.root.after(80, self._drain)
 
 

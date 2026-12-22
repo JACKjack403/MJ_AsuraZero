@@ -88,7 +88,8 @@ class TableScreens(TestCase):
         self.assertLess(totals[0], totals[1] // 2)
 
     @skipUnless((OUT / "failure-1435").is_dir(), "本机未安装网页碰牌失败截图")
-    def test_repeated_seven_and_missed_pon(self):
+    @patch("main.reserve_active", return_value=False)
+    def test_repeated_seven_and_missed_pon(self, _normal_time):
         def frame(name):
             return load(OUT / "failure-1435" / (name + ".png"))
 
@@ -133,7 +134,8 @@ class TableScreens(TestCase):
                 observer.close()
 
     @skipUnless(FAILURE.exists(), "本机未安装网页友人场失败截图")
-    def test_lightning_and_missed_event(self):
+    @patch("main.reserve_active", return_value=False)
+    def test_lightning_and_missed_event(self, _normal_time):
         # 故意让观察器先读完同一画面，模拟前台错过新增事件。不能凭一次灯光跳过。
         frame = load(FAILURE)
         self.assertEqual(describe(Reader().read(frame)),
