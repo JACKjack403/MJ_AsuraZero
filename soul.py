@@ -362,9 +362,10 @@ class Modules:
     """每个实验版本可以单独替换对手模型、攻守、推演或计分。"""
 
     model: OpponentModel = soul_opponents
-    defense: type[Battle] = Battle
+    defense: Callable[..., Battle] = Battle
     search: type[Search] = Search
     score: Callable = payment
+    reserve_seconds: float = 0.0
 
 
 def select_discard(
@@ -396,7 +397,7 @@ def select_discard(
     table = Table.read(position, melds)
     enough = not position or not position.scores or position.scores[-1] >= 1000
     limit = started + BUDGET if deadline is None else deadline
-    search = modules.search(table, need, limit, enough, score=modules.score)
+    search = modules.search(table, need, limit - modules.reserve_seconds, enough, score=modules.score)
     ids, counts = tiles._parse(hand)
     roots = []
     for d in options:
@@ -500,7 +501,7 @@ def select_discard(
     except TimeoutError:
         # 丢弃半轮，不能因为遍历顺序偏向某个候选。
         pass
-    if battle and (depth or primary[0][0].forecast):
+    if battle and (depth or primary[0][0].forecast or battle.unscored_waits):
         return battle.choose(primary)
     return max(
         (d for d, _ in primary), key=lambda d: (d.copies > 0, not d.furiten, d.score)

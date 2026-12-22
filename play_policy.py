@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import strategy
 import tiles
-from decision_core import Engine, Ready, Request, Table
+from decision_core import Engine, Ready, Request, Table, engine_for
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,8 @@ class TurnPolicy:
             state.riichi_offer,
             state.position if position is None else position,
         )
-        return cls(table, getattr(state, "engine", Engine()), state.search_deadline)
+        engine = getattr(state, "engine", None) or engine_for(table.level)
+        return cls(table, engine, state.search_deadline)
 
     def exchange(self, recommended):
         return self.engine.resolve(

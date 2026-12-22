@@ -6,7 +6,7 @@
 
 1. [识别](../play_read.py) 读取手牌和鸣牌选项。Offer 保留按钮位置及已读牌面。普通字体由模板和 OCR 读取，繁体书法字另用 [brush_text.py](../brush_text.py) 比较两侧笔画方向。房间类型由 [vision.room_kind](../vision.py) 核验。
 2. [牌局状态](../play_state.py) 管理本局记录、鸣牌证据、回合缓存和房间类型。RoundState 只在确认余牌后提交副露，RoomState 在每个新的 Match 中重新创建。
-3. [策略入口](../play_policy.py) 将牌局状态冻结为快照，交给[决策核心](../decision_core.py)计算出牌下标和鸣牌计划。默认版本 v1 使用 [strategy.py](../strategy.py) 和 [calls_ai.py](../calls_ai.py) 的算法。昏天保留原有异步读牌和分组选择。
+3. [策略入口](../play_policy.py) 将牌局状态冻结为快照，交给[决策核心](../decision_core.py)计算出牌下标和鸣牌计划。浑天、混天使用 [strategy.py](../strategy.py) 和 [calls_ai.py](../calls_ai.py) 的算法。魂天通过 [soul_stage4.py](../soul_stage4.py) 接入简化模拟、流局收支与排名判断。昏天保留原有异步读牌和分组选择。
 4. [执行](../play_input.py) 接收动作和复核条件，调用对应的输入设备。出牌返回含复核结果和时间的 Receipt。客户端轨迹见 [pointer_profile.py](../pointer_profile.py)，浏览器事件调度见 [web_window.py](../web_window.py)。
 
 Session、Match 和 Tactics 负责调度。点击成功只表示发出操作，余牌确认后才计入本地牌河。

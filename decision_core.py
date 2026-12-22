@@ -111,6 +111,9 @@ class Current:
         return Action(call.kind, call=call) if call else Action("pass")
 
     def discard(self, request, deadline):
+        return self._discard(request, deadline, self.modules)
+
+    def _discard(self, request, deadline, modules):
         t = request.table
         return strategy.decide(
             t.hand,
@@ -125,7 +128,7 @@ class Current:
             position=t.position,
             deep=request.deep,
             deadline=deadline,
-            modules=self.modules,
+            modules=modules,
         )
 
     def declare(self, table, ready):
@@ -189,6 +192,7 @@ def _valid(request, action):
 class Engine:
     algorithm: Algorithm = _STABLE
     record: Callable[[Request, Result], None] | None = None
+    quick_discard: bool = False
 
     def resolve(self, request: Request, *, deadline=None) -> Result:
         t = request.table
@@ -211,12 +215,16 @@ class Engine:
             action = _STABLE.decide(request, limit)
         else:
             try:
-                if start >= limit:
+                # 只给内置的快速出牌路径使用。复读时不重开搜索时限，也要保留流局判断。
+                quick = start >= limit and self.quick_discard and request.kind == "discard"
+                if quick:
+                    request = replace(request, deep=False)
+                elif start >= limit:
                     raise TimeoutError
                 action = self.algorithm.decide(request, limit)
                 if not _valid(request, action):
                     reason = "invalid"
-                elif perf_counter() >= limit:
+                elif not quick and perf_counter() >= limit:
                     reason = "timeout"
             except TimeoutError:
                 reason = "timeout"
@@ -236,3 +244,11 @@ class Engine:
         if self.record is not None:
             self.record(request, result)
         return result
+
+
+def engine_for(level, record=None):
+    if level == strategy.SOUL:
+        from soul_stage4 import StageFour
+
+        return Engine(StageFour(), record, quick_discard=True)
+    return Engine(record=record)

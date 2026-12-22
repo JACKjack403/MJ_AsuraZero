@@ -15,7 +15,7 @@ from action_recovery import recover_special, remaining_tags
 import discard_priority
 from strategy import LEVELS, ORIGINAL, CALL_LEVELS
 from tactics import Tactics
-from decision_core import Engine
+from decision_core import engine_for
 from decision_log import DecisionLog
 from play_input import GameInput
 from pointer_profile import think_delay
@@ -48,7 +48,7 @@ class Session:
             log = None
             if os.getenv("ASURAZERO_DECISION_LOG") != "0":
                 log = DecisionLog(self.folder / "decisions.jsonl", zero=self.zero)
-            self.tactics = Tactics(level, engine=Engine(record=log))
+            self.tactics = Tactics(level, engine=engine_for(level, log))
         self.shot_at = -10
         self.prev = self.zero
         self.last_switch = -10

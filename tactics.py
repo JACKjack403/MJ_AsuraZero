@@ -2,7 +2,7 @@
 
 from time import perf_counter
 
-from decision_core import Engine
+from decision_core import engine_for
 from play_policy import TurnPolicy
 from play_state import CallPrompt, RoundState
 import strategy
@@ -16,7 +16,7 @@ from window import Halt
 class Tactics(RoundState):
     def __init__(self, level, *, engine=None):
         super().__init__(level)
-        self.engine = engine if engine is not None else Engine()
+        self.engine = engine if engine is not None else engine_for(level)
 
     def refresh(self, s, t):
         if self.feed is not None:

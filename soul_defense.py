@@ -42,6 +42,7 @@ class Plan:
     rivals: tuple
     by_seat: tuple
     reserve: int
+    context: tuple = ()
 
     def summary(self):
         return {
@@ -53,10 +54,13 @@ class Plan:
                 (seat, round(p, 4), round(loss)) for seat, p, loss in self.by_seat
             ],
             "safe_left": self.reserve,
+            **({"endgame": dict(self.context)} if self.context else {}),
         }
 
 
 class Battle:
+    unscored_waits = False
+
     def __init__(self, position, hand, positions, scores, left, stock, locked, *, model=opponents):
         self.position = position
         self.hand = hand

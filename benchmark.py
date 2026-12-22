@@ -78,9 +78,12 @@ def defense():
     from collections import Counter
     from dataclasses import replace
 
-    from position_ai import Position, Rival
+    from decision_core import Request, Table, engine_for
+    from table_state import Position, Rival
 
     rng = Random(20261222)
+    engine = engine_for(strategy.SOUL)
+    fallback = Counter()
     results = {"常规": [], "横牌": []}
     for j in range(100):
         wall = list(strategy.NAMES) * 4
@@ -103,14 +106,19 @@ def defense():
                 (left, *rivals[1:]), tuple(wall[35:42]), count=0, dealer="left"
             )
             cpu, start = process_time(), perf_counter()
-            d = strategy.decide(hand, strategy.SOUL, position=p, riichi=True)
+            table = Table(strategy.SOUL, tuple(hand), position=p, riichi_offer=True)
+            result = engine.resolve(Request(table, "discard", deep=True))
+            if result.fallback:
+                fallback[result.fallback] += 1
+            d = result.action.decision
             samples.append(
                 (
                     (perf_counter() - start) * 1000,
                     (process_time() - cpu) * 1000,
-                    d.plan.mode,
+                    d.plan.mode if d.plan else "基础牌效",
                 )
             )
+    print(f"决策版本 {engine.algorithm.version}，回退 {dict(fallback)}")
     for name, rows in results.items():
         times, cpu, modes = zip(*rows)
         print(

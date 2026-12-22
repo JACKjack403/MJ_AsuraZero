@@ -7,7 +7,7 @@ from itertools import islice
 from pathlib import Path
 from time import perf_counter
 
-from decision_core import Engine, Ready, Request, Table
+from decision_core import Ready, Request, Table, engine_for
 from table_state import Position, Rival
 
 
@@ -91,8 +91,10 @@ def restore(entry):
     return Request(**request)
 
 
-def replay(entry, engine):
+def replay(entry, engine=None):
     request = restore(entry)
+    if engine is None:
+        engine = engine_for(request.table.level)
     if entry["fallback"]:
         request = replace(request, deep=False)
     deadline = perf_counter() + entry["budget_ms"] / 1000
@@ -106,13 +108,12 @@ def main():
     args = parser.parse_args()
     if args.limit <= 0:
         parser.error("--limit 必须为正数")
-    engine = Engine()
     total = changed = 0
     with args.path.open(encoding="utf-8") as stream:
         for total, line in enumerate(islice(stream, args.limit), 1):
             try:
                 entry = json.loads(line)
-                actual = selection(replay(entry, engine).action)
+                actual = selection(replay(entry).action)
                 expected = entry["action"]
             except (KeyError, ValueError, TypeError, IndexError) as exc:
                 parser.error(f"第 {total} 行无法读取，{exc}")
