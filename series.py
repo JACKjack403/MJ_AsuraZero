@@ -66,6 +66,7 @@ class Match(Session):
         self.animation_since = None
         self.returning_at = None
         self.after_score = False
+        self.dimmed_at = None
         self.dealt_at = None
         self.exchange_candidate = None
         self.opponent_sample = None
@@ -124,7 +125,18 @@ class Match(Session):
             self.log("unconfirmed", "画面中断，撤销待确认的出牌")
         # 动画会抹掉短时识别结果，但不会给同一手牌增加尝试次数。
         recovery = self.recovery
-        self.reset()
+        kan_size, special_started = self.kan_size, self.special_started
+        # 余牌已核实但尚未按下时，短暂转场不应丢掉吃碰方案或增加思考时间。
+        keep = self.short_turn.after_meld and not self.sent_discard and not kan_size
+        if keep:
+            short, timer, turn, first = self.short_turn, self.timer, self.turn, self.first
+        self.reset(after_meld=keep)
+        if keep:
+            self.short_turn, self.timer, self.turn, self.first = short, timer, turn, first
+            if self.tactics:
+                self.tactics.clear_read()
+        if kan_size and not self.sent_discard:
+            self.kan_size, self.special_started = kan_size, special_started
         self.opponent_sample = self.progress_sample = None
         if not self.sent_discard:
             self.recovery = recovery
@@ -136,8 +148,10 @@ class Match(Session):
         self.frozen_until = -1
         if self.tactics:
             self.tactics.clear_prompt()
-            self.tactics.kan = self.tactics.call_read = None
-            # 已经发出的吃碰保留预期余牌和食替限制，不能重发按钮。
+            self.tactics.call_read = None
+            if not self.kan_size:
+                self.tactics.kan = None
+            # 已经发出的吃碰杠保留预期余牌和食替限制，不能重发按钮。
             if self.tactics.call_sent_at is None:
                 self.tactics.pending_call = self.tactics.pending_claim = None
                 self.tactics.pending_pon.clear()
@@ -363,6 +377,13 @@ class Match(Session):
 
     def update_help(self, a, t, exchanging):
         # 在处理本帧后判断，避免刚完成动作时仍弹出旧提醒。
+        if self.auto_win_at is not None:
+            self.own_at = self.unread_since = None
+            if t - self.auto_win_at >= 6:
+                self.need_help("已识别门清自摸，等待自动和牌超过 6 秒，请检查牌桌。")
+            else:
+                self.clear_help(t)
+            return
         own = (self.playing and not exchanging and t >= self.frozen_until
                and (self.holding_riichi or self.holding_light or v.own(a)))
         if own:
@@ -391,6 +412,14 @@ class Match(Session):
                 self.need_help("已点击出牌，仍未确认牌桌响应，请检查牌桌。")
             else:
                 self.clear_help(t)
+        elif own and self.declared and self.special_started is not None:
+            if t - self.special_started >= 4:
+                self.need_help("立直后已等待 4 秒，仍未确认选牌或返回，请检查牌桌。")
+            else:
+                self.clear_help(t)
+        elif own and v.choosing_discard(a):
+            # 中途接入的手动选牌由用户继续，暗下的手牌无需报读牌失败。
+            self.clear_help(t)
         elif own and self.turn is None and t - self.own_at >= 2.5:
             self.need_help("轮到自己已等待 2.5 秒，仍未识别可操作手牌，请检查牌桌。")
         elif own and t - self.own_at >= 4:
@@ -404,6 +433,9 @@ class Match(Session):
 
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
+        if self.auto_win_at is not None:
+            self.unread_since = None
+            return False
         previous, self.opponent_sample = self.opponent_sample, None
         web = getattr(self.w, "web_mode", False) is True
         if not web and self.recovery.deadline is None:
@@ -412,6 +444,10 @@ class Match(Session):
                    and self.resume_after is not None and t >= self.resume_after)
         if (not (self.playing or joining) or self.round_closed or self.finished
                 or self.sent_discard or self.clicked is not None or t < self.frozen_until):
+            self.unread_since = None
+            return False
+        if self.declared or v.choosing_discard(a):
+            # 已送达立直时按按钮回执计时，不能套用普通摸牌的识别期限。
             self.unread_since = None
             return False
         sent = self.tactics.call_sent_at if self.tactics else None
@@ -433,9 +469,11 @@ class Match(Session):
             self.need_help("出牌复核超时，已停止重选，等待清晰牌面。")
             return True
         if sent is not None:
-            if t - sent < 2.5:
+            # 动画卡住与已经可操作却未出牌分开提醒。两种提醒均不触发快速出牌。
+            start = self.turn if self.short_turn.after_meld and self.turn is not None else sent
+            if t - start < 2.5:
                 return False
-            reason = "吃碰后已等待 2.5 秒，正在复核手牌和可出牌位。"
+            reason = "鸣牌后已等待 2.5 秒，正在复核手牌和可出牌位。"
         else:
             if (self.riichi_active or opponent
                     or (self.tactics and self.tactics.position and "self" in self.tactics.position.retired)):
@@ -456,7 +494,7 @@ class Match(Session):
             return False
         if not self.wait_hint and sent is not None:
             self.log("post_call_timeout", (self.tactics.packed_size(), bool(self.tactics.call_read),
-                                           bool(self.tactics.after_pon), round(t-sent, 3)))
+                                           bool(self.tactics.after_pon), round(t-start, 3)))
         self.need_help(reason)
         return True
 
@@ -537,6 +575,8 @@ class Match(Session):
             return
         self.ending_since = None
         on_table = self.on_table(a)
+        if on_table:
+            self.dimmed_at = None
         # 确认后标题和左栏可能比「等待中」先消失。此时只允许读反馈。
         if (self.exchange_active and (self.pending_confirm is not None or self.exchange_submitted)
                 and v.exchange_waiting(a)):
@@ -554,6 +594,14 @@ class Match(Session):
                 self.animation_since = self.returning_at = None
                 self.after_score = False
                 self.dealt_at = None
+            elif not on_table and v.dimmed_table(a):
+                # 结算遮罩下仍能看见旧灯和手牌轮廓。等待动画期间不计个人出牌时间。
+                if self.dimmed_at is None:
+                    self.dimmed_at = t
+                    self.own_at = self.unread_since = None
+                    self.clear_help(t)
+                if t - self.dimmed_at < 15:
+                    return
             elif self.animation_wait(a, t, on_table):
                 if not self.after_score:
                     self.action_overdue(a, t)
@@ -895,7 +943,8 @@ class Match(Session):
                 self.emit("status", "等待结算和续局按钮")
             if self.requeued:
                 return True
-            animation = self.animation_since is not None and t - self.animation_since < 30
+            animation = ((self.animation_since is not None and t - self.animation_since < 30)
+                         or (self.dimmed_at is not None and t - self.dimmed_at < 15))
             if self.seen and not animation and not self.wait_hint and t - max(start, self.progress_at) > 10:
                 self.snapshot(a, "waiting_screen")
                 if self.tactics and self.tactics.prompt and self.last_board == t:

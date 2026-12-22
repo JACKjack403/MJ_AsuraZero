@@ -175,6 +175,12 @@ def controls(a):
                for i, x, y in toolbar(a)) >= 3
 
 
+def dimmed_table(a):
+    """计分遮罩会保留字形，同时压暗四个开关。只用于暂停计时，不能授权点击。"""
+    return (not own(a) and not any(x is not None for x in switches(a))
+            and len(toolbar(a)) >= 3 and title_evidence(a)[0] > 0)
+
+
 def _white_strokes(gray):
     return cv2.GaussianBlur(cv2.inRange(gray, 175, 255), (3, 3), 0.9)
 
@@ -530,7 +536,15 @@ def own(a):
     if cv2.countNonZero(middle) <= 98:
         return False
     crossing = (band[:, :12].mean(axis=1) > 160) & (band[:, -12:].mean(axis=1) > 160)
-    return cv2.countNonZero(middle[~crossing]) > 98
+    if cv2.countNonZero(middle[~crossing]) <= 98:
+        return False
+    # 手臂或和牌演出也能盖满灯槽。立直棒会遮掉部分金色，只有偏白且
+    # 上下槽外又溢出至少一整行等量的亮色时才否决，保留真实的窄灯带。
+    gold = cv2.inRange(a[263:273, 439:478], (0, 183, 215), (170, 255, 255))
+    if cv2.countNonZero(gold[~crossing]) >= 60:
+        return True
+    spill = cv2.inRange(a[257:279, 439:478], (0, 183, 215), (223, 255, 255))
+    return cv2.countNonZero(spill[:5]) + cv2.countNonZero(spill[-5:]) < middle.shape[1]
 
 
 def scoring_animation(frame):

@@ -30,7 +30,10 @@ RIVERS = (1830, 3120, 3900, 6090, 9930, 10980, 12060, 12690)
 TRANSITIONS = (670, 1334, 1338, 1346, 1374, 3908, 3924, 3940, 3956, 3996, 4004, 4012, 4016, 4596,
                4826, 4842, 4858, 4874, 4994, 7642,
                9081, 9121, 9125, 9129, 9133, 9141)
-FRAMES = sorted({*UNCERTAIN, *EMPTY, *EXCHANGE, *ROUND, *HANDS, *RIVERS, *TRANSITIONS}
+# 第二局碰发后的连牌、加杠后的岭上牌和吃八索后的连牌与悬停。
+MELDS = (8370, 8376, 8490, 9030, 9051, 9060, 9160, 9180,
+         9450, 9461, 9467, 9476, 9485, 9493, 9555)
+FRAMES = sorted({*UNCERTAIN, *EMPTY, *EXCHANGE, *ROUND, *HANDS, *RIVERS, *TRANSITIONS, *MELDS}
                 .union(*ACTIONS.values()))
 # 这七帧供书法字特征提取，验证时单独统计其他帧。
 REFERENCES = dict(selected=960, round=7320, skip=6240, riichi=6240,

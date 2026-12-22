@@ -1,6 +1,6 @@
 """执行层只处理已确定的动作。所有按下操作都须提供新画面复核或专用保护。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 
 
@@ -11,6 +11,7 @@ class Receipt:
     checked: float | None
     finished: float
     reason: str | None
+    before: tuple = field(default=(), repr=False, compare=False)
 
 
 class GameInput:
@@ -54,12 +55,14 @@ class GameInput:
         started = perf_counter()
         checked = None
         reason = "未通过牌桌或回合复核"
+        before = ()
 
         def verify(frame):
-            nonlocal checked, reason
+            nonlocal checked, reason, before
             checked = perf_counter()
             detail = {}
             reason = plan.mismatch(frame, detail, strict=strict) if on_table(frame) else "牌桌标识变化或已过复核期限"
+            before = detail.get("before", ()) if reason is None else ()
             if reason:
                 blocked(frame, reason, detail)
             return reason is None
@@ -70,4 +73,4 @@ class GameInput:
             reason, frame = early
             self.window.discard_rejection = None
             blocked(frame, reason, {"gate": True})
-        return Receipt(accepted, started, checked, perf_counter(), reason)
+        return Receipt(accepted, started, checked, perf_counter(), reason, before if accepted else ())

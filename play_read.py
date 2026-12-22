@@ -2,19 +2,101 @@
 
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 import vision
 from buttons import buttons
 from turn_guard import align_hover
 from discard_priority import reader
 from faces import crops
+from hand_model import click_effect, initial_read, supports_obscured
 from handlayout import DRAWS, hover_center, layout
 from position_ai import same_discard
 from river import Reader
 
 
-def hand(frame, xs):
-    return tuple(reader().read(crops(frame, xs)))
+def hand(frame, xs, *, indicators=(), verify=False):
+    pieces = crops(frame, xs)
+    legacy = reader()
+    if verify:
+        return tuple(legacy.read(pieces))
+    return tuple(initial_read(frame, pieces, legacy, indicators))
+
+
+def _same_ink(previous, current):
+    """只在留有足够真实笔画的位置比较原图。遮住的部分不给分。"""
+    a = previous[5:-5, 4:-4]
+    b = current[5:-5, 4:-4]
+    ink = a.min(axis=2) < 163
+    visible = cv2.dilate(b.min(axis=2), np.ones((5, 5), np.uint8)) < 240
+    if (visible.mean() < .60 or ink.sum() < 60
+            or (visible & ink).sum() < .60 * ink.sum()):
+        return False
+    x, y = a[visible], b[visible]
+    if x.std() < 20 or (cv2.absdiff(x, y) > 38).mean() > .06:
+        return False
+    score = cv2.matchTemplate(x, y, cv2.TM_CCOEFF_NORMED)[0, 0]
+    return np.isfinite(score) and score >= .96
+
+
+def _under_click(previous, current, name):
+    """蓝白点击光效下仍须有足够原始笔画。万字还要单独核对上半部数字。"""
+    a = previous[5:-5, 4:-4]
+    b = current[5:-5, 4:-4]
+    unchanged = cv2.absdiff(a, b).max(axis=2) < 38
+    ink = a.min(axis=2) < 163
+    if (unchanged.mean() < .78 or ink.sum() < 60
+            or (ink & unchanged).sum() < .60 * ink.sum()):
+        return False
+    if name.endswith("m"):
+        number = a[:27].max(axis=2) < 120
+        dark = b[:27].max(axis=2) < 155
+        if number.sum() < 30 or (number & dark).sum() < .45 * number.sum():
+            return False
+    return supports_obscured(current, name)
+
+
+@dataclass(frozen=True, eq=False)
+class RestImage:
+    """只保留本巡经确认的余牌和同位置按下前裁片。按下前仍须重读新图。"""
+
+    xs: tuple
+    labels: tuple
+    patches: tuple
+    before: tuple = ()
+
+    @classmethod
+    def capture(cls, frame, xs, labels, *, before=()):
+        patches = tuple(piece.copy() for piece in crops(frame, xs))
+        # 理牌可能移动摸入牌。前缀第一次不一致的位置及其后面全部丢弃。
+        stable = []
+        for (x, name, piece), pos, label, patch in zip(before, xs, labels, patches):
+            if abs(x-pos) > 3 or name != label:
+                break
+            stable.append(piece if not click_effect(piece) and _same_ink(piece, patch) else None)
+        return cls(tuple(xs), tuple(labels), patches, tuple(stable))
+
+    def aligned(self, xs, labels, *, draw):
+        return (len(labels) == len(xs) == len(self.xs) + int(draw)
+                and all(abs(x-y) <= 3 for x, y in zip(xs, self.xs))
+                and all(now == "?" or now == old for old, now in zip(self.labels, labels)))
+
+    def restore(self, frame, xs, labels, *, draw=False):
+        if not self.aligned(xs, labels, draw=draw) or not 1 <= labels.count("?") <= 2:
+            return labels
+        result = list(labels)
+        for i, name in enumerate(self.labels):
+            # 五的赤色标记和白板容易被遮住。独立摸牌位永远不在余牌范围内。
+            if labels[i] != "?" or name[0] in "05":
+                continue
+            current = crops(frame, [xs[i]])[0]
+            if click_effect(current):
+                if (labels.count("?") == 1 and i < len(self.before) and self.before[i] is not None
+                        and _under_click(self.before[i], current, name)):
+                    result[i] = name
+            elif _same_ink(self.patches[i], current):
+                result[i] = name
+        return tuple(result)
 
 
 def drawn_frame(frame, *, packed=()):
@@ -102,9 +184,12 @@ class Offer:
     labels: tuple
 
     @classmethod
-    def read(cls, frame, options):
+    def read(cls, frame, options, *, rest=None, indicators=()):
         frame, xs = offer_layout(frame)
-        return cls(tuple(options.items()), xs, hand(frame, xs) if xs else ())
+        labels = hand(frame, xs, indicators=indicators) if xs else ()
+        if rest and xs:
+            labels = rest.restore(frame, xs, labels)
+        return cls(tuple(options.items()), xs, labels)
 
     def matches(self, frame, options, position, *, confirmed=False, reader=None):
         expected = dict(self.options)
@@ -117,7 +202,7 @@ class Offer:
     def same_hand(self, frame):
         adjusted, xs = offer_layout(frame)
         return (len(xs) == len(self.xs) and all(abs(x-y) <= 3 for x, y in zip(xs, self.xs))
-                and hand(adjusted, xs) == self.labels)
+                and hand(adjusted, xs, verify=True) == self.labels)
 
     def verify(self, frame, position, *, confirmed=False, reader=None):
         return self.matches(frame, buttons(frame, include_pon=True), position,

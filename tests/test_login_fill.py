@@ -6,6 +6,7 @@ from queue import Queue
 from threading import Event
 from unittest.mock import Mock, patch
 
+import electron_session
 import login_fill as login
 import panel
 import web_session
@@ -92,6 +93,62 @@ class LoginTests(unittest.TestCase):
             self.assertEqual(login.load_account(), self.account)
             login.save_account(None)
             store.CredDelete.assert_called_once_with(login.TARGET, store.CRED_TYPE_GENERIC)
+
+    def test_electron_reuses_saved_account_and_keeps_selected_mode(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with patch.object(panel, "load_account", return_value=self.account):
+            ui = panel.Panel(root)
+        ui.mode_buttons[2].invoke()
+        self.assertEqual(ui.account_button["text"], "网页账号 · 已设置")
+        with (patch.object(panel, "save_account") as save,
+              patch.object(tk.Toplevel, "deiconify"), patch.object(tk.Toplevel, "grab_set"),
+              patch.object(electron_session, "ElectronSession") as launch):
+            client = launch.return_value
+            client.ready, client.closing, client.filling = True, False, True
+            ui.account_button.invoke()
+            win = next(w for w in children(root) if isinstance(w, tk.Toplevel))
+            email, password = [w for w in children(win) if isinstance(w, tk.Entry)]
+            self.assertEqual(email.get(), self.account.email)
+            self.assertEqual(password.get(), "")
+            next(w for w in children(win) if isinstance(w, tk.Button)
+                 and w["text"] == "保存并打开 Electron").invoke()
+            save.assert_called_once_with(self.account)
+            launch.assert_called_once_with(ui.events, account=self.account)
+            self.assertEqual(ui.mode.get(), "electron")
+            self.assertEqual(ui.go["state"], "disabled")
+            self.assertEqual(ui.web_button["text"], "取消填写")
+            ui.web_button.invoke()
+            client.cancel_fill.assert_called_once()
+            ui._electron_event(client, "filled", False)
+            self.assertEqual(ui.web_button["text"], "关闭 Electron")
+            self.assertEqual(ui.go["state"], "normal")
+            ui._electron_event(client, "closed", "已关闭")
+            ui.account_button.invoke()
+            win = next(w for w in children(root) if isinstance(w, tk.Toplevel))
+            next(w for w in children(win) if isinstance(w, tk.Button)
+                 and w["text"] == "清除账号").invoke()
+            save.assert_called_with(None)
+            self.assertIsNone(ui.account)
+            self.assertNotIn(self.account.password, ui.log.get("1.0", "end"))
+
+    def test_electron_only_sends_once_after_recognition(self):
+        client = electron_session.ElectronSession.__new__(electron_session.ElectronSession)
+        client._account, client.closing = self.account, False
+        client.send = Mock()
+        with (patch("cv2.imdecode"), patch.object(login, "login_region", side_effect=[False, True])):
+            client._login_probe("AAAA")
+            client.send.assert_called_once_with("retryFill")
+            client.send.reset_mock()
+            client._login_probe("AAAA")
+            client._login_probe("AAAA")
+            client.send.assert_called_once_with("fill", email=self.account.email, password=self.account.password)
+        client._account = self.account
+        client.send.reset_mock()
+        client.cancel_fill()
+        client._login_probe("AAAA")
+        client.send.assert_called_once_with("cancelFill")
 
     def test_settings_and_cancel_button(self):
         root = tk.Tk()

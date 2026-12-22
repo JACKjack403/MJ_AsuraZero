@@ -3,10 +3,13 @@
 from time import perf_counter
 
 from decision_core import engine_for
+import decision_wait
 from play_policy import NoCandidate, TurnPolicy
 from play_state import CallPrompt, RoundState
+import lamp
 import strategy
 import tiles
+import vision
 import play_read as view
 from buttons import safe_to_skip
 from discard_priority import _merge_reads
@@ -24,6 +27,9 @@ class Tactics(RoundState):
             self.update_position(self.feed.read(s.index, elapsed), elapsed,
                                  locked=s.clicked is not None or bool(s.declared))
 
+    def remember_rest(self, frame, xs, labels, *, before=()):
+        self.rest_image = view.RestImage.capture(frame, xs, labels, before=before)
+
     def swap(self, frame, recommended):
         if self.level not in strategy.CALL_LEVELS:
             return recommended
@@ -39,7 +45,7 @@ class Tactics(RoundState):
         return list(self.custom_swap)
 
     def pending(self, frame, xs):
-        labels = view.hand(frame, xs)
+        labels = view.hand(frame, xs, verify=True)
         return [x for x, label in zip(xs, labels) if self.custom_swap.get(x) == label]
 
     def response(self, s, frame, t, status):
@@ -56,6 +62,10 @@ class Tactics(RoundState):
         if self.call_sent_at is not None:
             # 已发出吃碰后，旧按钮可能在动画中残留，不能再碰或跳过。
             return
+        # 明杠和跳过后的残影即使已显示长考也不能再点。和牌始终优先。
+        if "skip" in opts and (s.prompt_sent("skip") is True or s.prompt_sent("call") is True):
+            self.clear_prompt()
+            return
         if frame is not None and "skip" in opts and s.reserve_skip(frame, opts) is True:
             self.last_prompt = t
             return
@@ -67,12 +77,19 @@ class Tactics(RoundState):
                 s.log("skip", "保持门清")
             return
         if "skip" not in opts:
+            if self.prompt and s.prompt_empty == 1:
+                # 提示消失立即解除提醒。与按钮发送次数一致，单帧缺字不重开时限。
+                self.prompt_gap = self.prompt.reset_evidence(t - s.zero)
+                self.prompt = None
+                return
             self.clear_prompt()
             s.read_clock(frame, t, None)
             return
         signature = frozenset(opts)
         if self.prompt is None or signature != self.prompt.keys:
-            self.prompt = CallPrompt(t - s.zero, signature, self.position)
+            prior, self.prompt_gap = self.prompt or self.prompt_gap, None
+            self.prompt = (prior.reset_evidence(t - s.zero, signature, self.position)
+                           if prior else CallPrompt(t - s.zero, signature, self.position))
             self.call_reader = view.prompt_reader(self.feed, s.index, t - s.zero)
         if self.pending_pon or self.pending_call:
             if t - self.last_prompt < 1.2:
@@ -86,15 +103,67 @@ class Tactics(RoundState):
             return
         if not {"chi", "pon", "kan"}.intersection(opts):
             return
+        until, short = None, False
+        if frame is not None:
+            # 大字读秒向上取整，还要留移动和按下前复核的时间。读不到仍用本地时限。
+            if s.timer.phase == "call" and s.timer.deadline is not None:
+                remaining = s.timer.deadline - t - 1.5
+                until, short = perf_counter() + remaining, remaining <= 0
+            poll = self.prompt.poll(t - s.zero, opts, view.lit_opponent(frame), short=short)
+            if poll == "changed":
+                self.prompt = self.prompt.reset_evidence(t - s.zero)
+                return
+            if poll == "wait":
+                return
+            if poll == "expired":
+                self._end_unresolved(s, frame, opts, t)
+                return
         if s.prompt_available("call"):
-            self._respond_call(s, frame, t, opts)
+            self._respond_call(s, frame, t, opts, until=until)
+        if frame is not None and self.prompt is not None:
+            # 只有识别、决策或移动后复核未完成时才读秒，不拖慢正常首帧。
+            s.read_clock(frame, t, "call")
+            late = (self.prompt.reads == 1 and s.timer.phase == "call"
+                    and s.timer.deadline is not None and s.timer.deadline - t <= 1.5)
+            if self.prompt.issue and (late or self.prompt.policy_left <= 0):
+                # 策略超时或临近长考才第一次读全按钮，本帧直接核对能否安全跳过。
+                self._end_unresolved(s, frame, opts, t)
+
+    def _end_unresolved(self, s, frame, opts, t):
+        """只对已稳定读清的对手鸣牌提示保守放弃。未知按钮和和牌始终否决。"""
+        prompt = self.prompt
+        keys = prompt.keys
+        if (t - s.zero < prompt.next_skip or not keys.intersection(("chi", "pon", "kan"))
+                or keys - {"chi", "pon", "kan", "skip"}
+                or ("chi" in keys and prompt.lamp not in (None, "left"))
+                or vision.own(frame) or not s.prompt_available("skip")):
+            return
+        if not prompt.lamp:
+            if keys == {"kan", "skip"}:
+                return  # 无对手灯位时不能排除自己的杠。
+            s.read_clock(frame, t, "call")
+            if s.timer.phase != "call" or s.timer.last is None:
+                return
+
+        def same_prompt(fresh, buttons):
+            seat = view.lit_opponent(fresh)
+            return (not vision.own(fresh) and safe_to_skip(buttons)
+                    and ("chi" not in keys or seat in (None, "left"))
+                    and prompt.matches(buttons, seat))
+
+        prompt.next_skip = t - s.zero + .2
+        if s.skip(opts["skip"], check_offer=same_prompt):
+            reason = self.prompt.issue or "移动后复核未通过"
+            self.last_prompt = t
+            self.clear_prompt()
+            s.log("skip", f"{reason}，已复核按钮并保守跳过")
 
     def _pending(self, s, reason):
         if self.prompt.issue != reason:
             s.log("call_pending", reason)
             self.prompt.issue = reason
 
-    def _respond_call(self, s, frame, t, opts):
+    def _respond_call(self, s, frame, t, opts, *, until=None):
         rows = None
 
         def read_rows():
@@ -111,18 +180,31 @@ class Tactics(RoundState):
         elapsed = t - s.zero
         p, confirmed = self.prompt.resolve(self.position, elapsed, read_rows)
         recovered = False
-        if not p and self.prompt.keys in ({"chi", "skip"}, {"pon", "skip"}):
-            p = self.prompt.recover_call(self.position, elapsed, rows, view.lit_opponent(frame))
+        if not p:
+            seat = view.lit_opponent(frame)
+            # 强灯与牌河已共同给出一次候选。弱灯只能用于复读同一家的末张，
+            # 不能建立新候选或代替按下前的新图强灯复核。
+            if (seat is None and self.prompt.retry and self.prompt.lamp
+                    and self.prompt.retry.last[0] == self.prompt.lamp
+                    and lamp.same_pulse(frame, self.prompt.lamp)):
+                seat = self.prompt.lamp
+            p = self.prompt.recover_call(self.position, elapsed, rows, seat)
             recovered = p is not None
         else:
             self.prompt.retry = None
         fallback = self.feed is None and "pon" in opts
         if not p and not fallback:
             return self._pending(s, "对手最新舍牌尚未确认")
-        offer = view.Offer.read(frame, opts)
+        if p and self.prompt.lamp and self.prompt.lamp != p.last[0]:
+            return self._pending(s, "对手灯位与最新舍牌冲突")
+        offer = view.Offer.read(frame, opts, rest=self.rest_image,
+                                indicators=self.position.indicators if self.position else ())
         if not offer.xs:
             return self._pending(s, "手牌布局未读清")
         hand = offer.labels
+        if self.rest_image and not self.rest_image.aligned(offer.xs, hand, draw=False):
+            self.rest_image = None
+            return self._pending(s, "手牌与上次实测余牌不符")
         if len(hand) != len(offer.xs) or not strategy.valid(hand):
             return self._pending(s, "手牌未读清")
         if not p:
@@ -145,24 +227,46 @@ class Tactics(RoundState):
                 self.pending_pon.clear()
             return
         policy = TurnPolicy.capture(self, hand=hand, position=p)
-        valid, plan = policy.response(frozenset(opts))
+        if frame is None:
+            valid, plan = policy.response(frozenset(opts))
+        else:
+            start = perf_counter()
+            limit = start + self.prompt.policy_left
+            if until is not None:
+                limit = min(limit, until)
+            try:
+                valid, plan = decision_wait.evaluate(policy, "response", limit, options=frozenset(opts))
+            except decision_wait.DecisionTimeout as exc:
+                self.prompt.policy_left = 0
+                self.prompt.issue = "鸣牌策略未及时完成"
+                s.log("decision_timeout", ("response", str(exc)))
+                return
+            self.prompt.policy_left -= perf_counter() - start
         if not valid:
             return self._pending(s, "舍牌与可选操作不符")
+        self.prompt.issue = None
+
+        def same_source(current):
+            if current is not None and vision.own(current):
+                return False
+            seat = view.lit_opponent(current)
+            return seat == p.last[0] or (not recovered and seat is None)
 
         def unchanged(current, current_opts):
-            return (not recovered or view.lit_opponent(current) == p.last[0]) and offer.matches(
-                current, current_opts, p, reader=self.call_reader)
+            return same_source(current) and offer.matches(current, current_opts, p, reader=self.call_reader)
 
         if not plan:
             if s.skip(opts["skip"], check_offer=unchanged):
                 self.last_prompt = t
                 self.clear_prompt()
                 s.log("skip", "策略不鸣牌")
+            else:
+                self.prompt.rejected_skips += 1
             return
 
         def verify(current):
-            return (s.on_table(current) and (not recovered or view.lit_opponent(current) == p.last[0])
-                    and offer.verify(current, p, confirmed=confirmed, reader=self.call_reader))
+            return s.on_table(current) and same_source(current) and offer.verify(
+                current, p, confirmed=confirmed, reader=self.call_reader)
 
         self.pending_call = plan
         if not s.act(*opts[plan.kind], verify=verify):
@@ -171,16 +275,24 @@ class Tactics(RoundState):
             return
         row = next(r.river for r in p.rivals if r.seat == p.last[0])
         self.pending_claim = p.last[0], row, p.last
-        if plan.kind in ("chi", "pon"):
-            self.call_sent_at = perf_counter()
-            self.call_read = None
+        self.call_sent_at = perf_counter()
+        self.call_read = None
         self.last_prompt = t
         self.clear_prompt()
         s.log("call", (plan.kind, p.last[:2], plan.meld))
 
+    def _meld_hand(self, frame, xs):
+        labels = view.hand(frame, xs, verify=True)
+        if "?" in labels and self.position is not None:
+            second = view.hand(frame, xs, indicators=self.position.indicators)
+            if len(second) == len(labels) and all(a == b or "?" in (a, b)
+                                                   for a, b in zip(labels, second)):
+                labels = _merge_reads(labels, second)
+        return labels
+
     def _confirm_rest(self, frame, xs, call):
         # 两帧只互补缺字。不能用计划里的牌替换识别结果，也不能跨鸣牌、跨位置拼接。
-        fresh = view.hand(frame, xs)
+        fresh = self._meld_hand(frame, xs)
         labels = fresh
         if self.call_read:
             previous, centers, old = self.call_read
@@ -195,6 +307,16 @@ class Tactics(RoundState):
         self.hand, self.xs = labels, tuple(xs)
         return xs
 
+    def _replacement(self, frame, xs, call):
+        # 加杠前后张数相同。仅凭张数或画面亮灯，无法区分旧手牌和岭上摸牌。
+        if len(xs) != len(call.rest) + 1:
+            return ()
+        labels = self._meld_hand(frame, xs)
+        if (not readable(labels, len(xs)) or sorted(labels[:-1]) != sorted(call.rest)
+                or max(tiles._parse((*labels, *self.shown, *call.meld))[1]) > 4):
+            return ()
+        return labels
+
     def layout(self, frame, *, restored=None):
         if self.pending_call:
             call = self.pending_call
@@ -204,7 +326,7 @@ class Tactics(RoundState):
                               view.layout(frame, packed=(size,)) or view.layout(frame))
             if len(xs) != size:
                 self.call_read = None
-                if len(xs) == size + 3:
+                if not replacement and len(xs) == size + 3:
                     # 鸣牌未成立，已正常摸入下一张。
                     self.pending_call = self.pending_claim = None
                     self.call_sent_at = None
@@ -212,7 +334,11 @@ class Tactics(RoundState):
                 return []
             if not replacement:
                 return self._confirm_rest(frame, xs, call)
-            return xs if self.accept_call(view.hand(frame, xs)) else []
+            hand = self._replacement(frame, xs, call)
+            if not hand or not self.accept_call(hand):
+                return []
+            self.hand, self.xs = hand, tuple(xs)
+            return xs
         if self.pending_pon:
             size = len(next(iter(self.pending_pon)))
             xs = restored or view.layout(frame, packed=(size,)) or view.layout(frame)
@@ -230,8 +356,12 @@ class Tactics(RoundState):
         return view.layout(frame)
 
     def commit_kan(self, frame, xs):
-        hand = view.hand(frame, xs) if self.kan and self.kan.kind == "kakan" else ()
-        return self.accept_kan(len(xs), hand)
+        hand = self._replacement(frame, xs, self.kan) if self.kan else ()
+        if not hand or not self.accept_kan(len(xs), hand):
+            return False
+        self.reset_turn()
+        self.hand, self.xs = hand, tuple(xs)
+        return True
 
     def prepare(self, s, frame, t, xs, opts):
         """返回 True 表示等待下一帧，不执行本帧剩余动作。"""
@@ -243,13 +373,26 @@ class Tactics(RoundState):
                 return True
             s.riichi_active = False
             s.log("riichi_recheck", "仍需手动出牌")
-        if t - s.turn < 0.12 and s.urgent is not True:
+        if (t - s.turn < 0.12 and s.urgent is not True and "kan" not in opts
+                and not (self.hand and self.matches(xs) and "?" not in self.hand)):
             return True
-        if not self.matches(xs):
+        if not self.matches(xs) or ("?" in self.hand and t-self.last_read >= .12):
             if t - self.last_read < 0.12:
                 return True
             self.last_read = t
-            hand = view.hand(frame, xs)
+            if self.matches(xs) and "?" in self.hand:
+                self.partial, self.partial_xs = self.hand, self.xs
+                self.hand = self.xs = ()
+                self.decision = None
+            hand = view.hand(frame, xs, indicators=self.position.indicators if self.position else ())
+            if self.rest_image:
+                if self.rest_image.aligned(xs, hand, draw=True):
+                    hand = self.rest_image.restore(frame, xs, hand, draw=True)
+                else:
+                    # 明确冲突时丢弃参考，等一张新图，不能拼接旧巡牌面。
+                    self.rest_image = None
+                    self.partial = self.partial_xs = ()
+                    return True
             if self.partial and len(xs) == len(self.partial_xs) and all(
                 abs(x - y) <= 3 for x, y in zip(xs, self.partial_xs)
             ):
@@ -281,19 +424,36 @@ class Tactics(RoundState):
             opts.pop("kan", None)
             opts.pop("riichi", None)
             return False
-        if "kan" in opts:
-            self.kan = TurnPolicy.capture(self).own_kan()
-            if not self.kan:
-                opts.pop("kan")
-                if "riichi" not in opts:
+        if "kan" not in opts and "riichi" not in opts:
+            return False
+        until = self._decision_limit(s)
+        original = opts.copy()
+        try:
+            if "kan" in opts:
+                self.kan = (TurnPolicy.capture(self).own_kan() if until is None
+                            else self._bounded(s, "kan", until))
+                if not self.kan:
+                    opts.pop("kan")
+                    if "riichi" not in opts:
+                        return self._pass(s, opts)
+            if "riichi" in opts and "kan" not in opts:
+                deep = s.urgent is not True and t - s.turn < 0.85
+                if until is None:
+                    d = self._decision(deep=deep)
+                    declare = TurnPolicy.capture(self).declare(d)
+                else:
+                    declare = self._bounded(s, "riichi", until, deep=deep)
+                    d = self.decision
+                if not declare:
+                    if d and d.plan:
+                        s.log("soul_riichi", d.plan.summary())
+                    opts.pop("riichi")
                     return self._pass(s, opts)
-        if "riichi" in opts and "kan" not in opts:
-            d = self._decision(deep=s.urgent is not True and t - s.turn < 0.85)
-            if not TurnPolicy.capture(self).declare(d):
-                if d and d.plan:
-                    s.log("soul_riichi", d.plan.summary())
-                opts.pop("riichi")
-                return self._pass(s, opts)
+        except decision_wait.DecisionTimeout:
+            self.kan = None
+            if safe_to_skip(original) and not original.keys() - {"kan", "riichi", "skip"}:
+                return self._pass(s, original)
+            return True
         return False
 
     def _pass(self, s, opts):
@@ -316,16 +476,79 @@ class Tactics(RoundState):
             self.decision = TurnPolicy.capture(self).decide(deep=deep)
         return self.decision
 
+    @staticmethod
+    def _decision_limit(s):
+        seconds = getattr(s, "decision_seconds", None)
+        return perf_counter() + seconds if isinstance(seconds, float) else None
+
+    def _bounded(self, s, kind, until, *, deep=False, bright=None):
+        if self.search_deadline is None:
+            # reset_turn 会清掉 search_deadline。同巡 clear_read 不得重开耗时搜索。
+            self._decision_late = False
+        elif getattr(self, "_decision_late", False):
+            s.urgent = s.w.urgent = True
+            raise decision_wait.DecisionTimeout("same_turn")
+        if kind != "kan":
+            if self.search_deadline is None:
+                self.search_deadline = perf_counter() + strategy.search_seconds(self.level)
+            self.search_deadline = min(self.search_deadline, until)
+        try:
+            self.decision, result = decision_wait.evaluate(
+                TurnPolicy.capture(self), kind, until, cached=self.decision, deep=deep, bright=bright)
+        except decision_wait.DecisionTimeout as exc:
+            self._decision_late = True
+            self.search_deadline = min(self.search_deadline or until, until, perf_counter())
+            s.urgent = s.w.urgent = True
+            s.log("decision_timeout", (kind, str(exc)))
+            raise
+        return result
+
+    def _timed_choice(self, s, until, deep, indices):
+        excluded = getattr(getattr(s, "recovery", None), "excluded", ())
+        if not isinstance(excluded, (set, frozenset)):
+            excluded = ()
+        if indices is not None:
+            # 亮牌仍须能打出后听牌。误亮、暗牌和本巡排除的位置一律不可用。
+            legal = tiles.riichi_discards(self.hand)
+            indices = [i for i in indices if i in legal and i not in excluded
+                       and tiles._IDS[self.hand[i]] not in self.blocked]
+            if self.opened or not indices:
+                raise NoCandidate("没有合法的立直亮牌")
+        d = self.decision
+        if d is not None and d.index in excluded:
+            return decision_wait.fallback(TurnPolicy.capture(self), indices, excluded), None
+        if (d is not None and 0 <= d.index < len(self.hand)
+                and self.hand[d.index] in tiles._IDS and tiles._IDS[self.hand[d.index]] not in self.blocked
+                and (indices is None or (d.index in indices and (not d.plan or d.plan.declare)))):
+            # 已作出的合法选择无需再次搜索。尤其避免宣言动画后改选另一张同名牌。
+            return d.index, d
+        try:
+            choice = self._bounded(s, "discard", until, deep=deep, bright=indices)
+            if choice[0] not in excluded:
+                return choice
+        except decision_wait.DecisionTimeout:
+            pass
+        return decision_wait.fallback(TurnPolicy.capture(self), indices, excluded), None
+
     def choose(self, s, xs, bright=None):
         if not self.matches(xs):
             return None
+        if bright is None:
+            index = self.planned_index(self.hand)
+            if index is not None:
+                s.log("meld_plan", self.call_plan.summary())
+                return xs[index]
         indices = None if bright is None else [i for i, x in enumerate(xs) if x in bright]
         deep = s.urgent is not True and perf_counter() - s.first < 1.0
         try:
-            cached = self._decision(deep=deep)
-            index, d = TurnPolicy.capture(self).choose(cached, indices, deep=deep)
+            until = self._decision_limit(s)
+            if until is None:
+                cached = self._decision(deep=deep)
+                index, d = TurnPolicy.capture(self).choose(cached, indices, deep=deep)
+            else:
+                index, d = self._timed_choice(s, until, deep, indices)
         except NoCandidate:
-            if not bright:
+            if bright is None:
                 self.clear_read()
             return None
         if d:

@@ -27,20 +27,28 @@ def recover_special(s, frame, t, kind, opts):
         return True
     if "skip" in opts:
         s.ordinary_layout = None
+        if kind == "riichi" and s.prompt_probes.get("skip", (0, 0, 0))[1]:
+            return True
         if safe_to_skip(opts) and kind in opts and s.skip(opts["skip"]):
             s.log("special_cancel", kind)
             s.last_special = t
-            s.special_started = t
             s.special_tries = 3
+            if kind == "riichi":
+                s.riichi_cancelled = True
+            else:
+                s.special_started = t
         return True
     if not opts and kind == "riichi" and _can_back(frame):
         s.ordinary_layout = None
+        if s.riichi_cancelled:
+            return True
         expired = s.recovery.deadline is not None and t > s.recovery.deadline + .8
-        if ((s.riichi_attempts >= 3 or s.recovery.exhausted or expired
-             or not bright_tiles(frame, s.declared))
+        # 一帧候选缺字不能撤销已经送达的立直。到期后的新证据仍有一次复核机会。
+        if ((s.riichi_attempts >= 3 or s.recovery.exhausted or expired)
                 and t - s.last_special > .4):
             if s.prompt_action("back", lambda: s.act(*BACK, verify=lambda a: s.on_table(a) and _can_back(a))):
                 s.last_special = t
+                s.riichi_cancelled = True
                 s.log("special_back", kind)
             return True
     if opts or vision.action_ok(frame) or score(frame, "bright_return", 663, 405) > .73:
@@ -60,6 +68,7 @@ def recover_special(s, frame, t, kind, opts):
         s.tactics.kan = None
         if s.tactics.pending_call and s.tactics.pending_call.kind == "kan":
             s.tactics.pending_call = s.tactics.pending_claim = None
+            s.tactics.call_sent_at = None
     s.clear_forecast()
     timer, urgent = s.timer, s.urgent
     s.reset()

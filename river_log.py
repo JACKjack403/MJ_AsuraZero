@@ -154,6 +154,10 @@ class Journal:
                     ):
                         continue
                     old = stable[i].name if i < len(stable) else None
+                    # 末张外的发光环有时能连续几帧撑出一个低置信度空格。
+                    # 保留原始观察，但须等该格可读或其后出现真实牌再扩展稳定牌河。
+                    if old is None and b.name == "?" and b.confidence < .88 and i == len(row)-1:
+                        continue
                     if self.slot_repeats[seat][i] < (4 if old not in (None, "?") else 2):
                         continue
                     if old is None:

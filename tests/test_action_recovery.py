@@ -191,6 +191,7 @@ class Recovery(TestCase):
     def test_first_prompt_skips_without_timer_and_reports_why(self):
         s = self.s
         s.turn = None
+        waiting = board(HAND[:-1])
         s.tactics.feed = Mock()
         s.tactics.position = Position((Rival("left", ("7m",)),), last=("left", "7m", 0))
         opts = {"pon": (483, 414), "skip": (620, 414)}
@@ -198,7 +199,8 @@ class Recovery(TestCase):
         def click(x, y, *, right, verify):
             self.assertTrue(self.w.urgent)
             self.assertFalse(right)
-            return verify(self.a)
+            self.assertFalse(verify(self.a))  # 摸牌后已经是自家回合。
+            return verify(waiting)
 
         self.w.click.side_effect = click
         with (
@@ -207,7 +209,7 @@ class Recovery(TestCase):
             patch("play_read.same_discard", return_value=True), patch("calls_ai.response", return_value=None),
             patch.object(s, "read_clock") as clock,
         ):
-            s.tactics.response(s, self.a, self.t, [True, True, False])
+            s.tactics.response(s, waiting, self.t, [True, True, False])
             clock.assert_not_called()
         self.w.click.assert_called_once()
         self.assertFalse(self.w.urgent)

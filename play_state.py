@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from calls_ai import CallPlan
     from table_state import Position
 
 import tiles
@@ -19,6 +20,7 @@ class RoundState:
 
     def new_round(self):
         self.reset_turn()
+        self.rest_image = None
         self.river = []
         self.shown = []
         self.melds = []
@@ -55,6 +57,7 @@ class RoundState:
 
     def reset_turn(self):
         self.search_deadline = None
+        self._planned_call = None
         self.clear_read()
 
     def clear_read(self):
@@ -72,6 +75,7 @@ class RoundState:
     def end_call_turn(self):
         # 食替限制仅适用于鸣牌后的第一次出牌，与是否成功读取余牌无关。
         self.after_pon = 0
+        self._planned_call = None
         self.blocked = ()
         self.call_sent_at = self.call_read = None
 
@@ -83,13 +87,33 @@ class RoundState:
         return self.after_pon
 
     def clear_prompt(self):
-        self.prompt = None
+        self.prompt = self.prompt_gap = None
 
     def matches(self, xs):
         return len(self.xs) == len(xs) and all(abs(x - y) <= 3 for x, y in zip(self.xs, xs))
 
     def record(self, tile):
+        self._planned_call = None
         self.river.append(tile)
+
+    @property
+    def call_plan(self) -> CallPlan | None:
+        if self._planned_call and not (self.pending_call or self.pending_pon or self.kan):
+            return self._planned_call.plan
+        return None
+
+    def planned_index(self, hand) -> int | None:
+        """只在吃碰后的实测余牌完全一致时，按完整牌名重找本巡可出的牌位。"""
+        plan = self.call_plan
+        if (not plan or not hand or len(hand) not in (2, 5, 8, 11) or self.after_pon != len(hand)
+                or any(name not in tiles._IDS for name in hand)
+                or sorted(hand) != sorted(self._planned_call.rest) or plan.tile not in hand
+                or max(tiles._parse((*hand, *self.shown))[1]) > 4):
+            return None
+        tile = tiles._IDS[plan.tile]
+        if tile in self.blocked or tile in self._planned_call.forbidden:
+            return None
+        return hand.index(plan.tile)
 
     def accept_call(self, hand):
         call = self.pending_call
@@ -98,6 +122,7 @@ class RoundState:
         if sorted(hand[:len(call.rest)]) != sorted(call.rest):
             return False
         self.opened = True
+        self.rest_image = None
         self.claimed, self.pending_claim = self.pending_claim, None
         self.shown.extend(call.meld)
         self.melds.append((call.kind, call.meld))
@@ -107,6 +132,8 @@ class RoundState:
         self.after_pon = 0 if call.kind == "kan" else len(hand)
         self.pending_call = None
         self.reset_turn()
+        if call.kind in ("chi", "pon") and call.plan:
+            self._planned_call = call
         return True
 
     def accept_pon(self, hand):
@@ -116,6 +143,7 @@ class RoundState:
         self.shown.extend(meld)
         self.melds.append(("pon", meld))
         self.pons.add(tiles._IDS[meld[0]])
+        self.rest_image = None
         self.opened = True
         self.after_pon = len(hand)
         self.pending_pon = {}
@@ -142,24 +170,41 @@ class RoundState:
         else:
             self.melds.append((self.kan.kind, self.kan.meld))
         self.shown.extend(self.kan.meld)
+        self.rest_image = None
+        self._planned_call = None
         self.kan = None
         return True
 
 
+def _fits_history(row, history):
+    """保留已核实的旧格。反光缺字可以等待复核，有明确冲突或整行被挡时不能沿用。"""
+    if len(row) != len(history):
+        return False
+    covered = 0
+    for tile, old in zip(row, history):
+        if tile.name == old:
+            continue
+        if tile.name != "?" or old not in tiles._IDS:
+            return False
+        covered += 1
+    return not covered or covered <= 2 and covered < len(row)
+
+
 def offered_discard(rows, position, elapsed):
     """只供提示首帧预判。相对已确认牌河仅新增一张，鸣牌前须用新画面再次核对。"""
-    if not rows or tuple(t.name for t in rows["self"]) != position.own:
+    if not rows or "self" not in rows or not _fits_history(rows["self"], position.own):
         return None
     changed = []
     for rival in position.rivals:
+        if rival.seat not in rows:
+            return None
         row = rows[rival.seat]
-        names = tuple(t.name for t in row)
-        if names == rival.river:
+        if _fits_history(row, rival.river):
             continue
-        if (not row or names[:-1] != rival.river or names[-1] not in tiles._IDS
+        if (not row or not _fits_history(row[:-1], rival.river) or row[-1].name not in tiles._IDS
                 or row[-1].confidence < .88 or row[-1].sideways):
             return None
-        changed.append(replace(rival, river=names))
+        changed.append(replace(rival, river=rival.river + (row[-1].name,)))
     if len(changed) != 1:
         return None
     new = changed[0]
@@ -183,28 +228,74 @@ class CallPrompt:
     confirmed: Position | None = None
     issue: str | None = None
     retry: Position | None = None
+    reads: int = 0
+    next_read: float = 0.
+    first_buttons: tuple = ()
+    lamp: str | None = None
+    rejected_skips: int = 0
+    next_skip: float = 0.
+    policy_left: float = .35  # 同一次提示内所有策略计算共用，不包括等待新图。
+    evidence_since: float | None = None
+
+    def reset_evidence(self, elapsed, keys=frozenset(), baseline=None):
+        """文字或灯位闪动时丢弃旧证据，保留已消耗的时间和复核次数。"""
+        return CallPrompt(self.started, keys, baseline, issue=self.issue if self.policy_left <= 0 else None,
+                          policy_left=self.policy_left, rejected_skips=self.rejected_skips,
+                          next_skip=self.next_skip, reads=self.reads, evidence_since=elapsed)
+
+    def matches(self, options, seat):
+        return (self.keys == options.keys() and (not self.lamp or seat in (None, self.lamp))
+                and all(max(abs(a-b) for a, b in zip(old, options[key])) <= 6
+                        for old, key in zip(self.first_buttons, sorted(self.keys))))
+
+    def poll(self, elapsed, options, seat, *, short=False):
+        """提示刚出现时立即识别。无有效进展时减少读牌，及时结束同一提示。"""
+        if not self.first_buttons:
+            self.first_buttons = tuple(options[k] for k in sorted(options))
+        if not self.matches(options, seat):
+            return "changed"
+        if seat:
+            self.lamp = seat
+        # 首次仍按策略判断。时间紧张时停止复读，跳过也不能把四次复核都耗在牌面上。
+        if (self.reads and short or self.rejected_skips >= 2 or self.policy_left <= 0
+                or self.reads >= 2 and (elapsed - self.started >= 1.35 or self.reads >= 6)):
+            return "expired"
+        if elapsed < self.next_read:
+            return "wait"
+        self.reads += 1
+        self.next_read = elapsed + min(.32, .08 + self.reads * .05)
+        return "read"
 
     def recover_call(self, current, elapsed, rows, seat):
         """错过新增事件时，连续两次核对同一灯位、四家稳定牌河和末张。"""
         previous, self.retry = self.retry, None
-        if self.keys == {"chi", "skip"}:
-            if seat != "left":
-                return None
-        elif self.keys != {"pon", "skip"} or seat not in ("left", "top", "right"):
+        actions = self.keys - {"skip"}
+        if ("skip" not in self.keys or not actions or actions - {"chi", "pon", "kan"}
+                or seat not in ("left", "top", "right") or "chi" in actions and seat != "left"):
             return None
         if (not current or current.last or not rows or not rows.get(seat)
                 or rows[seat][-1].sideways or rows[seat][-1].confidence < .88):
             return None
+        # 历史记录可能把特效误存为额外的未知尾格。只在新图中该格已经消失时
+        # 暂时修正本次提示的快照，绝不把当前画面的倒数第二张当作最新舍牌。
+        prior = next((r for r in current.rivals if r.seat == seat), None)
+        if prior is None:
+            return None
+        if len(prior.river) == len(rows[seat])+1 and prior.river[-1] == "?":
+            current = replace(current, rivals=tuple(
+                replace(r, river=r.river[:-1]) if r.seat == seat else r for r in current.rivals))
         expected = {r.seat: r.river for r in current.rivals}
         expected["self"] = current.own
         if rows.keys() != expected.keys() or any(
-            tuple(t.name for t in rows[s]) != names or any(n not in tiles._IDS for n in names)
+            not _fits_history(rows[s], names) or any(n not in tiles._IDS for n in names)
             for s, names in expected.items()
         ):
             return None
+        if rows[seat][-1].name not in tiles._IDS:
+            return None
         candidate = replace(current, last=(seat, rows[seat][-1].name, elapsed))
         self.retry = candidate
-        if (not previous or not .08 <= elapsed - previous.last[2] <= .85
+        if (not previous or not .08 <= elapsed - previous.last[2] <= 1.25
                 or previous.last[0] != seat or not _same_rivers(previous, current)):
             return None
         return candidate
@@ -214,7 +305,8 @@ class CallPrompt:
             self.confirmed = None
             return None, False
         # 后台记录的是舍牌首次出现的时刻，允许它略早于操作提示。
-        if current.last and self.started - .48 <= current.last[2] <= elapsed:
+        since = self.started if self.evidence_since is None else self.evidence_since
+        if current.last and since - .48 <= current.last[2] <= elapsed:
             self.confirmed = current
             return current, True
         if self.confirmed and not current.last and _same_rivers(current, self.confirmed):

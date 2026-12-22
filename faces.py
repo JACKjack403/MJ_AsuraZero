@@ -1,9 +1,11 @@
 """只读取裁好的 BGR 手牌图片。字牌顺序为东南西北白发中，未知牌用 ?。"""
 
 from functools import lru_cache
+import logging
 import os
 from pathlib import Path
 import re
+from threading import Lock
 import cv2
 import numpy as np
 
@@ -164,6 +166,8 @@ class FaceReader:
         self.fonts = _fonts()
         self.samples = {}
         self.patches = {}
+        self._check_lock = Lock()
+        self._check_disabled = False
         red_bamboo = []
         for path in sorted(self.directory.glob("*.png")):
             match = _FILES.fullmatch(path.stem)
@@ -255,7 +259,56 @@ class FaceReader:
         if (label in ("1p", "4s", "6s") and best >= .90 and best - runner_up >= .25 and self.templates
                 and self.templates.choose(_vector(symbol), .92, .08) == label):
             return label
-        return self._glare(crop, symbol, label, best, runner_up) if self.templates else "?"
+        if not self.templates:
+            return "?"
+        result = self._glare(crop, symbol, label, best, runner_up)
+        if result == "?" and self._confirmed(crop, symbol, label, best, runner_up):
+            return label
+        return result
+
+    def _confirmed(self, crop, symbol, label, best, runner_up):
+        """仅复核原图与笔画都指向同一张的疑难牌。小图分类器无权改牌名。"""
+        if (self._check_disabled or label == "?" or label[0] in "05"
+                or label[1] == "z" or best - runner_up < .12):
+            return False
+        core = crop[5:-5, 3:-3]
+        light = core.min(axis=2) >= 240
+        if best >= .89 and light.mean() < .02:
+            # 普通万字的数字要有足够黑色笔画，不能从下半部的红色萬字推断。
+            if label[1] == "m" and np.count_nonzero(core[:27].max(axis=2) < 120) < 30:
+                return False
+            if self.templates.choose(_vector(symbol), .91, .06) != label:
+                return False
+            views = (crop[4:68], crop[6:70])
+        else:
+            # 连续斜光会冲淡筒、索的部分图案。指针、袖口和整片压暗不走此分支。
+            if (label[1] not in "ps" or best < .65 or best - runner_up < .14
+                    or not .06 <= light.mean() <= .35
+                    or np.count_nonzero(cv2.subtract(core[:, :, 0], core[:, :, 1]) > 20) > 20
+                    or self.templates.choose(_vector(symbol), .80, .07) != label):
+                return False
+            y, x = np.nonzero(light)
+            if np.ptp(x) < 15 or np.ptp(y) < 18 or abs(np.corrcoef(x, y)[0, 1]) < .70:
+                return False
+            # 以邻域最亮的中性像素估计纸面，只增强反光区仍看得见的局部色差。
+            paper = cv2.dilate(crop.min(axis=2), np.ones((3, 3), np.uint8)).astype(np.float32)
+            gain = np.clip((paper - 225) / 28, 0, 1)[:, :, None]
+            delta = crop - np.maximum(220, paper[:, :, None])
+            views = [np.clip(220 + delta * (1 + scale*gain), 0, 235).astype(np.uint8)[6:70]
+                     for scale in (1, 2)]
+        small = [cv2.resize(v, (24, 32), interpolation=cv2.INTER_AREA) for v in views]
+        with self._check_lock:
+            if self._check_disabled:
+                return False
+            try:
+                from river import classify_many
+
+                votes = classify_many(small)
+                return len(votes) == 2 and all(name == label and score >= .97 for name, score in votes)
+            except Exception as exc:  # 可选模型故障时保留模板识别，运行期间不重复加载。
+                self._check_disabled = True
+                logging.getLogger(__name__).warning("手牌复核模型不可用，保留模板识别 (%s)", type(exc).__name__)
+                return False
 
     def read(self, crops: list[np.ndarray]) -> list[str]:
         result = []

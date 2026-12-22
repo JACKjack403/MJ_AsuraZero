@@ -7,7 +7,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from river_geometry import H, W, cells_in, cloth_bounds, detail, face_at, is_cloth, top_offset
+import river_reference
+from river_geometry import H, W, align_row, cells_in, cloth_bounds, detail, face_at, is_cloth, top_offset
 from table_state import SEATS
 
 BASE = Path(__file__).resolve().parent
@@ -173,6 +174,88 @@ def _recheck_face(tile):
     return name, min(score for _, score in votes)
 
 
+def _crossing_glare(lo):
+    """一条过曝斜线会擦掉整列圆纹，哪怕模型高分也不能据此把六筒改记为四筒。"""
+    clipped = lo >= 245
+    if not .10 <= clipped.mean() <= .45:
+        return False
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(clipped.astype(np.uint8))
+    for k, (_, _, w, h, area) in enumerate(stats[1:], 1):
+        if w < 10 or h < 16 or area < 40:
+            continue
+        ys, xs = np.nonzero(labels == k)
+        # 普通白底也能连通上下边缘，但不会集中在一条斜线上。
+        if abs(np.corrcoef(xs, ys)[0, 1]) >= .8:
+            return True
+    return False
+
+
+def _highlighted_blank(tile):
+    # 白板高亮时整体偏亮。要求牌心平坦、两侧有实体边界且未全白截断，
+    # 只在原始模型已读作白板时验证，不能靠消除亮度把未知牌补成白板。
+    face = tile[4:-4, 4:-4]
+    paper, spread = cv2.meanStdDev(face)
+    line = tile[4:-4].min(axis=2).mean(axis=0)
+    if (not 225 <= paper.min() < 248 or spread.max() > 9 or np.ptp(paper) > 20
+            or max(line[:3].min(), line[-3:].min()) > paper.min()-18):
+        return None
+    corrected = np.clip(tile * (220 / paper.ravel()), 0, 255).astype(np.uint8)
+    votes = classify_many([corrected, np.roll(corrected, 1, 0), np.roll(corrected, -1, 0)])
+    if all(k == "5z" and v >= .93 for k, v in votes):
+        return min(v for _, v in votes)
+    return None
+
+
+def _centered_ink(tile, name):
+    # 实际笔画偏在一侧时，沿该轴移回牌心。偏移前后必须同名，
+    # 上下各错开一个像素复核，不在多个牌名之间挑最高分。
+    ink = cv2.subtract(220, tile[4:-4, 2:-2].min(axis=2))
+    if (ink > 60).sum() < 25:
+        return None
+    offset = (W-1)/2 - np.average(np.arange(2, W-2), weights=ink.sum(axis=0))
+    if not 1.5 <= abs(offset) <= 2.75:
+        return None
+    sign = 1 if offset > 0 else -1
+    votes = classify_many([np.roll(tile, (dy, dx*sign), axis=(0, 1))
+                           for dy, dx in ((0, 1), (0, 2), (-1, 2), (1, 2))])
+    if all(k == name and v >= .88 for k, v in votes):
+        return min(v for _, v in votes)
+    return None
+
+
+def _check_reference(tile, name, confidence, lo, spread):
+    # 弱闪光、手部遮挡等可能保留局部笔画，让分类器高分误读。
+    # 受影响的牌只允许否决，不靠另一种方法猜被挡住的牌。
+    glare = (lo >= 245).mean() >= .05
+    tinted = ((lo > 135) & (spread > 16)).mean()
+    if not glare and tinted <= .30 and confidence >= .98:
+        return name, confidence
+    ref = river_reference.match(tile)
+    if ref is None:
+        return name, confidence
+    if glare or tinted > .30:
+        if ref.name != name or (tinted > .50 and ref.score < .60):
+            return "?", 0.
+        return name, confidence
+    if confidence >= .88:
+        # 半透明演出可能只盖住部分笔画，牌底仍正常。字形明显指向另一张就留空。
+        if ref.name != name and ref.score >= .70 and ref.margin >= .10:
+            return "?", 0.
+        return name, confidence
+
+    # 普通牌偏离网格时，要求独立模板同名、领先且有明显偏移。
+    # 仍须由分类器在校正位置和上下左右五处给出一致的明确读数。
+    if (ref.name == name and ref.score >= .75 and ref.margin >= .05
+            and max(abs(ref.dx), abs(ref.dy)) >= 2):
+        patches = [cv2.warpAffine(tile, np.float32([[1, 0, ref.dx+x], [0, 1, ref.dy+y]]),
+                                  (W, H), borderMode=cv2.BORDER_REPLICATE)
+                   for x, y in ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0))]
+        votes = classify_many(patches)
+        if all(k == name and v >= .88 for k, v in votes):
+            confidence = min(v for _, v in votes)
+    return name, confidence
+
+
 def _identify(cells):
     if not cells:
         return []
@@ -181,10 +264,23 @@ def _identify(cells):
     for (tile, side), (name, confidence) in zip(cells, predictions):
         core = tile[3:-3, 3:-3]
         lo = core.min(axis=2)
-        neutral = (lo > 118) & ((core.max(axis=2) - lo) < 86)
-        if name in ("5s", "0s") and confidence < .92 and neutral.mean() >= .38:
-            name, confidence = _red_bamboo(tile) or (name, confidence)
-        if confidence < 0.92 and neutral.mean() >= 0.38:
+        if _crossing_glare(lo):
+            result.append(Tile("?", 0., side))
+            continue
+        spread = core.max(axis=2) - lo
+        neutral = (lo > 118) & (spread < 86)
+        visible = neutral.mean() >= .38
+        verified = None
+        if confidence < .92 and visible:
+            if name in ("5s", "0s"):
+                name, confidence = _red_bamboo(tile) or (name, confidence)
+            elif not side and confidence >= .70 and (lo >= 225).mean() >= .20:
+                verified = (_highlighted_blank(tile) if name == "5z"
+                            else _centered_ink(tile, name))
+        # 原始读数尚未达到普通牌的 .76 时，要求校正后全部达到 .93。
+        if verified is not None and (confidence >= .76 or verified >= .93):
+            confidence = verified
+        elif confidence < .92 and visible:
             # 仅对不确定的小图复核。如果轻微平移让候选冲突，则留空。
             shifts = [
                 np.roll(tile, (dy, dx), axis=(0, 1))
@@ -196,7 +292,6 @@ def _identify(cells):
                 confidence = round((sum(agree) + confidence) / (len(agree) + 1), 3)
             else:
                 name = "?"
-        visible = neutral.mean() >= 0.38
         if not visible and confidence >= 0.98 and name not in ("?", "5z"):
             # 同牌提示会把白底染成蓝色，尤其容易遮住索子的底色。
             blue, green, red = cv2.split(tile[2:-2, 2:-2])
@@ -208,6 +303,8 @@ def _identify(cells):
             name = "?"
         if name == "?" and not side:
             name, confidence = _recheck_face(tile) or (name, confidence)
+        if name not in ("?", "5z") and not side:
+            name, confidence = _check_reference(tile, name, confidence, lo, spread)
         result.append(Tile(name, confidence, side))
     return result
 
@@ -327,7 +424,35 @@ def _read_row(region, i, seat, cloth, previous, force):
         for j, tile in zip(changed, _identify([cells[j] for j in changed])):
             current[j] = tile
         _recheck_edges(region, i, seat, current, side)
+        if side is None and len(current) >= 2 and current[-1].name == "?":
+            _recover_sideways(row, seat, current, faces)
     return _Row(stamp, tuple(faces), tuple(current))
+
+
+def _recover_sideways(row, seat, current, faces):
+    """行宽因低分辨率缩短时，查证缺字前一张是否为漏检的横牌。"""
+    row = align_row(row, seat, len(current))
+    for index in range(len(current)-1):
+        if current[index+1].name != "?":
+            continue
+        # 横牌必须上下缩短。整个后缀重新对齐，至少两张均须模板和分类器一致。
+        band = row[:, index*W+4:index*W+24].min(axis=2).mean(axis=1)
+        if band[6:25].mean() - max(band[:6].min(), band[25:].min()) < 24:
+            continue
+        crops, names = [], []
+        for j in range(index, len(current)):
+            _, patch = face_at(row, seat, j, index)
+            ref = river_reference.match(patch)
+            if not ref or ref.name == "5z" or ref.score < .80 or ref.margin < .10:
+                break
+            crops.append((patch, j == index))
+            names.append(ref.name)
+        else:
+            tiles = _identify(crops)
+            if all(t.name == name and t.confidence >= .95 for t, name in zip(tiles, names)):
+                current[index:] = tiles
+                faces[index:] = [patch[2:-2, 2:-2].copy() for patch, _ in crops]
+                return
 
 
 def _recheck_edges(region, i, seat, current, side):

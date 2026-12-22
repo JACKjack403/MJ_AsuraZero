@@ -1,6 +1,9 @@
-"""原生面板与 Electron 的专用连接。仅传设置和状态，画面留在 Electron。"""
+"""原生面板与 Electron 的专用连接。预填时仅在内存中识别登录区。"""
 
+import base64
+import ctypes
 import json
+import msvcrt
 import os
 from pathlib import Path
 import secrets
@@ -36,9 +39,20 @@ def launch(*args, pipe=None):
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log)
 
 
+def owned_pipe(stream, pid):
+    """仅允许向本次启动的 Electron 进程提供凭据。"""
+    server = ctypes.c_ulong()
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+    return bool(ctypes.windll.kernel32.GetNamedPipeServerProcessId(
+        handle, ctypes.byref(server)) and server.value == pid)
+
+
 class ElectronSession:
-    def __init__(self, events, *, panel_test=False):
+    def __init__(self, events, *, account=None, panel_test=False):
         self.events = events
+        self._account = None if panel_test else account
+        self.filling = self._account is not None
+        self._write_lock = threading.Lock()
         self.ready = False
         self.epoch = 0
         self.stream = None
@@ -53,14 +67,40 @@ class ElectronSession:
             stream = self.stream
             if stream is not None:
                 data = (json.dumps(packet) + "\n").encode("ascii")
-                return stream.write(data) == len(data)
+                with self._write_lock:
+                    return stream.write(data) == len(data)
         except (OSError, ValueError):
             pass
         return False
 
     def close(self):
         self.closing = True
+        self._account = None
         self.send("close")
+
+    def cancel_fill(self):
+        self._account = None
+        self.filling = False
+        self.send("cancelFill")
+
+    def _login_probe(self, png):
+        if self._account is None or self.closing:
+            return
+        try:
+            import cv2
+            import numpy as np
+            from login_fill import login_region
+
+            raw = np.frombuffer(base64.b64decode(png, validate=True), np.uint8)
+            if not login_region(cv2.imdecode(raw, cv2.IMREAD_COLOR)):
+                self.send("retryFill")
+                return
+            account, self._account = self._account, None
+            if account and not self.closing:
+                self.send("fill", email=account.email, password=account.password)
+        except Exception:
+            # 不向日志传递可能含有表单内容的异常信息。
+            self.send("cancelFill")
 
     def _open(self, suffix, mode):
         deadline = monotonic() + 15
@@ -78,8 +118,20 @@ class ElectronSession:
                 self.stream = stream
                 if self.closing:
                     self.send("close")
+                elif self.filling:
+                    if (self._account and owned_pipe(stream, self.process.pid)
+                            and owned_pipe(reader, self.process.pid)):
+                        self.send("waitLogin")
+                    else:
+                        self._account = None
+                        self.events.put(("electron", (self, "filled", False)))
                 for line in reader:
                     kind, value = json.loads(line)
+                    if kind == "loginProbe":
+                        self._login_probe(value)
+                        continue
+                    if kind == "filled":
+                        self._account = None
                     self.events.put(("electron", (self, kind, value)))
         except TimeoutError:
             reason = "Electron 未连接，请检查是否已有游戏窗口或查看 electron-start.log。"
@@ -87,6 +139,7 @@ class ElectronSession:
             if not self.closing:
                 reason = "Electron 连接中断，请检查游戏窗口和 electron-start.log。"
         finally:
+            self._account = None
             self.stream = None
             self.events.put(("electron", (self, "closed", reason)))
 

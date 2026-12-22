@@ -229,6 +229,9 @@ class Integration(TestCase):
         self.buttons.return_value = {}
         self.layout.return_value = self.xs[:11]
         self.s.step(None, main.now() + 1, 10.2)
+        self.assertFalse(self.s.tactics.shown)  # 张数正确，旧手牌尚未换成岭上补张。
+        self.read.return_value = (*KAN[4:], "4p")
+        self.s.step(None, main.now() + 1.1, 10.3)
         self.assertEqual(self.s.tactics.shown, ["1m"] * 4)
 
     def test_riichi_bright_only(self):

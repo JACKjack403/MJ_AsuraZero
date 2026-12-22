@@ -20,6 +20,26 @@
 - ` .\.venv\Scripts\python.exe electron_session.py --self-test ` 使用断网本地牌桌验证窗口校准、隐藏输入、预览、超时和接管，结果见 `out/electron/selftest.json`。
 - ` .\.venv\Scripts\python.exe tools\check_electron.py ` 在原面板与本地 Electron 之间验证启动、两局续局、接管和返回客户端模式。结果不可替代在线匹配。
 
+### 手牌训练和独立对照
+
+短考回归见 [普通出牌](../tests/test_short_turn.py)、[鸣牌提示](../tests/test_call_deadline.py)和[策略超时](../tests/test_decision_wait.py)。在实战原图上注入剩余 1 秒的读数，下一张原图单独运行按下复核。另测试计时不可用、异步读牌未返回、策略超时后才完成、立直暗牌、按钮换成和牌、全手遮挡及食替。注入的读秒不能用来推算实战进入长考的概率。
+
+按整场分组。续打、录屏抽帧和截图副本随原场分组。本次使用客户端友人场原片和较早的本机截图，留出 18:25 和 19:48 两场原图。前者和后者都曾用于旧版手写逻辑回归。仅新模型训练与留出对局隔离。不要用留出图调阈值、反复选模型或扩充模板。原片、截图、标注、日志和对照报告保留在本机 out/hand_model 下。
+
+训练脚本需额外安装 CPU 版 torch 和 onnx，实际版本和训练数据哈希在 [训练清单](../models/hand.training.json) 中。常规运行无需训练依赖。依次在仓库根目录运行下列命令，前两步需要本机原片和早期截图目录。抽取后先按实图复查牌名再训练。脚本只输出候选模型，不覆盖部署文件。
+
+```powershell
+.\.venv\Scripts\python.exe tools\extract_hand_video.py "原始录像路径.mp4"
+.\.venv\Scripts\python.exe tools\extract_hand_screens.py
+python tools\train_hand.py
+.\.venv\Scripts\python.exe tools\benchmark_hand.py out\hand_model\test1825.json out\hand_model\test1948.json
+.\.venv\Scripts\python.exe tools\replay_hands.py out\hand_model\test1825.json out\hand_model\test1948.json
+```
+
+人工标注文件按原图文件名排序，每行记录所在小局 round、图片相对路径 file、场景 kind、说明 reason、牌位中心 xs 和对应手牌 hand。抬起牌单列 raised_xs、raised_y 和 raised_hand。不可评分帧保留空数组。benchmark_hand 只回放同一小局、当前时刻以前确认的指示牌。frames.csv 记录原识别器、裸模型、模板复核、再加宝牌提示的输出。候选和安装文件的哈希一致才额外计入实际初读 runtime，含立直选牌保护。计时为同一组已裁图片预热后轮换顺序，取每帧五次中位数汇总，排除解码、牌位定位、策略与鼠标。未知计入分母并与错认分列。
+
+replay_hands 从原图重新定位牌位，逐帧重建牌河、指示牌及快照，完成识别后才比对人工标注，另报布局失败。再运行 replay_offers 和整段 replay_stability，检查新图复核、重复请求和提前确认。整段客户端录像参与过训练，只用于流程回归。按下前、确认后和点击光效的原图回归见 [test_hand_model.py](../tests/test_hand_model.py)。
+
 ### 真实截图回归
 
 两类结算回归见 [test_settlement34.py](../tests/test_settlement34.py)。合成用例仅使用仓库内模板，覆盖纯色圆点误判以及奖励页宽按钮和「前往」文字的点击保护。另可将本机留存的 3.4 局部样本放到 `out/settlement34/`，或用环境变量 `ASURA34_TESTDATA` 指定目录。所需文件为 `standings_bright.png`、`standings_regions.png`、`reward_regions.png`、`replay_buttons.png` 和 `rematch_dialog.png`。目录缺失时只跳过这组实图用例。请勿提交个人截图。
@@ -49,6 +69,10 @@
 
 先核对来源。带巡目跳转、播放条或分析工具的截图归入牌谱回放。操作记录或连续画面能证实对局时，才纳入实战操作检查。单张静态截图只验证可见信息，来源不明的截图单列。重复抽帧和缩放不增加对局数量。
 
+- [吃碰提示回放](../tools/replay_offers.py) 用本机同一局的 events.csv、river_events.jsonl、decisions.jsonl 和游戏原图逐帧调用策略，再用下一张原图复核按钮。运行 `.\.venv\Scripts\python.exe tools\replay_offers.py out\run_20261222_194823_300953 --rebuild --check > out\offers.json`。该局的 7 次应急跳过共 29 张图，最初两碰和三吃须由策略直接决定。其他目录去掉 `--check`，没有截图或提示前场况时单列。
+- `--rebuild` 另从整局留图重建牌河，重放每次提示时只用当时已生成的快照。上一巡的舍牌以日志确认为准，回执时刻无图则只取回执后、提示前与上巡余牌完全相符的原图。输出 `rebuilt` 分支，七次均须通过策略决策和下一图复核。
+- 报告的 `before` 固定使用上一张截图时的牌河，`logged` 随日志更新，`tracking` 还会用提示出现时的牌河作为基线。`independent` 表示从每张图独立判断，`sequence` 记录连续判断首次通过复核的动作。三种环境共用原图，均不发送输入，不能据此推断线上点击延迟。另见[立直现场](../tests/test_riichi_stability.py)、[光效](../tests/test_river_effects.py)和[结算及自摸](../tests/test_offer_stability.py)。
+
 - [整片检查](../tools/replay_stability.py) 顺序解码友人场电脑对战录屏的 13,810 帧。核对换牌、流局、13 段操作提示、28 次已知舍牌及实际余牌。对 7 处曾提前确认的场景，按人工标出的末张消失帧检查。三次自动摸切和一次取消立直单列。脚本跟随录屏中的选择，不运行策略或发送鼠标输入。
 - [操作栏检查](../tools/replay_toolbar.py) 可分别传入历史网页目录、19:04 蓝色牌背截图和 403 帧加载大厅录像。截图只能看到游戏左侧，按系统 125% 和旧网页取图范围复核 12 张可见牌，右侧留空且必须拒绝整手出牌。实际抓图尺寸没有留存，这一换算是复现假设。大厅片段只检验误入桌。
 - [整巡回归](../tests/test_action_stability.py) 对照 15:41 的取消记录及 12 张悬停现场，另测丢失反馈、回合灯闪烁、重新核实和迟到余牌。实图只能证明画面判断。模拟输入记录单独统计。
@@ -59,9 +83,17 @@ $env:OPENCV_OPENCL_RUNTIME="disabled"
 .\.venv\Scripts\python.exe tools\replay_toolbar.py --history out --screenshot "蓝色牌背截图.png" --loading "加载大厅原片.mp4"
 ```
 
+### 吃碰杠后的出牌
+
+运行 `./.venv/Scripts/python.exe tools/replay_meld_turn.py --check`，读取本机 `out/run_20261222_211730_689614`。工具按时间检查 393 张完整截图和 4 张局部裁片，写入 `out/meld_turn/frames.csv` 和 `report.json`。完整截图包含动画、选牌、结算等画面，未定位布局的数量不能直接当作错牌数。
+
+- 361.402 秒的碰按钮和 363.222 秒的灭灯拒绝没有对应原图。用当时的决策请求重算碰二筒，从 361.94 秒的动画开始按留图步进。363.08 秒的 11 张手牌应直接采用六索方案，用 363.77 秒的独立原图核对。减去六索后逐一补入 34 种牌，只应听五索和八索。另注入 1 秒读数、策略超时和错误舍牌检查保听。
+- 364.85 秒原图只证明当时打了二万，不能确认新方案的六索。独立恢复历史二万分支后继续核对加杠二筒、补七筒、打七索及余牌。过期的舍牌和已消失的杠按钮均应拒绝。
+- [计时边界测试](../tests/test_meld_timing.py) 覆盖长动画、灯暗、重复取图、缺字、同牌换位和三种杠的补张。测试替身不发送实际输入，截图保存间隔不代表鼠标耗时。
+
 ### 客户端录屏抽帧
 
-[回放用例](../tests/test_client_replay.py) 使用本机 out/client_replay 下的 121 张无损帧，其中 8 张逐家核对了整条牌河。取自 2560 × 1510、约 60 fps、13810 帧的友人场电脑对战。新目录可用以下命令从同一份录像重建。工具拒绝覆盖已有目录，其他录像需要单独标注。
+[回放用例](../tests/test_client_replay.py) 使用本机 out/client_replay 下的 136 张无损帧，其中 8 张逐家核对了整条牌河，另有 15 张用于核对碰发、加杠补张和吃八索后的出牌。取自 2560 × 1510、约 60 fps、13810 帧的友人场电脑对战。新目录可用以下命令从同一份录像重建。工具拒绝覆盖已有目录，其他录像需要单独标注。
 
 ```powershell
 $env:OPENCV_OPENCL_RUNTIME="disabled"

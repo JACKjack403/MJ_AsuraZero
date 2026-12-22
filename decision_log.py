@@ -45,6 +45,10 @@ class DecisionLog:
                 "elapsed_ms": round(result.elapsed_ms, 3),
                 "action": selection(result.action),
             }
+            call = result.action.call
+            if call and call.plan:
+                # 单独保存预案，旧记录的动作比对和实测出牌评估保持原义。
+                entry["call_plan"] = call.plan.summary()
             d = result.action.decision
             if d:
                 entry["evaluation"] = {

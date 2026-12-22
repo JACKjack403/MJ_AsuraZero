@@ -86,7 +86,10 @@ class Discard:
         if (not readable(self.hand, len(self.xs), unknown=2) or self.tile == "?"
                 or not vision.own(frame) or vision.exchange(frame)):
             return "目标未知或回合变化"
-        if not self.riichi and vision.choosing_discard(frame):
+        selecting = vision.choosing_discard(frame)
+        if self.riichi and (not selecting or vision.action_ok(frame)):
+            return "立直选牌界面已变化"
+        if not self.riichi and selecting:
             return "已进入立直选牌界面"
         opts = buttons(frame, include_pon=True)
         if opts:
@@ -139,29 +142,39 @@ class Discard:
         allowance = len(xs)-1 if self.riichi and vision.choosing_discard(frame) else 2
         if not readable(fresh, len(xs), unknown=0 if strict else allowance):
             return "整手复核未通过", False
+        combined = self.hand
         if "?" in self.hand:
             combined = tuple(new if old == "?" else old for old, new in zip(self.hand, fresh))
             if not readable(combined, len(xs), unknown=2):
                 return "两次读数合并后牌数冲突", False
+        if not self.riichi and tiles.closed_win(combined) and vision.switches(frame)[1] is True:
+            return "复核发现门清自摸，等待自动和牌", False
         if strict and tuple(fresh) != self.hand:
             return "重试时未能逐张确认同一手牌", False
+        if detail is not None and not self.riichi and "?" not in fresh and tuple(fresh) == self.hand:
+            # 仅保存打出位置之前的实测牌面。目标、右侧重排区和独立摸牌都不复用。
+            prefix = xs[:self.xs.index(self.pick)]
+            detail["before"] = tuple((x, name, piece.copy()) for x, name, piece in
+                                     zip(prefix, fresh, crops(a, prefix)))
         return None, False
 
-    def confirmed(self, frame):
+    def confirmed(self, frame, *, remember=None):
         if (frame is None or vision.own(frame) or vision.exchange(frame)
                 or vision.choosing_discard(frame) or buttons(frame, include_pon=True)):
             return False
-        return self.remaining_matches(frame)
+        return self.remaining_matches(frame, remember=remember)
 
-    def remaining_matches(self, frame):
+    def remaining_matches(self, frame, *, remember=None):
         """余牌相符可延后提醒。记账还需通过 confirmed 的回合灯检查。"""
         xs = layout(frame, packed=(len(self.hand) - 1,))
         if not xs:
             return False
         labels = reader().read(crops(frame, xs))
-        if not readable(labels, len(self.hand)-1):
+        if not readable(labels, len(self.hand)-1) or not self.rest_matches(labels):
             return False
-        return self.rest_matches(labels)
+        if remember and "?" not in self.hand:
+            remember(frame, xs, labels)
+        return True
 
     def rest_matches(self, labels):
         remaining = Counter(labels)

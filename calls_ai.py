@@ -1,6 +1,6 @@
 """混天和魂天鸣牌。只执行客户端已提供且能唯一确定组合的操作。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import strategy as ai
 import tiles
@@ -9,11 +9,31 @@ IDS = tiles._IDS
 
 
 @dataclass(frozen=True)
+class CallPlan:
+    """吃碰前评估的舍牌和进张。牌名保留赤五，不保留尚未排好的牌位。"""
+
+    tile: str
+    shanten: int
+    outs: tuple[int, ...]
+    copies: int
+
+    def summary(self):
+        return dict(tile=self.tile, shanten=self.shanten,
+                    outs=[ai.NAMES[i] for i in self.outs], copies=self.copies)
+
+
+@dataclass(frozen=True)
 class Call:
     kind: str
     meld: tuple
     rest: tuple
     forbidden: tuple = ()
+    # 组合与余牌决定能否鸣牌。出牌建议不参与 offers 及实验策略的合法性比较。
+    plan: CallPlan | None = field(default=None, compare=False)
+
+    def with_discard(self, decision):
+        plan = CallPlan(self.rest[decision.index], decision.shanten, tuple(decision.outs), decision.copies)
+        return replace(self, plan=plan)
 
 
 def yaku(c, shown, honors, waits=()):
@@ -172,6 +192,7 @@ def response(hand, opts, position, river, shown):
             if d.shanten and (d.copies < 5 or (position.opponents == 1 and position.lead > 7500)):
                 continue
             score = d.score - 20 * d.shanten
+            call = call.with_discard(d)
         if best is None or score > best[0]:
             best = score, call
     return best[1] if best else None

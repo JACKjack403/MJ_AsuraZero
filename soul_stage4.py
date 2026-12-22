@@ -132,7 +132,7 @@ def respond(request, deadline):
             continue
         score -= risk.loss * (1.4 if p.lead > 0 else 1)
         if score > 0 and (best is None or score > best[0]):
-            best = score, call
+            best = score, call.with_discard(d)
     return best[1] if best else None
 
 

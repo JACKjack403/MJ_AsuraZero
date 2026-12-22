@@ -55,9 +55,14 @@ def save_account(account):
 
 def login_screen(png, page):
     """仅在填入前检查空白表单。截图只在内存中解码。"""
+    return login_region(decode_view(png, page)[130:460, 710:1100])
+
+
+def login_region(image):
     import end_text
 
-    image = decode_view(png, page)[130:460, 710:1100]
+    if image.shape != (330, 390, 3):
+        return False
     # 邮箱标签的蓝色下划线和进入按钮的金色底。避开加载动画和手机号页。
     if image[48:51, 31:136, 0].mean() < 140 or image[265:309, 30:258, 2].mean() < 145:
         return False

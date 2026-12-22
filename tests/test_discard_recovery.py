@@ -122,9 +122,11 @@ class Recovery(TestCase):
         self.s.tactics.hand = hand
         p = Discard(XS, hand, XS[4])
         self.s.recovery.failed(p, 0, True)
-        with patch("play_policy.TurnPolicy.decide", return_value=Mock(index=1)) as decide:
-            self.assertEqual(self.s.recovery.alternate(p, self.s.tactics, None), XS[1])
-            decide.assert_called_once()
+        with patch("play_policy.TurnPolicy.decide", side_effect=AssertionError("重开策略搜索")):
+            alternate = self.s.recovery.alternate(p, self.s.tactics, None)
+        self.assertIn(alternate, XS)
+        self.assertNotIn(alternate, (XS[4], XS[5]))  # 普通五失败，不能把赤五当作同牌
+        self.assertEqual(self.s.recovery.excluded, {4})
 
     def test_no_switch_on_conflicting_read_or_lamp_loss(self):
         p = Discard(XS, HAND, XS[2])

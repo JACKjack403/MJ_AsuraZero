@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from threading import Event
 from faces import FaceReader, crops
+from hand_model import initial_read
 from diagnostics import submit_job
 from tiles import best_indices, discard_order, possible_draws, safe_indices
 from window import BASE
@@ -98,7 +99,7 @@ def _merge_reads(first, second):
 
 
 def _read(frame, centers, discarded, forecast, previous=(), folder=None):
-    hand = tuple(reader().read(crops(frame, centers)))
+    hand = tuple(initial_read(frame, crops(frame, centers), reader()))
     if len(hand) != len(centers):
         raise ValueError("手牌数量与位置不符")
     if previous and "?" in hand:

@@ -128,6 +128,7 @@ class RealFrames(TestCase):
             def click(x, y, *, right, verify):
                 self.assertFalse(right)
                 self.assertEqual((x, y), buttons(frames[i])["skip"])
+                self.assertFalse(verify(frames[1]))  # 提示前尚未打出四万。
                 attempts.append(verify(frames[i+1]))
                 return attempts[-1]
 
@@ -145,8 +146,9 @@ class RealFrames(TestCase):
                         self.assertLessEqual(max(position.visible((), ())), 4)
             finally:
                 observer.close()
-            # 第一次因下一帧特效导致牌面冲突而取消，下一次完整复读才允许跳过。
-            self.assertEqual(attempts, [False, True])
+            # 首张提示的闪光缺字只涉及已知旧牌。新四万与第二张一致，残留按钮不再触发。
+            self.assertEqual(attempts, [True])
+            self.assertEqual(session.prompt_probes["skip"][:2], (1, 1))
             self.assertIsNone(session.tactics.prompt)
 
     def test_riichi_flash_keeps_turn_without_pressing(self):

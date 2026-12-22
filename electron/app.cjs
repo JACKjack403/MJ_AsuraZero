@@ -14,7 +14,7 @@ app.commandLine.appendSwitch('force-device-scale-factor','1')
 const entry='https://game.maj-soul.com/1/'
 const allowed=url=>/^https:\/\/game\.maj-soul\.(com|net)\/1\/?([?#].*)?$/.test(url)
 let ui,game,engine,hotkey=false,closing=false,loaded=false
-let panel,epoch=0,detached=false
+let panel,login,epoch=0,detached=false
 function state(){
   send('state',{ready:!!(hotkey&&loaded&&engine?.ready),loaded,hotkey,epoch})
 }
@@ -62,7 +62,8 @@ function connect(){
     events.listen(filename+'-events')
     readline.createInterface({input:commands}).on('line',line=>{
       const cmd=JSON.parse(line)
-      if(cmd.action==='manual')takeover()
+      if(['waitLogin','retryFill','fill','cancelFill'].includes(cmd.action))login?.command(cmd)
+      else if(cmd.action==='manual')takeover()
       else if(cmd.action==='close'){
         if(engine.run)takeover()
         else quit()
@@ -113,12 +114,14 @@ function returned(reason,problem,r){
   }else if(!offline&&!detached)engine.prepare()
 }
 function takeover(){
+  login?.finish()
   epoch++
   if(engine?.run)engine.stop('已停止自动操作，交还手动控制')
   else show()
   state()
 }
 function begin(settings={level:'魂天'}){
+  login?.finish()
   if(detached||engine.run||(!hotkey&&!offline)||!loaded||!engine.ready)return false
   if(!engine.start(settings.level,settings))return false
   if(engine.preview)ui.showInactive()
@@ -126,6 +129,7 @@ function begin(settings={level:'魂天'}){
 }
 function quit(){
   if(closing)return
+  login?.finish()
   closing=true
   engine?.close()
   app.quit()
@@ -199,7 +203,11 @@ async function boot(){
   if(!offline){
     hotkey=globalShortcut.register('Control+Alt+F9',takeover)
     globalShortcut.register('Control+Alt+F12',()=>{if(engine.run)takeover()})
-    if(!preview)connect()
+    if(!preview){
+      login=require('./login.cjs').setupLogin({game,ipcMain,entry,send,
+        available:()=>loaded&&!closing&&!detached&&!engine.run})
+      connect()
+    }
   }
   engine.prepare()
   if(panelTest){
@@ -221,6 +229,7 @@ async function boot(){
   catch(err){
     if(closing)return
     if(preview)throw err
+    login?.finish()
     send('error','官网加载失败，请检查网络后重新打开 Electron。')
     return
   }

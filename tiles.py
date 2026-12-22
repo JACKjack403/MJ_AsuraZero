@@ -127,9 +127,18 @@ def _melds(counts):
 
 def _complete(counts, needed):
     """只在补入一张后检查和牌形。先取雀头，再核对面子能否用完余牌。"""
-    if needed == 4 and (counts.count(2) == 7 or all(counts[i] for i in _ORPHANS)):
+    if needed == 4 and (counts.count(2) == 7 or (
+            all(counts[i] for i in _ORPHANS) and any(counts[i] >= 2 for i in _ORPHANS))):
         return True
     return any(n >= 2 and _melds(_remove(counts, i, i)) == needed for (i, n) in enumerate(counts))
+
+
+def closed_win(hand):
+    """完整门清手牌的和牌形。役种和开关由调用方核实。"""
+    if len(hand) != 14:
+        return False
+    ids, counts = _parse(hand)
+    return -1 not in ids and max(counts) <= 4 and _complete(counts, 4)
 
 
 def _furiten(remaining, needed, river):

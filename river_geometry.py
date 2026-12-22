@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+import river_reference
+
 W, H = 24, 32
 
 
@@ -79,11 +81,26 @@ def _layout(row, seat, cloth=None):
     # 旋转并矫正后的每行六张。横置牌占 32 格，后续牌须整行偏移 8 格。
     lo = row.min(axis=2)
     mask = _surface(row, lo, cloth)
+
+    def covered(cell):
+        return (cell[5:27].mean() >= .15 and min(cell[5:13].mean(), cell[19:27].mean()) >= .08
+                and cell[5:27, 7:21].mean() >= .09)
+
     # 牌河从首格连续增长。跳过空位去寻找最远亮点，会把立绘、桌纹算进来。
     for x in range(0, 6 * W, W):
         cell = mask[:, x:x+W]
-        if (cell[5:27].mean() < .15 or min(cell[5:13].mean(), cell[19:27].mean()) < .08
-                or cell[5:27, 7:21].mean() < .09):
+        if not covered(cell):
+            # 高亮覆盖牌心时，仅在下一格已有完整牌底、本格有真实字形时
+            # 补查本格的染色像素。不能跨过空格或凭光效在行尾增牌。
+            if x < 5 * W and mask[5:27, x+W:x+2*W].mean() > .35:
+                patch = row[:, x:x+W]
+                b, g, r = cv2.split(patch)
+                tint = (b > 210) & (g > 170) & (r > 95) & (b > g) & (g > r)
+                if tint.mean() > .20 and covered(cell | tint) and (detail(patch) > 9).mean() > .30:
+                    ref = river_reference.match(patch)
+                    if ref and ref.name != "5z" and ref.score >= .80 and ref.margin >= .08:
+                        cell |= tint
+                        continue
             mask[:, x+8:] = False
             break
     coverage = mask[5:26].mean(axis=0)
@@ -107,6 +124,16 @@ def _layout(row, seat, cloth=None):
         index = max(range(count), key=inset)
         if inset(index) > 42:
             return max(index + 1, round((end - extra - 8) / W)), index
+        if count > 1:
+            # 厚侧面和发光圈叠在一起时，可能在行尾多出一格。只有近端为
+            # 平整亮条、远端既无连续牌底也无笔画时，才排除这一格。
+            x = (count - 1) * W
+            near = lo[4:27, x:x+6]
+            far = lo[4:27, x+10:x+22]
+            if (near.std() < 12 and near.mean() - far.mean() > 32
+                    and mask[4:27, x+10:x+22].mean() < .18
+                    and (detail(row)[4:27, x+7:x+22] > 20).mean() < .025):
+                count -= 1
         return count, None
     if end - extra - count * W < 4:
         return count, None

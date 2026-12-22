@@ -108,7 +108,13 @@ class ClientReplay(TestCase):
                 self.assertEqual(s.pending_discard.tile, tile)
                 for i in sequence:
                     s.step(frame(i), s.zero + (i - start) / 60, s.zero)
-                    if i in (1334, 1338, 1346, 1374, 9125, 9129):
+                    if i in (9125, 9129):
+                        # 红中已经打出，斜光扫过第四张二筒。后续帧不能重复记账。
+                        remaining = frame(i)
+                        positions = play_read.layout(remaining, packed=(10,))
+                        self.assertEqual(play_read.hand(remaining, positions),
+                                         tuple("7m 8m 1p 2p 3p 4s 4s 4s 6s 7s".split()))
+                    if i in (1334, 1338, 1346, 1374):
                         self.assertIsNotNone(s.pending_discard, i)
                         self.assertFalse(s.tactics.river)
                     else:

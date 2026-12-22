@@ -46,15 +46,16 @@ class SeriesStability(TestCase):
         self.w.random_mouse = True
         self.w.click.side_effect = lambda x, y, **kw: kw["verify"](board(hover=x))
         with patch("main.think_delay", return_value=1.1):
-            for dt in (3.3, 3.6, 4.2):
-                self.feed(board(), dt)
-                self.assertTrue(s.wait_hint)
-            self.feed(board(), 4.5)
+            # 首次亮灯后的等待已经耗尽。清晰布局恢复时不再追加随机思考。
+            self.feed(board(), 3.3)
+            self.assertFalse(s.wait_hint)
+            self.assertTrue(s.urgent)
+            self.feed(board(), 3.6)
         self.w.click.assert_called_once()
         self.assertIsNotNone(s.sent_discard)
         rest = list(HAND)
         rest.remove(s.sent_discard.tile)
-        self.feed(board(rest), 5.2)
+        self.feed(board(rest), 4.2)
         self.assertIsNone(s.sent_discard)
         self.assertFalse(s.wait_hint)
         self.assertEqual([c.args[0] for c in s.emit.call_args_list

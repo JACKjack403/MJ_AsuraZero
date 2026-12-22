@@ -241,14 +241,12 @@ class Panel:
         self.halt.configure(text="接管" if hidden else "停止")
         self.clock.configure(text="")
         if hidden:
-            self.account_button.pack_forget()
             self.key.configure(text="Ctrl + Alt + F9")
             self.key_hint.configure(text="停止并接管    ·    入桌后按 F8 隐藏并开始")
-            self.status.configure(text="打开 Electron 后手动登录、匹配。看到修罗牌桌后按 F8。")
+            self.status.configure(text="打开 Electron 后保持窗口在前台，填好后自行点击「进入游戏」。"
+                                  if self.account else "可设置「网页账号」自动填写，或打开 Electron 手动登录。")
             self._refresh_web()
             return
-        if not self.account_button.winfo_manager():
-            self.account_button.pack(side="right")
         self.key.configure(text="防误触" if web else "F12")
         self.key_hint.configure(text="运行中锁定专用网页    ·    点击「停止」接管" if web
                                 else "立即停止    ·    切换到其他窗口也会停止")
@@ -260,17 +258,21 @@ class Panel:
         self._refresh_web()
 
     def _refresh_web(self):
+        self.account_button.configure(
+            text="网页账号 · 已设置" if self.account else "网页账号",
+            state="disabled" if self.busy or self.electron or self.connection in ("pending", "filling") else "normal",
+        )
         if self.mode.get() == "electron":
             client = self.electron
-            ready = bool(client and client.ready and not client.closing)
+            ready = bool(client and client.ready and not client.closing and not client.filling)
             enabled = ready and not self.busy
             self.pointer_option.configure(state="normal")
             self.go.configure(state="normal" if enabled else "disabled", bg=BLUE if enabled else BG)
             self.web_button.configure(
-                text="关闭 Electron" if client else "打开 Electron",
+                text="取消填写" if client and client.filling else "关闭 Electron" if client else "打开 Electron",
                 state="disabled" if self.busy or (client and client.closing) else "normal")
             self.web_status.configure(
-                text="● 隐藏运行" if self.busy else "● 已就绪" if ready else
+                text="● 隐藏运行" if self.busy else "等待登录页…" if client and client.filling else "● 已就绪" if ready else
                      "准备中…" if client else "未连接",
                 fg=GREEN if ready or self.busy else MUTED)
             for button in self.mode_buttons:
@@ -288,10 +290,6 @@ class Panel:
                   "filling": "等待登录页…"}[self.connection],
             fg=GREEN if linked else MUTED,
         )
-        self.account_button.configure(
-            text="网页账号 · 已设置" if self.account else "网页账号",
-            state="disabled" if self.busy or pending else "normal",
-        )
         self.web_button.configure(
             text="取消填写" if filling else "关闭专用网页" if linked else "打开网页版雀魂",
             state="normal" if filling or (not self.busy and not pending and (web or linked)) else "disabled",
@@ -300,8 +298,9 @@ class Panel:
         self.go.configure(state="normal" if enabled else "disabled", bg=BLUE if enabled else BG)
 
     def _account_dialog(self):
-        if self.busy or self.connection not in ("off", "ready"):
+        if self.busy or self.electron or self.connection not in ("off", "ready"):
             return
+        hidden = self.mode.get() == "electron"
         win = tk.Toplevel(self.root, bg=WHITE)
         win.withdraw()
         win.title("AsuraZero · 网页账号")
@@ -311,7 +310,7 @@ class Panel:
         box = tk.Frame(win, bg=WHITE, padx=p(24), pady=p(22))
         box.pack(fill="both")
         self._label(box, "登录时自动填写", 19, NAVY, True).pack(anchor="w")
-        self._label(box, "仅用于新打开的雀魂国际中文服网页，由你点击「进入游戏」。",
+        self._label(box, "网页版后台和 Electron 隐藏共用，由你点击「进入游戏」。",
                     13, MUTED).pack(anchor="w", pady=(p(6), p(18)))
 
         def field(label, hidden=False):
@@ -365,10 +364,10 @@ class Panel:
                 return
             self.account, self.remember = account, persist
             close()
-            if launch:
+            if launch and not hidden:
                 self.mode.set("web")
             self._mode_changed()
-            message = "已清除网页账号。" if clear else "已设置网页账号，下次打开专用网页时自动填写。"
+            message = "已清除网页账号。" if clear else "已设置网页账号，下次打开专用网页或 Electron 时自动填写。"
             self._write(message)
             if launch and self.connection == "off":
                 self._toggle_web()
@@ -376,7 +375,7 @@ class Panel:
         if self.account:
             self._button(buttons, "清除账号", lambda: apply(clear=True), RED, WHITE).pack(side="left")
         if self.connection == "off":
-            self._button(buttons, "保存并打开网页", lambda: apply(launch=True),
+            self._button(buttons, "保存并打开 Electron" if hidden else "保存并打开网页", lambda: apply(launch=True),
                          WHITE, BLUE).pack(side="right")
         self._button(buttons, "保存", apply).pack(side="right", padx=p(8))
         win.protocol("WM_DELETE_WINDOW", close)
@@ -394,16 +393,19 @@ class Panel:
             return
         self._dismiss()
         if self.mode.get() == "electron":
-            if self.electron:
+            if self.electron and self.electron.filling:
+                self.electron.cancel_fill()
+            elif self.electron:
                 self.electron.close()
             else:
                 from electron_session import ElectronSession
                 try:
-                    self.electron = ElectronSession(self.events)
+                    self.electron = ElectronSession(self.events, account=self.account)
                 except OSError as exc:
                     self._write(str(exc), "error")
                     return
-                self._write("正在加载 Electron，请手动登录并进入首局。关闭游戏窗口后可切换模式。")
+                self._write("正在等待邮箱登录页，请保持 Electron 在前台。" if self.account else
+                            "正在加载 Electron，请手动登录并进入首局。关闭游戏窗口后可切换模式。")
             self._refresh_web()
             return
         if self.connection == "filling":
@@ -724,7 +726,8 @@ class Panel:
         if self.busy or self.closing:
             return
         hidden = self.mode.get() == "electron"
-        if hidden and not (self.electron and self.electron.ready and not self.electron.closing):
+        if hidden and not (self.electron and self.electron.ready
+                           and not self.electron.closing and not self.electron.filling):
             self._write("请先打开 Electron，等待页面和模型就绪。", "hint")
             return
         web = self.mode.get() == "web"
@@ -780,6 +783,8 @@ class Panel:
             return
         if self.web:
             self.web.shutdown()
+        if self.electron and self.electron.filling:
+            self.electron.cancel_fill()
         # 面板退出时管道关闭，Electron 撤销输入并恢复游戏，允许继续手动操作。
         self.root.destroy()
 
@@ -795,9 +800,17 @@ class Panel:
             client.ready = value["ready"]
             if not value["hotkey"]:
                 self.status.configure(text="Ctrl + Alt + F9 被占用，请释放快捷键并重新打开 Electron。")
-            elif client.ready and not self.busy and not self.completed:
+            elif client.ready and not self.busy and not self.completed and not client.filling:
                 self.status.configure(text="手动进入修罗牌桌后按 F8，或点击「隐藏并开始」。")
             self._refresh_web()
+        elif kind == "filled":
+            client.filling = False
+            self._refresh_web()
+            message = ("已填写邮箱和密码，请自行点击「进入游戏」。"
+                       if value else "已停止自动填写，请在 Electron 中手动登录。")
+            self._write(message)
+            if not self.busy:
+                self.status.configure(text=message)
         elif kind == "requestStart":
             if value == client.epoch and not client.closing:
                 self.start()
@@ -964,7 +977,8 @@ def main():
             assert ui.pointer_option.cget("text").strip() == "牌桌预览"
             assert ui.web_button.cget("text") == "打开 Electron"
             assert ui.halt.cget("text") == "接管"
-            assert not ui.account_button.winfo_manager()
+            assert ui.account_button.winfo_manager() == "pack"
+            assert ui.account_button.cget("state") == "normal"
             ui.mode_buttons[0].invoke()
             assert ui.account_button.winfo_manager() == "pack"
             assert ui.mode.get() == "desktop" and ui.go.cget("state") == "normal"

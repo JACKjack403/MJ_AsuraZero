@@ -3,7 +3,7 @@
 from collections import Counter
 
 import discard_priority
-from play_policy import TurnPolicy
+from fast_shape import fallback_index
 import tiles
 
 
@@ -88,12 +88,12 @@ class DiscardRecovery:
         if plan.xs.index(plan.pick) in allowed:
             return plan.pick
         if tactics:
-            policy = TurnPolicy.capture(tactics)
-            candidates = policy.table.allowed(allowed)
-            if not candidates:
-                return None
-            decision = policy.decide(deep=False, allowed=candidates, locked=plan.riichi)
-            index = decision.index if decision else tiles.choose_discard(list(plan.hand), candidates)
+            # 此时已经用过一次移动/取图，不能在输入线程重开一次没有截止时间的决策。
+            if plan.riichi:
+                ready = tiles.riichi_discards(plan.hand)
+                allowed = [i for i in allowed if i in ready]
+            index = fallback_index(plan.hand, allowed, (), shown=tactics.shown, melds=tactics.melds,
+                                   river=tactics.river, position=tactics.position)
         else:
             choices = discard_priority.candidates(original, plan.xs, bright=[plan.xs[i] for i in allowed])
             index = next((i for i in allowed if plan.xs[i] in choices), None)
