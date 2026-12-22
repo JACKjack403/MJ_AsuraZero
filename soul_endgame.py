@@ -103,6 +103,7 @@ class Endgame(Battle):
         self.wall = wall_left(position, table.river, table.melds)
         self.exposed = tiles._parse(table.shown)[1]
         self.draws = self.wall // (1 + self.payers)
+        self.can_rebuild = deep and not locked and self.draws >= 8 and self.pace <= 8
         self.weight = min(1.0, max(0.0, (6 - self.draws) / 5))
         # 只知人数时保留每家风险，按仍在场的概率折算，避免把一人当成三人。
         scale = min(1.0, self.payers / len(self.rivals))
@@ -164,7 +165,9 @@ class Endgame(Battle):
         base = tiles._remove(self.counts, cut)
         ready = ready_chance(d, self.draws, self.stock, base, self.exposed)
         # 临近流局时才给收付罚符明显权重。双方都还有和牌机会，不能当作确定收入。
-        survival = 1 - min(0.9, row.gain / 6000 + self.pressure * self.draws * 0.035)
+        # 未计番符时只按对手压力折减流局权重，不推断和牌点数和逆转名次。
+        finish = row.gain / 6000 if row.gain is not None else 0.
+        survival = 1 - min(0.9, finish + self.pressure * self.draws * 0.035)
         weight = self.weight * survival * (1 - row.chance)
         draw = weight * ((1 - ready) * self.points[0] + ready * self.points[1])
         place = weight * ((1 - ready) * self.places[0] + ready * self.places[1])
@@ -196,4 +199,10 @@ class Endgame(Battle):
     def choose(self, candidates):
         decision = super().choose(candidates)
         key = decision.index, decision.plan.declare
-        return replace(decision, plan=replace(decision.plan, context=self.details[key]))
+        plan = replace(
+            decision.plan,
+            context=self.details[key],
+            break_tenpai=(decision.shanten > 0 and decision.plan.waits_scored is True
+                          and not self.locked and (decision.fold or self.can_rebuild)),
+        )
+        return replace(decision, plan=plan)

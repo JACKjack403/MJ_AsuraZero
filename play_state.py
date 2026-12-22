@@ -24,6 +24,7 @@ class RoundState:
         self.river = []
         self.shown = []
         self.melds = []
+        self._interrupted = False
         self.custom_swap = {}
         self.pending_pon = {}
         self.position = None
@@ -41,6 +42,8 @@ class RoundState:
         self.kan = None
 
     def update_position(self, current, elapsed, *, locked):
+        if self._interrupted and current and current.ippatsu:
+            current = replace(current, ippatsu=())
         if current and self.claimed:
             # 牌河末张要连续四帧变短才从日志删除，自家实际鸣牌已由余牌核实。
             # 这段时间内移除那一张，避免副露和牌河重复扣减。
@@ -94,7 +97,14 @@ class RoundState:
 
     def record(self, tile):
         self._planned_call = None
+        self._interrupted = False
         self.river.append(tile)
+
+    def _interrupt_ippatsu(self):
+        # 自家吃碰杠由余牌确认，后台牌河快照可能还没更新。
+        self._interrupted = True
+        if self.position and self.position.ippatsu:
+            self.position = replace(self.position, ippatsu=())
 
     @property
     def call_plan(self) -> CallPlan | None:
@@ -126,6 +136,7 @@ class RoundState:
         self.claimed, self.pending_claim = self.pending_claim, None
         self.shown.extend(call.meld)
         self.melds.append((call.kind, call.meld))
+        self._interrupt_ippatsu()
         if call.kind == "pon":
             self.pons.add(tiles._IDS[call.meld[0]])
         self.blocked = call.forbidden
@@ -142,6 +153,7 @@ class RoundState:
             return False
         self.shown.extend(meld)
         self.melds.append(("pon", meld))
+        self._interrupt_ippatsu()
         self.pons.add(tiles._IDS[meld[0]])
         self.rest_image = None
         self.opened = True
@@ -170,6 +182,7 @@ class RoundState:
         else:
             self.melds.append((self.kan.kind, self.kan.meld))
         self.shown.extend(self.kan.meld)
+        self._interrupt_ippatsu()
         self.rest_image = None
         self._planned_call = None
         self.kan = None

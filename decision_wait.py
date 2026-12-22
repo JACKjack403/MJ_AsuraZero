@@ -91,4 +91,4 @@ def fallback(policy, bright=None, excluded=()):
     table = policy.table
     return fallback_index(hand, known, table.position.dora if table.position else (),
                           shown=table.shown, river=table.river, position=table.position,
-                          melds=table.melds)
+                          melds=table.melds, level=table.level)

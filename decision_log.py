@@ -46,6 +46,8 @@ class DecisionLog:
                 "action": selection(result.action),
             }
             call = result.action.call
+            if result.action.comparison:
+                entry["call_comparison"] = dict(result.action.comparison)
             if call and call.plan:
                 # 单独保存预案，旧记录的动作比对和实测出牌评估保持原义。
                 entry["call_plan"] = call.plan.summary()

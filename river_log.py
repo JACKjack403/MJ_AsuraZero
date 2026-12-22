@@ -233,9 +233,10 @@ class Observer:
     def connect(self, tactics):
         if tactics is not None:
             from position_ai import Feed
-            from strategy import SOUL
+            from strategy import DAGUO, SOUL_LEVELS
 
-            self.feed = Feed(track_passes=tactics.level == SOUL)
+            self.feed = Feed(track_passes=tactics.level in SOUL_LEVELS,
+                             track_ippatsu=tactics.level == DAGUO)
             tactics.feed = self.feed
 
     def _process(self, frame, number, elapsed, recheck=False):

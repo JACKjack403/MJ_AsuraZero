@@ -105,7 +105,7 @@ class Scoring(TestCase):
 
 class Planning(TestCase):
     def test_old_levels_keep_their_decisions(self):
-        self.assertEqual(ai.LEVELS, ("昏天", "浑天", "混天", "魂天"))
+        self.assertEqual(ai.LEVELS, ("昏天", "浑天", "混天", "魂天", "大果模式"))
         self.assertEqual(CLOSE[tiles.shape_discards(CLOSE)[0]], "6s")
         self.assertEqual(CLOSE[ai.decide(CLOSE, "浑天").index], "1m")
         with patch.object(ai, "SEARCH_SECONDS", 5):

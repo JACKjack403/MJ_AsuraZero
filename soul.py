@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from math import log2
 from time import perf_counter
@@ -11,6 +11,7 @@ from typing import Protocol
 import soul_opponents
 import strategy as ai
 import tiles
+from fast_shape import _two_sided
 from soul_defense import Battle
 from soul_score import Table, payment, red_tiles
 
@@ -41,6 +42,24 @@ class State:
 
 
 @dataclass(frozen=True)
+class Entry:
+    """一向听直接进听的物理张数。各属性可重叠，有役按不立直能荣和判断。"""
+    total: int
+    wide: int
+    yaku: int
+    furiten: int
+    dead: int
+    thin: int
+    ron: float
+    tsumo: float
+
+    @property
+    def bonus(self):
+        return (self.wide + .5 * self.yaku - self.furiten - 2 * self.dead
+                - .5 * self.thin) / max(1, self.total)
+
+
+@dataclass(frozen=True)
 class Forecast:
     routes: tuple
     ready3: float
@@ -52,6 +71,8 @@ class Forecast:
     waits: tuple = ()
     ron5: float = 0.0
     closed: bool = True
+    entry: Entry | None = None
+    upgrade_gain: float = 0.
 
     def summary(self):
         return {
@@ -64,6 +85,8 @@ class Forecast:
             "upgrades": self.upgrades,
             "paths": self.paths,
             "waits": self.waits,
+            "entry": asdict(self.entry) if self.entry else None,
+            "upgrade_gain": round(self.upgrade_gain),
         }
 
 
@@ -144,6 +167,20 @@ class Wait:
     quality: float
     details: tuple
 
+    @property
+    def ron(self):
+        return sum(w[1] * w[3] for w in self.details)
+
+    def wide(self, base, need):
+        wins = {tiles._IDS[w[0]] for w in self.details if w[3] or (w[2] and w[4])}
+        return self.live >= 4 and (len(wins) >= 3 or _two_sided(base, need, wins))
+
+    def outcome(self, sizes, total):
+        ready, win = distribution([*sizes, self.drawable], total)
+        # 只估一名对手近似随机舍牌时的荣和收入，送出的牌仍有荣和机会。
+        per_tile = win / self.drawable if self.drawable else distribution([*sizes, 1], total)[1]
+        return ready, win, win * self.average, self.quality, self.ron * per_tile
+
 
 class Search:
     def __init__(self, table, need, deadline, riichi, *, score=payment):
@@ -153,12 +190,19 @@ class Search:
         self.riichi = riichi
         self.score = score
         self.cache = {}
+        self.waits = {}
 
     def check(self):
         if perf_counter() >= self.deadline:
             raise TimeoutError
 
     def wait(self, state, offer=True):
+        key = state, offer
+        if key not in self.waits:
+            self.waits[key] = self._wait(state, offer)
+        return self.waits[key]
+
+    def _wait(self, state, offer):
         outs = _outs(state.base, self.need, 0)
         furiten = not state.past.isdisjoint(outs)
         declare = offer and self.riichi and self.table.closed and not furiten
@@ -217,7 +261,8 @@ class Search:
                 continue
             child = state.draw_cut(draw, cut, depth)
             if depth == 0:
-                score = self.wait(child, offer).quality
+                w = self.wait(child, offer)
+                score = w.quality + .8 * w.wide(child.base, self.need)
             else:
                 self.check()
                 stock = sum(child.stock[i] for i in _effective(child, self.need))
@@ -255,7 +300,29 @@ class Search:
                 better[draw] = child
         return better
 
-    def silent(self, state, original):
+    def rebuild(self, battle, past, left, stock):
+        """从已合法的舍牌中比较至多两条退一向听路线，所有直接进张都要完成计分。"""
+        choices = []
+        for tile, index in battle.positions.items():
+            self.check()
+            if battle.scores[tile] != 1 or battle.cuts[tile].loss >= 120:
+                continue
+            base = tiles._remove(battle.counts, tile)
+            remaining = battle.hand[:index] + battle.hand[index + 1:]
+            root = State(base, left, stock, frozenset(past) | {tile}, red_tiles(remaining), 1)
+            outs = _effective(root, self.need)
+            copies = sum(stock[i] for i in outs)
+            if copies >= 12:
+                choices.append((ai.Decision(index, 1, outs, copies, False, copies), root))
+        results = []
+        for d, root in sorted(choices, key=lambda pair: -pair[0].copies)[:2]:
+            f = self.project(root, 0, False)
+            self.check()
+            if f.entry.wide >= 6 and f.entry.furiten * 2 < d.copies:
+                results.append((replace(d, forecast=f), False))
+        return results
+
+    def silent(self, state, original, battle=None):
         """默听时允许先改良一次。首巡以后的未命中沿用相同的候选集合。"""
         better = []
         won = set(_outs(state.base, self.need, 0))
@@ -266,8 +333,8 @@ class Search:
             if child:
                 w = self.wait(child, False)
                 if w.quality > original.quality and w.drawable >= original.drawable:
-                    better.append((draw, copies, w))
-        hits = original.drawable + sum(n for _, n, _ in better)
+                    better.append((draw, copies, w, child))
+        hits = original.drawable + sum(n for _, n, _, _ in better)
         total = sum(state.stock)
         win = gain = bonus = 0.0
         miss = 1.0
@@ -275,14 +342,21 @@ class Search:
             rate = miss / (total - turn)
             win += rate * original.drawable
             gain += rate * original.drawable * original.average
-            for _, n, w in better:
+            for _, n, w, _ in better:
                 _, chance = distribution([w.drawable], total - turn - 1, 4 - turn)
                 win += rate * n * chance
                 gain += rate * n * chance * w.average
                 if turn < 4:
                     bonus += rate * n * (w.quality - original.quality) * (4 - turn) / 5
             miss *= max(0, 1 - hits / (total - turn))
-        return win, gain, bonus, tuple(ai.NAMES[i] for i, _, _ in better)
+        extra = 0.
+        if battle and better:
+            for draw, n, w, child in better:
+                self.check()
+                cut = next(i for i, v in enumerate(state.base) if v > child.base[i])
+                future = self.wait(child) if self.table.closed and self.riichi else None
+                extra += battle.upgrade_value(original, w, future, cut, n, hits)
+        return win, gain, bonus, tuple(ai.NAMES[i] for i, *_ in better), extra
 
     def path(self, root, q, improved):
         """沿有效摸牌的条件分布分层取样。无效摸牌概率在 distribution 中按巡展开。"""
@@ -310,31 +384,60 @@ class Search:
                 state = self.next_state(state, i, state.depth - 1)
             if state is None:
                 return 0, 0, 0, 0, 0
-        w = self.wait(state)
-        ready, win = distribution(sizes + [w.drawable], sum(root.stock))
-        # 只估一名对手以近似随机顺序弃牌时的荣和收入，振听及无役张对应 0。
-        ron = sum(row[1] * row[3] for row in w.details)
-        per_tile = (
-            win / w.drawable
-            if w.drawable
-            else distribution(sizes + [1], sum(root.stock))[1]
-        )
-        return ready, win, win * w.average, w.quality, ron * per_tile
+        return self.wait(state).outcome(sizes, sum(root.stock))
+
+    def one_away(self, root, effective, improved):
+        """直接进听始终全枚举。额外换搭仅参与自己的概率分支，不能覆盖直接进张。"""
+        total = sum(root.stock)
+        direct = sum(root.stock[i] for i in effective)
+        hits = direct + sum(root.stock[i] for i in improved)
+        wide = yaku = furiten = dead = thin = 0
+        ron = tsumo = 0.
+        rows = []
+        for draw in effective:
+            self.check()
+            n = root.stock[draw]
+            child = self.next_state(root, draw, 0)
+            if not child:
+                continue
+            w = self.wait(child)
+            outs = _outs(child.base, self.need, 0)
+            wide += n * w.wide(child.base, self.need)
+            furiten += n * (not child.past.isdisjoint(outs))
+            dead += n * (not w.live)
+            thin += n * (0 < w.live <= 2)
+            if w.ron:
+                silent = self.wait(child, False) if self.table.closed and self.riichi else w
+                yaku += n * bool(silent.ron)
+            ron += n * w.ron / max(1, sum(r[1] for r in w.details if r[3]))
+            tsumo += n * w.average
+            rows.append((n / hits, w.outcome((hits,), total)))
+        # 各改良张按库存占比进入，后续进张按区间中点抽样。
+        for draw, child in improved.items():
+            self.check()
+            choices = _effective(child, self.need)
+            count = sum(child.stock[i] for i in choices)
+            for q in (.25, .75):
+                x = q * count
+                for i in choices:
+                    x -= child.stock[i]
+                    if x < 0:
+                        break
+                result = self.next_state(child, i, 0)
+                if not result:
+                    continue
+                outcome = self.wait(result).outcome((hits, count), total)
+                rows.append((root.stock[draw] / (2 * hits), outcome))
+        stats = Entry(direct, wide, yaku, furiten, dead, thin,
+                      ron / max(1, direct), tsumo / max(1, direct))
+        return rows, stats
 
     def project(self, root, samples, upgrade):
         effective = _effective(root, self.need)
         improved = self.improvements(root, effective) if upgrade else {}
-        if root.depth == 1 and not improved:
-            # 一向听的首层按全部进张精确加权。
-            total = sum(root.stock[i] for i in effective)
-            q = 0
-            rows = []
-            for i in effective:
-                weight = root.stock[i]
-                rows.append(
-                    (weight / total, self.path(root, (q + weight / 2) / total, {}))
-                )
-                q += weight
+        entry = None
+        if root.depth == 1:
+            rows, entry = self.one_away(root, effective, improved)
         else:
             rows = [
                 (1 / samples, self.path(root, (j + 0.5) / samples, improved))
@@ -349,6 +452,7 @@ class Search:
             len(rows),
             ron5=values[4],
             closed=self.table.closed,
+            entry=entry,
         )
 
 
@@ -442,22 +546,28 @@ def select_discard(
                 if battle and declare and not battle.locked:
                     scored.append((score_wait(d, root, False), False))
             primary = scored
-            # 已点下立直时仅比较亮牌。默听改良留给未立直的实际出牌回合。
-            if (
-                (riichi is False or not enough or not table.closed)
-                and deep
-                and not stressed
-            ):
+            # 一张舍牌可有立直和默听两个分支。只给默听加改良收益，整层算完才替换。
+            if deep and not stressed and (not battle or (not battle.locked and battle.turns > 1)):
                 upgraded = []
-                for (d, _), (_, root) in zip(scored, roots):
-                    win, gain, bonus, names = search.silent(
-                        root, search.wait(root, False)
+                by_index = {d.index: root for d, root in roots}
+                for d, declare in scored:
+                    if declare:
+                        upgraded.append((d, True))
+                        continue
+                    root = by_index[d.index]
+                    win, gain, bonus, names, extra = search.silent(
+                        root, search.wait(root, False), battle
                     )
-                    f = replace(d.forecast, tsumo5=win, gain5=gain, upgrades=names)
+                    f = replace(d.forecast, tsumo5=win, gain5=gain, upgrades=names,
+                                upgrade_gain=extra)
                     upgraded.append(
                         (replace(d, score=d.score + bonus, forecast=f), False)
                     )
                 primary = upgraded
+                # 仅在早巡、低压且所有听口都差时比较主动改良。锁定立直后不得拆听。
+                if (battle and battle.can_rebuild and table.closed
+                        and all(d.furiten or d.copies <= 4 for d, _ in scored)):
+                    primary = upgraded + search.rebuild(battle, past, left, drawable)
         elif (
             deep and roots[0][0].copies and depth <= 4 and not (stressed and depth >= 3)
         ):
@@ -490,6 +600,7 @@ def select_discard(
                         + 24 * f.tsumo5
                         + 0.36 * f.quality
                         + 2.5 * log2(1 + f.gain5 / 100)
+                        + (4 * f.entry.bonus if f.entry else 0)
                     )
                     layer.append(
                         (

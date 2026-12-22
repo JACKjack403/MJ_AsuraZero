@@ -449,10 +449,12 @@ class Panel:
             anchor="w", pady=(p(5), p(12))
         )
         self._label(box, "打牌策略", 14, NAVY, True).pack(anchor="w")
-        mode = tk.Frame(box, bg=LIGHT)
+        mode = tk.Frame(box, bg=WHITE)
         mode.pack(fill="x", pady=(p(6), p(4)))
         self.level_buttons = []
-        for name in LEVELS:
+        for column in range(4):
+            mode.columnconfigure(column, weight=1)
+        for i, name in enumerate(LEVELS):
             button = tk.Radiobutton(
                 mode,
                 text=name,
@@ -469,7 +471,7 @@ class Panel:
                 font=self.font(14, True),
                 cursor="hand2",
             )
-            button.pack(side="left", fill="x", expand=True)
+            button.grid(row=i // 4, column=min(i, 3), sticky="ew")
             self.level_buttons.append(button)
         hint = self._label(box, "", 12, MUTED)
         hint.pack(anchor="w", pady=(0, p(12)))
@@ -481,6 +483,7 @@ class Panel:
                     "进阶策略 · 比较有效进张",
                     "高级策略 · 攻守判断与吃碰杠",
                     "魂天 · 多巡推演、逐家分析与攻守判断",
+                    "大果模式 · 快速进听，优先高打点",
                 )[LEVELS.index(self.level.get())]
             )
 
@@ -982,7 +985,10 @@ def main():
             ui.mode_buttons[0].invoke()
             assert ui.account_button.winfo_manager() == "pack"
             assert ui.mode.get() == "desktop" and ui.go.cget("state") == "normal"
-            assert len(ui.level_buttons) == len(LEVELS) == 4
+            assert len(ui.level_buttons) == len(LEVELS) == 5
+            soul, daguo = ui.level_buttons[-2:]
+            assert daguo.grid_info()["column"] == soul.grid_info()["column"]
+            assert daguo.grid_info()["row"] == soul.grid_info()["row"] + 1
             for button, name in zip(ui.level_buttons, LEVELS):
                 button.invoke()
                 assert ui.level.get() == name

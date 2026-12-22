@@ -12,8 +12,9 @@ if TYPE_CHECKING:
     from soul import Forecast
     from soul_defense import Plan
 
-ORIGINAL, STANDARD, EXPERT, SOUL = LEVELS = ("昏天", "浑天", "混天", "魂天")
-CALL_LEVELS = (EXPERT, SOUL)
+ORIGINAL, STANDARD, EXPERT, SOUL, DAGUO = LEVELS = ("昏天", "浑天", "混天", "魂天", "大果模式")
+SOUL_LEVELS = (SOUL, DAGUO)
+CALL_LEVELS = (EXPERT, *SOUL_LEVELS)
 # 只在东风战中使用。未知自风不计入确定有役的牌。
 VALUE_HONORS = (27, 31, 32, 33)
 NAMES = tuple(k for k in tiles._IDS if not k.startswith("0"))
@@ -21,7 +22,7 @@ SEARCH_SECONDS = 0.085
 
 
 def search_seconds(level):
-    if level == SOUL:
+    if level in SOUL_LEVELS:
         from soul import BUDGET
 
         return BUDGET
@@ -176,7 +177,7 @@ def decide(
 ):
     """按手牌位置返回首选，allowed 可限制立直亮牌。读不全时交给调用者复读。"""
     if level not in LEVELS[1:]:
-        raise ValueError("需要浑天、混天或魂天策略")
+        raise ValueError("需要支持手牌分析的策略")
     if len(hand) not in tiles._HAND_SIZES or not valid(hand):
         return None
     started = perf_counter()
@@ -197,7 +198,7 @@ def decide(
     risks = (0.0,) * 34
     if position:
         past.update(tiles._IDS[x] for x in position.own + position.own_called if x in tiles._IDS)
-        if level != SOUL:
+        if level not in SOUL_LEVELS:
             risks = position.danger(counts, position.visible(river, shown))
     scores = {i: distance(tiles._remove(counts, i), needed) for i in positions}
     low = min(scores.values())
@@ -210,12 +211,17 @@ def decide(
         exposed = tiles._parse(x for r in rivals for row in (r.river, *r.groups) for x in row)[1]
         drawable = tuple(max(0, n - max(0, s - v)) for n, s, v in zip(left, sent_counts, exposed))
     battle = None
-    if level == SOUL:
+    if level in SOUL_LEVELS:
         from soul import Modules, select_discard
 
         if modules is None:
             modules = Modules()
-        if position and position.active and position.opponents != 0:
+        if level == DAGUO:
+            from daguo import Attack
+
+            battle = Attack(position, hand, positions, scores, left, drawable, locked,
+                            shown=shown, melds=melds, model=modules.model)
+        elif position and position.active and position.opponents != 0:
             battle = modules.defense(position, hand, positions, scores, left, drawable, locked,
                                      model=modules.model)
     if position and level == EXPERT:
@@ -288,7 +294,7 @@ def decide(
 
     options.sort(key=key, reverse=True)
     top = options[0]
-    if level == SOUL:
+    if level in SOUL_LEVELS:
         return select_discard(
             hand, options, left, drawable, past, position, shown, melds, riichi,
             deep=deep, started=started, deadline=deadline, battle=battle, modules=modules,

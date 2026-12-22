@@ -39,6 +39,8 @@ class Position:
     # (座位，牌名，首次出现的时刻)，仅连续两帧确认的单张新增弃牌。
     last: tuple | None = None
     own_called: tuple = ()
+    # 只记录连续画面确认、尚未被鸣牌打断的一发座位。
+    ippatsu: tuple = ()
 
     @property
     def active(self):

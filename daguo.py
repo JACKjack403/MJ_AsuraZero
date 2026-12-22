@@ -1,0 +1,98 @@
+"""大果模式。沿用魂天的牌效推演和逐张计分，只为小牌未听时的一发让少量牌效。"""
+
+from dataclasses import replace
+
+import soul_opponents
+import tiles
+from soul_defense import Battle, Plan
+from soul_score import Table
+from table_state import Position
+
+
+class Attack(Battle):
+    # 只复用听口收入、改良和进攻计分。搜索阶段不挤掉高进张候选，不因立直缩减搜索。
+    unscored_waits = True
+    pressure = threat = draw_loss = incoming = 0.
+    protection = 1.
+    reserve = 0
+    risks = (soul_opponents.Risk(0., 0., ()),) * 34
+
+    def __init__(self, position, hand, positions, scores, left, stock, locked, *,
+                 shown, melds, model):
+        self.position = p = position or Position()
+        self.hand = hand
+        self.ids, self.counts = tiles._parse(hand)
+        self.depth = min(scores.values())
+        self.need = (len(hand) - 2) // 3
+        self.stock = stock
+        self.locked = locked
+        self.cuts = {i: self.risks[i] for i in positions}
+        self.payers = p.opponents if p.opponents is not None else len(p.active) or 2
+        self.pace = max([len(p.own)] + [len(r.river) + len(r.called) for r in p.active])
+        self.turns = min(5, max(1, 18 - self.pace))
+        self.table = Table.read(p, melds)
+        self.shown = tuple(shown)
+        self.model = model
+        self.seen = tuple(4 - n for n in left)
+
+    def _large(self, d):
+        """按最优进攻路线估算一次和牌点数，不能用含未和概率的五巡收益直接比满贯。"""
+        f = d.forecast
+        limit = 12000 if self.position.dealer == "self" else 8000
+        if f and f.entry:
+            return max(f.entry.ron, f.entry.tsumo) >= limit
+        if f and f.tsumo5:
+            return f.gain5 / f.tsumo5 >= limit
+        # 快速估值或尚无和牌样本时，仅算可保留的宝牌、役牌刻子和可预期的门清立直。
+        kept = tuple(self.hand[:d.index]) + tuple(self.hand[d.index + 1:]) + self.shown
+        counts = tiles._parse(kept)[1]
+        bonus = sum(counts[i] for i in self.table.dora) + sum(x.startswith("0") for x in kept)
+        yaku = sum(counts[i] >= 3 for i in self.table.honors)
+        if self.table.closed and self.need + len(self.table.melds) == 4:
+            yaku += int(not self.position.scores or self.position.scores[-1] >= 1000)
+        return yaku > 0 and yaku + bonus >= 5
+
+    def _attack(self, d, declare):
+        c = self._evaluate(d, declare)
+        f = d.forecast
+        if not f:
+            return c
+        # 点数期望之外单列速度，避免因为少数高番分支放弃好形。
+        if not d.shanten:
+            _, finish, _ = self.wait_value(f.waits, declare, self.turns)
+            speed = 900 * finish
+        else:
+            speed = 300 * f.ready3 + 600 * f.tsumo5
+            if f.entry:
+                speed += 90 * f.entry.bonus
+        return replace(c, value=c.value + speed, net=c.net + speed)
+
+    def choose(self, candidates):
+        rows = [(d, self._attack(d, declare)) for d, declare in candidates]
+        # 一发也不选零进张或没有可和张的候选，除非所有同向听选项都如此。
+        rows = [row for row in rows if row[0].copies] or rows
+        best = max(rows, key=lambda row: row[1].net)[0]
+        p = self.position
+        rivals = ()
+        by_seat = {}
+        if self.depth > 0 and not self.locked and self.payers and p.ippatsu and not self._large(best):
+            rivals = tuple(self.model.read(r, p) for r in p.active
+                           if r.sideways and r.seat in p.ippatsu)
+        if rivals:
+            adjusted = []
+            for d, c in rows:
+                risk = self.model.risk(self.ids[d.index], rivals, self.seen, p,
+                                       red=c.tile.startswith("0"))
+                by_seat[d.index] = risk.by_seat
+                # 有限的一发避让，不为安全拆搭退向听，也不放弃明显更快或更贵的路线。
+                penalty = min(100., 800 * risk.chance)
+                adjusted.append((d, replace(c, chance=risk.chance, loss=penalty,
+                                            net=c.net - penalty)))
+            rows = adjusted
+        rows.sort(key=lambda row: row[1].net, reverse=True)
+        d, c = rows[0]
+        scored = None if self.depth else all(x.forecast is not None for x, _ in candidates)
+        plan = Plan("避一发" if rivals else "大果进攻", c.action == "立直", c,
+                    tuple(alt for _, alt in rows[1:4]), rivals, by_seat.get(d.index, ()), 0,
+                    waits_scored=scored)
+        return replace(d, score=c.net, danger=c.chance, plan=plan)

@@ -99,7 +99,8 @@ def _ready_rank(base, cut, need, shown, honors, table, left, past):
     return playable, width
 
 
-def fallback_index(hand, known, dora, *, shown=(), river=(), position=None, preferred=None, melds=()):
+def fallback_index(hand, known, dora, *, shown=(), river=(), position=None, preferred=None,
+                   melds=(), level=None):
     """只在调用方经食替、亮牌、位置复核等限制后给出的下标里选。没有候选返回 None。"""
     known = _known(hand, known)
     if not known:
@@ -126,7 +127,8 @@ def fallback_index(hand, known, dora, *, shown=(), river=(), position=None, pref
     if position:
         past.update(tiles._IDS[x] for x in (*position.own, *position.own_called) if x in tiles._IDS)
         visible = position.visible(river, shown)
-        risk = position.danger(counts, visible)
+        if level != strategy.DAGUO:
+            risk = position.danger(counts, visible)
         left = tuple(max(0, 4 - n - v) for n, v in zip(counts, visible))
     else:
         left = strategy._available(counts, river, shown)
@@ -155,7 +157,8 @@ def fallback_index(hand, known, dora, *, shown=(), river=(), position=None, pref
     return max(choices, key=key)
 
 
-def protect_tenpai(hand, allowed, preferred, *, shown=(), river=(), position=None, melds=()):
+def protect_tenpai(hand, allowed, preferred, *, shown=(), river=(), position=None, melds=(), level=None):
     """正常策略只拦截拆听或越界的推荐。没有合法听牌机会时不改写主动防守。"""
     return fallback_index(hand, allowed, position.dora if position else (),
-                          shown=shown, river=river, position=position, preferred=preferred, melds=melds)
+                          shown=shown, river=river, position=position, preferred=preferred,
+                          melds=melds, level=level)

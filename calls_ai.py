@@ -89,9 +89,11 @@ def _chi(hand, tile):
     return options[0] if len(options) == 1 else None
 
 
-def _can_kan(position):
+def _can_kan(position, attack=False):
     if not position:
         return True
+    if attack:
+        return len(position.indicators) < 5
     return (
         position.threat < 0.75
         and len(position.indicators) < 5
@@ -119,7 +121,7 @@ def matches_offer(hand, opts, position):
     return True
 
 
-def offers(hand, opts, position):
+def offers(hand, opts, position, *, attack=False):
     """对已核对的提示，列出无需二次选择的组合和对应余牌。"""
     seat, code, _ = position.last
     ids, _ = tiles._parse(hand)
@@ -132,7 +134,7 @@ def offers(hand, opts, position):
         seq = _chi(hand, tile)
         if seq:
             options.append(("chi", *seq))
-    if "kan" in opts and len(matches) == 3 and _can_kan(position):
+    if "kan" in opts and len(matches) == 3 and _can_kan(position, attack):
         options.append(("kan", matches, ()))
     for kind, picks, banned in options:
         meld = tuple(hand[i] for i in picks) + (code,)
@@ -140,7 +142,7 @@ def offers(hand, opts, position):
         yield Call(kind, meld, rest, banned)
 
 
-def response(hand, opts, position, river, shown):
+def response(hand, opts, position, river, shown, *, attack=False):
     if not position or not position.last or len(hand) not in (13, 10, 7, 4) or not ai.valid(hand):
         return None
     seat, code, _ = position.last
@@ -153,7 +155,7 @@ def response(hand, opts, position, river, shown):
     before = ai.distance(c, need)
     after_table = position.without_last()
     best = None
-    for call in offers(hand, opts, position):
+    for call in offers(hand, opts, position, attack=attack):
         kind, meld, rest, banned = call.kind, call.meld, call.rest, call.forbidden
         exposed = tuple(shown) + meld
         if kind == "kan":
@@ -198,9 +200,9 @@ def response(hand, opts, position, river, shown):
     return best[1] if best else None
 
 
-def own_kan(hand, river, shown, pons, position, expert):
+def own_kan(hand, river, shown, pons, position, expert, *, attack=False):
     """返回唯一可执行的暗杠或加杠。补牌后再将对应牌计入已公开集合。"""
-    if not ai.valid(hand) or not _can_kan(position):
+    if not ai.valid(hand) or not _can_kan(position, attack):
         return None
     ids, c = tiles._parse(hand)
     added = set(ids).intersection(pons)

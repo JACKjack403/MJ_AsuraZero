@@ -6,7 +6,7 @@
 
 1. [识别](../play_read.py) 读取手牌和鸣牌选项。Offer 保留按钮位置及已读牌面。普通字体由模板和 OCR 读取，繁体书法字另用 [brush_text.py](../brush_text.py) 比较两侧笔画方向。房间类型由 [vision.room_kind](../vision.py) 核验。
 2. [牌局状态](../play_state.py) 管理本局记录、鸣牌证据、回合缓存和房间类型。RoundState 只在确认余牌后提交副露，RoomState 在每个新的 Match 中重新创建。
-3. [策略入口](../play_policy.py) 将牌局状态冻结为快照，交给[决策核心](../decision_core.py)计算出牌下标和鸣牌计划。浑天、混天使用 [strategy.py](../strategy.py) 和 [calls_ai.py](../calls_ai.py) 的算法。魂天通过 [soul_stage4.py](../soul_stage4.py) 接入简化模拟、流局收支与排名判断。昏天保留原有异步读牌和分组选择。
+3. [策略入口](../play_policy.py) 将牌局状态冻结为快照，交给[决策核心](../decision_core.py)计算出牌下标和鸣牌计划。浑天、混天使用 [strategy.py](../strategy.py) 和 [calls_ai.py](../calls_ai.py) 的算法。魂天通过 [soul_stage4.py](../soul_stage4.py) 接入简化模拟、流局收支与排名判断。大果模式通过 [daguo.py](../daguo.py) 复用魂天的进攻计分。昏天保留原有异步读牌和分组选择。
 4. [执行](../play_input.py) 接收动作和复核条件，调用对应的输入设备。出牌返回含复核结果和时间的 Receipt。客户端轨迹见 [pointer_profile.py](../pointer_profile.py)，浏览器事件调度见 [web_window.py](../web_window.py)。
 
 [网页校准](../web_layout.py) 在标准视口内核对左侧字形与计分盘，计算游戏画面到标准牌桌的变换。识别和输入使用互逆坐标。字形位置不变时复用校准，按下前校准变化就取消输入。浏览器视口和窗口保护独立执行。
@@ -47,7 +47,7 @@ Session、Match 和 Tactics 负责调度。点击成功只表示发出操作，�
 | 任务互斥与开始、停止 | [runner.py](../runner.py) 中的 run |
 | 局间衔接与计数 | [series.py](../series.py) 中的 Match.advance、settle、run_game |
 | 回合状态、动作时机和重试 | [main.py](../main.py) 中的 Session.step、declare、pick_random |
-| 浑天、混天和魂天 | [tactics.py](../tactics.py) 管理操作和小局状态，[strategy.py](../strategy.py) 评估候选，[efficiency.py](../efficiency.py) 缓存各花色向听计算 |
+| 浑天、混天、魂天和大果模式 | [tactics.py](../tactics.py) 管理操作和小局状态，[strategy.py](../strategy.py) 评估候选，[efficiency.py](../efficiency.py) 缓存各花色向听计算 |
 | 鸣牌提示的跨帧核对 | [play_state.py](../play_state.py) 的 CallPrompt 维护同一提示的牌河基线和已确认舍牌，[tactics.py](../tactics.py) 在点击前重新核验按钮、牌河和手牌 |
 | 牌桌状态、防守和鸣牌 | [position_ai.py](../position_ai.py) 确认画面变化，[table_state.py](../table_state.py) 保存公开信息并估计基础风险，[calls_ai.py](../calls_ai.py) 判断吃碰杠 |
 | 向听数、听牌和出牌分组 | [tiles.py](../tiles.py) 中的 _shanten、riichi_discards、discard_order、best_indices |
@@ -71,6 +71,6 @@ Electron 按需启动。原面板与主进程通过两条随机命名的本地�
 
 第三阶段的接口、替换算法和离线复盘方法见[决策核心](DECISION_CORE.md)。
 
-昏天通过 discard_priority.prepare 提交读牌任务，使用 tiles.discard_order 对候选下标分组。discard_priority.candidates 根据识别、预判、时限和亮牌范围选择坐标，Session.pick_random 从候选坐标中随机选取一个。浑天、混天和魂天使用 strategy.decide，只有复读后仍有少量未知牌时才用 tiles.choose_discard 在读清的牌中回退。
+昏天通过 discard_priority.prepare 提交读牌任务，使用 tiles.discard_order 对候选下标分组。discard_priority.candidates 根据识别、预判、时限和亮牌范围选择坐标，Session.pick_random 从候选坐标中随机选取一个。浑天、混天、魂天和大果模式使用 strategy.decide，只有复读后仍有少量未知牌时才用 tiles.choose_discard 在读清的牌中回退。
 
 牌面用 m、p、s、z 分别表示万、筒、索、字。0 表示赤五，? 表示未知。手牌下标从 0 开始。可在 tests/test_offline.py 添加固定手牌用例，先运行 .\check.cmd 再检查界面。

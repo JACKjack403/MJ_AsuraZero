@@ -5,6 +5,7 @@ from concurrent.futures import Future
 from decision_wait import fallback_index, protect_tenpai, tenpai_indices
 import discard_priority
 import play_read
+import strategy
 import tiles
 from turn_guard import readable
 
@@ -59,20 +60,31 @@ class ShortTurn:
         return hand
 
     def protect(self, s, xs, hand, pick):
-        """点击前的最后检查。换牌位、超时和普通策略均不能绕过保听。"""
+        """只有魂天首次正常出牌时的完整防守或改良决策可拆听。"""
         state = s.tactics
         blocked = state.blocked if state else ()
         full = self.complete(xs, hand)
         legal = [i for i, tile in enumerate(full) if tile in tiles._IDS and tiles._IDS[tile] not in blocked]
         ready = tenpai_indices(full, legal)
+        preferred = xs.index(pick)
+        if (ready and preferred not in ready and preferred in legal
+                and getattr(state, "level", None) == strategy.SOUL
+                and not self.reported and not s.urgent and not s.attempts and s.decision_seconds
+                and not s.declared and not s.riichi_active and not s.recovery.excluded
+                and not s.recovery.rejections and not s.recovery.final_attempt
+                and not s.recovery.resync and "?" not in hand and state.matches(xs)
+                and state.intentional_fold(hand, preferred)):
+            event = "soul_fold" if state.decision.fold else "soul_rebuild"
+            s.log(event, (hand[preferred], state.decision.plan.mode))
+            return pick
         allowed = [i for i in (sorted(ready) if ready else legal)
                    if i not in s.recovery.excluded and hand[i] != "?"]
         if not allowed:
             return None
-        preferred = xs.index(pick)
         if preferred in allowed:
             return pick
         index = protect_tenpai(full, allowed, preferred, shown=state.shown if state else (),
+                               level=getattr(state, "level", None),
                                melds=state.melds if state else (),
                                river=state.river if state else s.discarded,
                                position=state.position if state else None)
@@ -148,6 +160,7 @@ class ShortTurn:
         known = state.decision if state and state.hand == hand else None
         planned = state.planned_index(hand) if state else None
         index = fallback_index(hand, allowed, dora, shown=state.shown if state else (),
+                               level=getattr(state, "level", None),
                                melds=state.melds if state else (),
                                river=state.river if state else s.discarded, position=position,
                                preferred=planned if planned is not None else known.index if known else None)

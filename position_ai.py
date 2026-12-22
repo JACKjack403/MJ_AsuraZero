@@ -67,10 +67,13 @@ def snapshot(journal, button, last):
 class PassHistory:
     """只用连续可见、逐张确认的弃牌。下一次弃牌才证实上一次已通过。"""
 
-    def __init__(self):
+    def __init__(self, track_ippatsu=False):
         self.rows = None
         self.pending = None
         self.passed = {s: set() for s in OTHERS}
+        self.track_ippatsu = track_ippatsu
+        self.groups = None
+        self.ippatsu = set()
 
     def update(self, journal, position):
         rows = {
@@ -80,6 +83,23 @@ class PassHistory:
         previous = self.rows
         self.rows = rows
         changed = [s for s in SEATS if previous and previous[s] != rows[s]]
+        if self.track_ippatsu:
+            groups = tuple(r.groups for r in position.rivals)
+            if groups != self.groups or len(changed) > 1:
+                self.ippatsu.clear()
+            elif changed:
+                seat = changed[0]
+                row = rows[seat]
+                if (seat == "self" or not row or row[:-1] != previous[seat]
+                        or row[-1][0] not in IDS or journal.stable[seat][-1].confidence < .88):
+                    self.ippatsu.clear()
+                else:
+                    self.ippatsu.discard(seat)
+                    if row[-1][1] and not any(flag for _, flag in previous[seat]):
+                        self.ippatsu.add(seat)
+            self.groups = groups
+            self.ippatsu.intersection_update(r.seat for r in position.active if r.sideways)
+            position = replace(position, ippatsu=tuple(sorted(self.ippatsu)))
         if changed:
             s = changed[0]
             row = rows[s]
@@ -131,8 +151,9 @@ def same_discard(frame, position, *, confirmed_call=False, reader=None):
 class Feed:
     """后台写入完整快照后一次替换。前台不等待推理，不读磁盘。"""
 
-    def __init__(self, track_passes=False):
+    def __init__(self, track_passes=False, *, track_ippatsu=False):
         self.track_passes = track_passes
+        self.track_ippatsu = track_ippatsu
         self.history = None
         self.latest = None
         self.valid_after = -1
@@ -189,7 +210,7 @@ class Feed:
             self.history = None
         elif self.track_passes:
             if self.history is None:
-                self.history = PassHistory()
+                self.history = PassHistory(self.track_ippatsu)
             position = self.history.update(journal, position)
         seed = reader.fork() if position and not partial and isinstance(reader, Reader) else None
         self.latest = number, elapsed, position, seed

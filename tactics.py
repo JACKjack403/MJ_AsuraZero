@@ -1,5 +1,6 @@
 """新档位的单局状态。识别和搜索只在需要作决定时运行。"""
 
+from dataclasses import replace
 from time import perf_counter
 
 from decision_core import engine_for
@@ -20,6 +21,48 @@ class Tactics(RoundState):
     def __init__(self, level, *, engine=None):
         super().__init__(level)
         self.engine = engine if engine is not None else engine_for(level)
+
+    def reset_turn(self):
+        super().reset_turn()
+        if self.level in strategy.SOUL_LEVELS:
+            self._soul_cache = None
+
+    def _remember_soul(self, table):
+        """只在主线程收到及时的完整结果后调用。缓存不含牌位坐标和点击许可。"""
+        d = self.decision
+        # 退向听的候选本身没有摸打预测，保留已完成的攻守比较。
+        if d and (d.forecast is not None or (d.fold and d.plan and d.plan.waits_scored is not False)):
+            self._soul_cache = (table, d)
+
+    def _restore_soul(self):
+        if not self._soul_cache:
+            return
+        previous, d = self._soul_cache
+        if self.decision is not None and self.decision is not d:
+            self._soul_cache = None
+            return
+        current = TurnPolicy.capture(self).table
+        # 主动跳过立直后按钮消失，沿用同手已选的默听或撤退。不得继承宣言。
+        if (self.declined and previous.riichi_offer and current.riichi_offer is False
+                and d.plan and not d.plan.declare):
+            previous = replace(previous, riichi_offer=False)
+        if current != previous:
+            self._soul_cache = None
+            self.decision = None
+            return
+        self._soul_cache = (current, d)
+        self.decision = d
+
+    def intentional_fold(self, hand, index):
+        """完整的魂天残局比较选中了这张牌。快速估值和回退版本不能授权拆听。"""
+        d = self.decision
+        if (self.level != strategy.SOUL or not self._soul_cache or not d
+                or not d.plan or not d.plan.break_tenpai
+                or d.plan.declare or d.index != index or tuple(hand) != self.hand
+                or self.call_plan or self.kan or self.pending_call or self.pending_pon):
+            return False
+        table, saved = self._soul_cache
+        return saved is d and table == TurnPolicy.capture(self).table
 
     def refresh(self, s, t):
         if self.feed is not None:
@@ -413,7 +456,7 @@ class Tactics(RoundState):
             self.partial = self.partial_xs = ()
             self.hand, self.xs = hand, tuple(xs)
             self.decision = None
-        if self.level == strategy.SOUL:
+        if self.level in strategy.SOUL_LEVELS:
             offer = "riichi" in opts and not self.declined
             if offer != self.riichi_offer:
                 self.riichi_offer = offer
@@ -470,10 +513,15 @@ class Tactics(RoundState):
         return False
 
     def _decision(self, *, deep=True):
+        if self.level in strategy.SOUL_LEVELS:
+            self._restore_soul()
         if self.decision is None:
             if self.search_deadline is None:
                 self.search_deadline = perf_counter() + strategy.search_seconds(self.level)
-            self.decision = TurnPolicy.capture(self).decide(deep=deep)
+            policy = TurnPolicy.capture(self)
+            self.decision = policy.decide(deep=deep)
+            if self.level in strategy.SOUL_LEVELS:
+                self._remember_soul(policy.table)
         return self.decision
 
     @staticmethod
@@ -492,18 +540,26 @@ class Tactics(RoundState):
             if self.search_deadline is None:
                 self.search_deadline = perf_counter() + strategy.search_seconds(self.level)
             self.search_deadline = min(self.search_deadline, until)
+        normal_soul = self.level in strategy.SOUL_LEVELS and kind != "kan" and bright is None
+        if normal_soul:
+            self._restore_soul()
+        policy = TurnPolicy.capture(self)
         try:
             self.decision, result = decision_wait.evaluate(
-                TurnPolicy.capture(self), kind, until, cached=self.decision, deep=deep, bright=bright)
+                policy, kind, until, cached=self.decision, deep=deep, bright=bright)
         except decision_wait.DecisionTimeout as exc:
             self._decision_late = True
             self.search_deadline = min(self.search_deadline or until, until, perf_counter())
             s.urgent = s.w.urgent = True
             s.log("decision_timeout", (kind, str(exc)))
             raise
+        if normal_soul:
+            self._remember_soul(policy.table)
         return result
 
     def _timed_choice(self, s, until, deep, indices):
+        if self.level in strategy.SOUL_LEVELS and indices is None:
+            self._restore_soul()
         excluded = getattr(getattr(s, "recovery", None), "excluded", ())
         if not isinstance(excluded, (set, frozenset)):
             excluded = ()

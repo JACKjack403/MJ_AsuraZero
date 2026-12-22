@@ -29,6 +29,9 @@ class Table:
     position: Position | None = None
 
     def allowed(self, indices):
+        if self.level in strategy.SOUL_LEVELS and self.opened and self.melds:
+            # 魂天有完整牌组时逐张计役，保留后付、对对和、片和等选择。
+            return tuple(i for i in indices if tiles._IDS.get(self.hand[i]) not in self.blocked)
         if not self.opened:
             return tuple(indices)
         honors = self.position.honors if self.position else strategy.VALUE_HONORS
@@ -66,6 +69,7 @@ class Action:
     decision: strategy.Decision | None = None
     call: calls_ai.Call | None = None
     picks: tuple = ()
+    comparison: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -101,10 +105,15 @@ class Current:
             picks = strategy.exchange(t.hand, request.recommended)
             return Action("exchange", picks=picks) if picks else Action("wait")
         if request.kind == "response":
+            if t.level == strategy.DAGUO:
+                from soul_stage4 import respond
+
+                return respond(request, deadline)
             call = calls_ai.response(t.hand, request.options, t.position, t.river, t.shown)
         elif request.kind == "own_kan":
             call = calls_ai.own_kan(
-                t.hand, t.river, t.shown, t.pons, t.position, t.level in strategy.CALL_LEVELS
+                t.hand, t.river, t.shown, t.pons, t.position, t.level in strategy.CALL_LEVELS,
+                attack=t.level == strategy.DAGUO,
             )
         else:
             raise ValueError("未知决策类型")
@@ -132,14 +141,14 @@ class Current:
         )
 
     def declare(self, table, ready):
-        if table.level == strategy.SOUL and ready.planned is not None:
+        if table.level in strategy.SOUL_LEVELS and ready.planned is not None:
             return ready.planned
         p = table.position
         if not p:
             return True
         if p.scores and p.scores[-1] < 1000:
             return False
-        if table.level not in strategy.CALL_LEVELS:
+        if table.level not in strategy.CALL_LEVELS or table.level == strategy.DAGUO:
             return True
         if p.threat >= 0.95 and ready.danger > 0.7 and ready.copies < 4:
             return False
@@ -183,9 +192,11 @@ def _valid(request, action):
         return False
     if request.kind == "own_kan":
         return action.call == calls_ai.own_kan(
-            t.hand, t.river, t.shown, t.pons, t.position, t.level in strategy.CALL_LEVELS
+            t.hand, t.river, t.shown, t.pons, t.position, t.level in strategy.CALL_LEVELS,
+            attack=t.level == strategy.DAGUO,
         )
-    return action.call in calls_ai.offers(t.hand, request.options, t.position)
+    return action.call in calls_ai.offers(t.hand, request.options, t.position,
+                                          attack=t.level == strategy.DAGUO)
 
 
 @dataclass(frozen=True)
@@ -231,8 +242,15 @@ class Engine:
             except Exception as exc:  # noqa: BLE001 仅隔离实验版本，稳定版异常照常上报
                 reason = type(exc).__name__
             if reason:
-                version = _STABLE.version
-                action = _STABLE.decide(replace(request, deep=False), limit)
+                if request.kind == "response" and t.level == strategy.DAGUO:
+                    # 大果的基线也使用同一鸣牌比较，失败后不得重试同一计算。
+                    action = Action("pass", comparison=(("reason", "鸣牌比较未完成"),))
+                elif t.level == strategy.SOUL and request.kind == "response" and reason == "timeout":
+                    # 已确认舍牌但没算完鸣牌收支时，不用旧规则重新发起吃碰。
+                    action = Action("pass", comparison=(("reason", "鸣牌决策超时"),))
+                else:
+                    version = _STABLE.version
+                    action = _STABLE.decide(replace(request, deep=False), limit)
         result = Result(
             action,
             version,
@@ -247,8 +265,9 @@ class Engine:
 
 
 def engine_for(level, record=None):
-    if level == strategy.SOUL:
-        from soul_stage4 import StageFour
+    if level in strategy.SOUL_LEVELS:
+        from soul_stage4 import Daguo, StageFour
 
-        return Engine(StageFour(), record, quick_discard=True)
+        algorithm = Daguo() if level == strategy.DAGUO else StageFour()
+        return Engine(algorithm, record, quick_discard=True)
     return Engine(record=record)

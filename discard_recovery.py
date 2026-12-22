@@ -93,6 +93,7 @@ class DiscardRecovery:
                 ready = tiles.riichi_discards(plan.hand)
                 allowed = [i for i in allowed if i in ready]
             index = fallback_index(plan.hand, allowed, (), shown=tactics.shown, melds=tactics.melds,
+                                   level=getattr(tactics, "level", None),
                                    river=tactics.river, position=tactics.position)
         else:
             choices = discard_priority.candidates(original, plan.xs, bright=[plan.xs[i] for i in allowed])
