@@ -129,10 +129,10 @@ class WebWindow:
         self.pointer = None
         self.urgent = False
         self.next_idle = None
-        if show_pointer:
+        if show_pointer and getattr(browser, "hwnd", None):
             from web_pointer import Pointer
 
-            self.pointer = Pointer(browser.page)
+            self.pointer = Pointer(browser.hwnd)
 
     def check(self):
         if self.stop.is_set() or emergency():
@@ -149,9 +149,10 @@ class WebWindow:
         from playwright.sync_api import TimeoutError as CaptureTimeout
 
         self.check()
+        if self.pointer:
+            self.pointer.show(self.pos)
         try:
-            grab = self.browser.capture
-            raw = self.pointer.capture(grab, self.pos) if self.pointer else grab()
+            raw = self.browser.capture()
         except CaptureTimeout as exc:
             self.check()
             raise Interrupted("网页截图超时") from exc
@@ -206,13 +207,12 @@ class WebWindow:
             raise Halt("轨迹超出网页")
         self.browser.page.mouse.move(pt.x, pt.y)
         self.pos = self.browser.last_position = pt
+        if self.pointer:
+            self.pointer.show(pt)
 
     def move(self, x, y, settle=0.025):
         self.next_idle = None
         dest = point(x, y)
-        if self.pointer:
-            self.check()
-            self.pointer.arm()
         if self.random_mouse:
             deadline = monotonic()
             # 换牌与出牌的移动保留弧线，减少额外帧等待。
@@ -293,11 +293,10 @@ class WebWindow:
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
-        if self.pointer:
-            self.pointer.arm()
-            self.check()
         mouse.down(button="left")
         try:
+            if self.pointer:
+                self.pointer.show(self.pos, click=True)
             self._wait(hold)
         finally:
             mouse.up(button="left")

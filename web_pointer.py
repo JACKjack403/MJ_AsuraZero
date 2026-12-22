@@ -1,96 +1,145 @@
-"""专用页指针在待机时停在模拟位置，仅在抓图期间隐藏。"""
+"""在专用 Chrome 上叠加透明窗口，网页和 CDP 截图中都不绘制指针。"""
 
-from playwright.sync_api import Error
+import ctypes as C
+from functools import lru_cache
+from threading import Thread
+from time import monotonic
+
+import win32con as wc
+import win32event as event
+import win32gui as gui
+from PIL import Image, ImageDraw
+
+from web_session import VIEW
+
+_SIZE = 80
+_CENTER = 36
+_DURATION = 0.42
+_BITMAP = C.WinDLL("gdi32").CreateBitmap
+_BITMAP.restype = C.c_void_p
+_BITMAP.argtypes = [C.c_int, C.c_int, C.c_uint, C.c_uint, C.c_void_p]
 
 
-_INSTALL = """() => {
-    const host = document.createElement('div');
-    host.setAttribute('aria-hidden', 'true');
-    host.style.cssText = 'all:initial;position:fixed;inset:0;overflow:hidden;' +
-        'pointer-events:none!important;z-index:2147483647;visibility:hidden';
-    const root = host.attachShadow({mode:'closed'});
-    root.innerHTML = `
-      <style>
-        * {pointer-events:none!important;position:absolute;left:0;top:0}
-        svg {overflow:visible;filter:drop-shadow(0 2px 2px #00152399)}
-        #ring {width:42px;height:42px;margin:-24px;border:3px solid #ffe066;
-          border-radius:50%;box-shadow:0 0 0 1px #55340c99,0 0 14px #ffad3177;
-          background:#ffbf3026;opacity:0}
-      </style>
-      <div id="ring"></div>
-      <svg width="32" height="36" viewBox="0 0 32 36">
-        <path d="M0 0 L25 15 L14 17 L21 29 L15 32 L8 20 L1 28 Z"
-          fill="#13ddff" stroke="#002f47" stroke-width="5" stroke-linejoin="round"/>
-        <path d="M0 0 L25 15 L14 17 L21 29 L15 32 L8 20 L1 28 Z"
-          fill="#13ddff" stroke="white" stroke-width="2.3" stroke-linejoin="round"/>
-      </svg>`;
-    const cursor = root.querySelector('svg'), ring = root.getElementById('ring');
-    document.documentElement.append(host);
-    let active = false;
-    function show(x, y) {
-        cursor.style.transform = 'translate(' + x + 'px,' + y + 'px)';
-        host.style.visibility = 'visible';
-    }
-    function indicate(event) {
-        if (!active || !event.isTrusted) return;
-        show(event.clientX, event.clientY);
-        if (event.type === 'mousedown') {
-            ring.style.left = event.clientX + 'px';
-            ring.style.top = event.clientY + 'px';
-            ring.getAnimations().forEach(a => a.cancel());
-            ring.animate([{opacity:1,transform:'scale(.5)'},{opacity:1,offset:.45},
-                          {opacity:0,transform:'scale(1.35)'}], {duration:420});
-        }
-    }
-    window.addEventListener('mousemove', indicate, true);
-    window.addEventListener('mousedown', indicate, true);
-    return {
-        show,
-        arm() { active = true; },
-        hide() { active = false; host.style.visibility = 'hidden'; },
-        remove() {
-            window.removeEventListener('mousemove', indicate, true);
-            window.removeEventListener('mousedown', indicate, true);
-            host.remove();
-        }
-    };
-}"""
+@lru_cache(maxsize=16)
+def _sprite(frame):
+    """预乘透明度的 BGRA。第 0 帧为常驻箭头，其他帧为点击圆环。"""
+    image = Image.new("RGBA", (_SIZE * 3, _SIZE * 3))
+    draw = ImageDraw.Draw(image)
+    if frame:
+        t = (frame - 1) / 12
+        r = round(36 + 55 * t)
+        alpha = round(255 * min(1, (1 - t) * 1.8))
+        p = _CENTER * 3
+        draw.ellipse((p-r, p-r, p+r, p+r), (255, 185, 45, alpha // 5),
+                     (255, 224, 102, alpha), width=9)
+    pts = [(0, 0), (25, 15), (14, 17), (21, 29), (15, 32), (8, 20), (1, 28), (0, 0)]
+    path = [((x + _CENTER) * 3, (y + _CENTER) * 3) for x, y in pts]
+    draw.line(path, "#002f47", width=16, joint="curve")
+    draw.polygon(path, "#13ddff")
+    draw.line(path, "white", width=7, joint="curve")
+    return image.resize((_SIZE, _SIZE), Image.Resampling.LANCZOS).convert("RGBa").tobytes("raw", "BGRa")
+
+
+def _paint(hwnd, rect, pos, frame):
+    left, top, right, bottom = rect
+    x = round(pos[0] * (right - left) / VIEW[0]) - _CENTER
+    y = round(pos[1] * (bottom - top) / VIEW[1]) - _CENTER
+    # 贴近边缘时裁掉超出网页的部分。
+    origin = max(0, -x), max(0, -y)
+    size = (min(_SIZE, right - left - x) - origin[0],
+            min(_SIZE, bottom - top - y) - origin[1])
+    dest = left + max(0, x), top + max(0, y)
+    bits = _sprite(frame)
+    dc = gui.CreateCompatibleDC(0)
+    try:
+        bitmap = _BITMAP(_SIZE, _SIZE, 1, 32, bits)
+        if not bitmap:
+            raise C.WinError()
+        try:
+            old = gui.SelectObject(dc, bitmap)
+            try:
+                gui.UpdateLayeredWindow(hwnd, 0, dest, size, dc, origin, 0, (0, 0, 255, 1), wc.ULW_ALPHA)
+            finally:
+                gui.SelectObject(dc, old)
+        finally:
+            gui.DeleteObject(bitmap)
+    finally:
+        gui.DeleteDC(dc)
 
 
 class Pointer:
-    def __init__(self, page):
-        self.page = page
-        self.handle = None
-        self.active = False
+    def __init__(self, owner):
+        self.owner = owner
+        self.thread = None
+        self.state = None
+        self.hwnd = None
+        self.wake = event.CreateEvent(None, False, False, None)
 
-    def _ensure_handle(self):
-        if self.handle is None:
-            self.handle = self.page.evaluate_handle(_INSTALL)
-        return self.handle
+    def show(self, pos, *, click=False):
+        viewport = gui.FindWindowEx(self.owner, None, "Chrome_RenderWidgetHostHWND", None)
+        if not viewport or not gui.IsWindowVisible(viewport):
+            self.close()
+            return
+        rect = gui.GetWindowRect(viewport)
+        if rect[2] <= rect[0] or rect[3] <= rect[1]:
+            self.close()
+            return
+        if self.thread and not self.thread.is_alive():
+            self.close()
+        key = viewport, rect, (pos.x, pos.y)
+        if not click and self.state and self.state[0] == key:
+            return
+        self.state = key, monotonic() if click else None
+        if self.thread is None:
+            self.thread = Thread(target=self._run, name="web-pointer", daemon=True)
+            self.thread.start()
+        else:
+            event.SetEvent(self.wake)
 
-    def arm(self):
-        if not self.active:
-            self._ensure_handle().evaluate("p => p.arm()")
-            self.active = True
-
-    def capture(self, grab, pos):
-        if self.handle is not None:
-            self.handle.evaluate("p => p.hide()")
-            self.active = False
+    def _run(self):
+        # 自己处理窗口消息，浏览器截图或策略计算不会阻塞点击动画。
+        C.windll.user32.SetThreadDpiAwarenessContext(C.c_void_p(-4))
+        style = wc.WS_EX_TRANSPARENT | wc.WS_EX_LAYERED | wc.WS_EX_NOACTIVATE | wc.WS_EX_TOOLWINDOW
+        hwnd = gui.CreateWindowEx(style, "Static", "", wc.WS_POPUP, 0, 0, 0, 0, self.owner, 0, 0, None)
+        self.hwnd = hwnd
         try:
-            return grab()
+            visible = False
+            while gui.IsWindow(hwnd):
+                state = self.state
+                if state is None:
+                    break
+                (viewport, _, pos), clicked = state
+                if not gui.IsWindow(viewport):
+                    break
+                # 在绘制线程中按物理像素重新定位，避免 125% 缩放下的坐标虚拟化。
+                rect = gui.GetWindowRect(viewport)
+                elapsed = monotonic() - clicked if clicked else _DURATION
+                frame = 1 + int(12 * elapsed / _DURATION) if elapsed < _DURATION else 0
+                _paint(hwnd, rect, pos, frame)
+                if not visible:
+                    # 紧邻专用窗口，不置顶、不抢焦点，不盖住用户的前台窗口。
+                    above = gui.GetWindow(self.owner, wc.GW_HWNDPREV)
+                    if above == hwnd:
+                        above = gui.GetWindow(hwnd, wc.GW_HWNDPREV)
+                    if above and gui.GetWindowLong(above, wc.GWL_EXSTYLE) & wc.WS_EX_TOPMOST:
+                        above = wc.HWND_TOP
+                    flags = wc.SWP_NOMOVE | wc.SWP_NOSIZE | wc.SWP_NOACTIVATE | wc.SWP_SHOWWINDOW
+                    gui.SetWindowPos(hwnd, above or wc.HWND_TOP, 0, 0, 0, 0, flags | wc.SWP_NOOWNERZORDER)
+                    visible = True
+                # 待机时完全休眠，只有点击后的 420 ms 需要定时重画。
+                timeout = 35 if frame else event.INFINITE
+                result = event.MsgWaitForMultipleObjects((self.wake,), False, timeout, wc.QS_ALLINPUT)
+                if result == event.WAIT_OBJECT_0 + 1 and gui.PumpWaitingMessages():
+                    break
         finally:
-            # 仅还原提示，不发送鼠标事件，也不在待机时跟随真实鼠标。
-            self._ensure_handle().evaluate("(p, [x, y]) => p.show(x, y)", [pos.x, pos.y])
+            if gui.IsWindow(hwnd):
+                gui.DestroyWindow(hwnd)
+            self.hwnd = None
 
     def close(self):
-        if self.handle is not None:
-            try:
-                self.handle.evaluate("p => p.remove()")
-            except Error:
-                # 页面关闭或导航后，旧文档中的元素和监听器已销毁。
-                pass
-            finally:
-                self.handle.dispose()
-                self.handle = None
-                self.active = False
+        if self.thread is not None:
+            self.state = None
+            event.SetEvent(self.wake)
+            self.thread.join(timeout=1)
+            if not self.thread.is_alive():
+                self.thread = None

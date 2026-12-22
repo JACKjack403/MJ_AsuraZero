@@ -177,33 +177,54 @@ def exercise(page, level, capture, interruptions=False, partial=False, urgent=Fa
 
 
 def check_pointer(page, capture):
+    """--pointer 单独打开离线 Chrome，验证系统叠加窗口和识别图。"""
+    import win32con as wc
+    import win32gui as gui
+    from uuid import uuid4
+    from web_session import find_window
+
+    tag = "Pointer-" + uuid4().hex
     page.set_content(scene(EXPERT))
+    page.evaluate("tag => document.title = tag", tag)
     page.evaluate("document.getElementById('table').decode()")
-    web = SimpleNamespace(page=page, check=lambda: None, capture=capture)
+    deadline = perf_counter() + 3
+    while not (owner := find_window(tag)) and perf_counter() < deadline:
+        page.wait_for_timeout(40)
+    assert owner
+    web = SimpleNamespace(page=page, hwnd=owner, check=lambda: None, capture=capture)
     window = WebWindow(web, Event(), show_pointer=True)
     clean = normalize(capture())
     try:
         assert np.array_equal(window.frame(), clean)
-        assert np.any(normalize(capture())[350:390, 785:825] != clean[350:390, 785:825])
         assert page.evaluate("moves") == 0
         window.move(460, 320)
-        visible = normalize(capture())
-        assert np.any(visible[315:355, 455:495] != clean[315:355, 455:495])
-        assert page.evaluate("document.elementFromPoint(580,410).id") == "table"
+        page.wait_for_timeout(120)
+        hwnd = window.pointer.hwnd
+        assert hwnd and gui.GetWindow(hwnd, wc.GW_OWNER) == owner
+        style = gui.GetWindowLong(hwnd, wc.GWL_EXSTYLE)
+        assert style & wc.WS_EX_TRANSPARENT and style & wc.WS_EX_NOACTIVATE
+        assert not style & wc.WS_EX_TOPMOST
+        viewport = gui.FindWindowEx(owner, None, "Chrome_RenderWidgetHostHWND", None)
+        l, t, r, b = gui.GetWindowRect(viewport)
+        x = l + round((r - l) * window.pos.x / VIEW[0])
+        y = t + round((b - t) * window.pos.y / VIEW[1])
         moves = page.evaluate("moves")
-        for _ in range(5):
+        for _ in range(12):
             assert np.array_equal(window.frame(), clean)
-            assert np.array_equal(normalize(capture()), visible)
+            assert gui.IsWindowVisible(hwnd)
+            left, top, right, bottom = gui.GetWindowRect(hwnd)
+            assert left < x < right and top < y < bottom
+            assert gui.WindowFromPoint((x, y)) != hwnd
         assert page.evaluate("[moves, actions.length]") == [moves, 0]
-        window.pointer.arm()
-        page.mouse.click(580, 410)
+        window.pointer.show(window.pos, click=True)
+        page.mouse.click(window.pos.x, window.pos.y)
         assert page.evaluate("actions.length") == 1
         assert np.array_equal(window.frame(), clean)
     finally:
         window.pointer.close()
-    assert not page.locator("html > div[aria-hidden=true]").count()
+    assert not gui.IsWindow(hwnd)
     assert np.array_equal(normalize(capture()), clean)
-    print("网页指针可见，鼠标穿透，取图与原图逐像素相同。")
+    print("指针窗口持续可见，支持鼠标穿透，连续 12 张识别图与原图逐像素相同。")
 
 
 def check_exchange(page, capture):
@@ -249,10 +270,15 @@ def check_exchange(page, capture):
 
 def main():
     with sync_playwright() as pw, TemporaryDirectory() as tmp, light_worker():
-        browser = pw.chromium.launch(channel="chrome", headless=True, chromium_sandbox=True, args=CHROME_ARGS)
+        pointer_only = "--pointer" in sys.argv
+        browser = pw.chromium.launch(channel="chrome", headless=not pointer_only,
+                                     chromium_sandbox=True, args=CHROME_ARGS)
         try:
             page = browser.new_page(viewport={"width": VIEW[0], "height": VIEW[1]}, offline=True)
             capture = ViewportCapture(page)
+            if pointer_only:
+                check_pointer(page, capture)
+                return
             # 忽略创建窗口时设置初始尺寸触发的事件，再测连续截图本身。
             page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
             page.evaluate("""() => {
@@ -266,7 +292,6 @@ def main():
             page.evaluate("() => new Promise(done => requestAnimationFrame(done))")
             assert page.evaluate("[innerWidth,innerHeight,devicePixelRatio,viewChanges]") == [*VIEW, 1, 0]
             print("连续 12 帧均为 1152 × 720，视口变化 0 次。")
-            check_pointer(page, capture)
             def paced_capture():
                 start = perf_counter()
                 png = capture()
