@@ -299,8 +299,16 @@ class Match(Session):
                 and self.exchange_issue and t - self.last_exchange >= 2.5
                 and not v.exchange_waiting(a)):
             self.need_help(f"换牌已等待 2.5 秒，{self.exchange_issue}，请检查牌桌。")
-        elif own and t - self.own_at >= 2.5:
-            self.need_help("本次出牌已等待 2.5 秒，仍未确认操作成功，请检查牌桌。")
+        elif own and self.clicked is not None:
+            # 点击后的出牌动画、理牌和余牌复核单独计时。重试不能无限延期。
+            if t - self.clicked >= 2.5 or t - self.own_at >= 6:
+                self.need_help("已点击出牌，仍未确认牌桌响应，请检查牌桌。")
+            else:
+                self.clear_help(t)
+        elif own and self.turn is None and t - self.own_at >= 2.5:
+            self.need_help("轮到自己已等待 2.5 秒，仍未识别可操作手牌，请检查牌桌。")
+        elif own and t - self.own_at >= 4:
+            self.need_help("轮到自己已等待 4 秒，仍未完成出牌，请检查牌桌。")
         elif self.tactics and self.tactics.prompt and not exchanging and not own:
             # 牌桌仍可见不等于鸣牌提示已处理，不能每帧刷新进度时间。
             if t - self.zero - self.tactics.prompt.started >= 10:

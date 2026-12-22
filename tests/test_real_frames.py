@@ -157,10 +157,10 @@ class RealFrames(TestCase):
             session.playing = session.seen = True
             session.turn = session.first = session.zero
             session.frozen_until = session.zero
-            for dt in (.1, .3, .5, 2.6, 2.9):
+            for dt in (.1, .3, .5, 2.6, 2.9, 3.9, 4.1):
                 session.step(dark, session.zero + dt, session.zero)
                 session.update_help(dark, session.zero + dt, False)
-                self.assertEqual(session.wait_hint, dt >= 2.5)
+                self.assertEqual(session.wait_hint, dt >= 4)
             self.assertEqual(session.turn, session.zero)
             self.assertIsNone(session.tactics.prompt)
             window.click.assert_not_called()

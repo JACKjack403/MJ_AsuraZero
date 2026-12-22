@@ -61,14 +61,23 @@ def offer_layout(frame):
     return frame, tuple(xs)
 
 
-def left_turn(frame):
-    """上家出牌指示灯。要求整条亮起，避免把风位字或亮斑算成灯。"""
-    if frame is None:
-        return False
-    bar = frame[211:239, 398:411]
-    b, g, r = bar.transpose(2, 0, 1)
-    gold = (r > 220) & (g > 184) & (b < 148)
-    return np.count_nonzero(gold.sum(axis=1) >= 4) >= 21
+def lit_opponent(frame):
+    """只返回唯一亮灯的对手。自己亮灯、指示灯闪烁和大面积金光均不推断。"""
+    if frame is None or vision.own(frame):
+        return None
+
+    def lit(bar, length):
+        b, g, r = bar.transpose(2, 0, 1)
+        gold = (r > 220) & (g > 184) & (b < 148)
+        return np.count_nonzero(gold.sum(axis=1) >= 4) >= length
+
+    lamps = {
+        "left": lit(frame[211:239, 398:411], 21),
+        "right": lit(frame[211:239, 507:521], 21),
+        "top": lit(frame[180:193, 439:479].transpose(1, 0, 2), 30),
+    }
+    seats = [seat for seat, on in lamps.items() if on]
+    return seats[0] if len(seats) == 1 else None
 
 
 def prompt_reader(feed, number, elapsed):

@@ -283,6 +283,30 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(sum(c.args[0] == "attention" for c in self.emit.call_args_list), 1)
         self.w.click.assert_not_called()
 
+    def test_discard_confirmation_has_its_own_deadline(self):
+        a = board()
+        a[263:273, 439:478] = (10, 230, 244)
+        self.m.turn = 10
+        self.m.update_help(a, 12.8, False)
+        self.assertFalse(self.m.wait_hint)
+        self.m.clicked = 12.9
+        self.m.update_help(a, 14.5, False)
+        self.assertFalse(self.m.wait_hint)
+        self.m.update_help(a, 15.5, False)
+        self.assertTrue(self.m.wait_hint)
+        self.m.update_help(board(), 15.6, False)
+        self.m.update_help(board(), 15.9, False)
+        self.assertFalse(self.m.wait_hint)
+
+    def test_repeated_clicks_cannot_postpone_help_forever(self):
+        a = board()
+        a[263:273, 439:478] = (10, 230, 244)
+        self.m.turn = 1
+        for t in (3, 5, 7):
+            self.m.clicked = t
+            self.m.update_help(a, t, False)
+        self.assertTrue(self.m.wait_hint)
+
     def test_unconfirmed_turn_alert_does_not_repeat(self):
         a = board()
         a[263:273, 439:478] = (10, 230, 244)

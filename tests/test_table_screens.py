@@ -87,6 +87,51 @@ class TableScreens(TestCase):
                 self.assertEqual(*results, path.name)
         self.assertLess(totals[0], totals[1] // 2)
 
+    @skipUnless((OUT / "failure-1435").is_dir(), "本机未安装网页碰牌失败截图")
+    def test_repeated_seven_and_missed_pon(self):
+        def frame(name):
+            return load(OUT / "failure-1435" / (name + ".png"))
+
+        expected = ["2z7s7s2z8p", "3z1s2s9s1p", "9m5z4z7p7p", "5z8p8m2s9m"]
+        for name in ("174.37", "175.69", "177.04", "178.39", "179.75", "184.10", "prompt"):
+            self.assertEqual(describe(Reader().read(frame(name))), expected, name)
+        with TemporaryDirectory() as folder, patch("main.OUT", Path(folder)):
+            w = Mock(web_mode=True)
+            s = Match(w, False, Mock(), strategy.SOUL)
+            s.seen = s.playing = True
+            s.index = 2
+            s.first_board = s.zero
+            observer = Observer(Path(folder), s.emit)
+            observer.connect(s.tactics)
+
+            def click(x, y, *, right, verify):
+                self.assertFalse(right)
+                self.assertEqual((x, y), buttons(frame("prompt"))["skip"])
+                self.assertFalse(verify(frame("179.75")))  # 同一提示，右家灯已熄灭
+                self.assertFalse(verify(frame("171.82")))
+                self.assertTrue(verify(frame("184.10")))
+                return True
+
+            w.click.side_effect = click
+            try:
+                # 第五张九万和下家第二张七筒同时进入观察器，无法靠增量确定来源。
+                for i, name in enumerate(("171.82", "171.82", "174.37", "175.69", "177.04", "prompt")):
+                    a = frame(name)
+                    elapsed = 1 + i * .36
+                    observer._process(a, s.index, elapsed)
+                    self.assertFalse(observer.failed)
+                    if i >= 4:
+                        self.assertEqual(describe(observer.journal.stable), expected)
+                        t = s.zero + elapsed + .01
+                        s.advance(a, t, t - .36)
+                        self.assertIsNone(s.tactics.position.last)
+                    if i < 5:
+                        w.click.assert_not_called()
+                w.click.assert_called_once()
+                self.assertIsNone(s.tactics.prompt)
+            finally:
+                observer.close()
+
     @skipUnless(FAILURE.exists(), "本机未安装网页友人场失败截图")
     def test_lightning_and_missed_event(self):
         # 故意让观察器先读完同一画面，模拟前台错过新增事件。不能凭一次灯光跳过。

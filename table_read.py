@@ -441,13 +441,7 @@ class TableReader(river.Reader):
         previous = self.effects.clean.copy()
         rivers = self.read_rivers(frame, b, self.effects.blocked)
         for seat, row in rivers.items():
-            if seat in self.effects.hidden:
-                continue
-            # 落牌的手可能被分割成几张假牌。保留旧基准，避免收手后反而判成遮挡。
-            if seat in previous and any(tile.name == "?" for tile in row):
-                self.effects.clean[seat] = previous[seat]
-                continue
-            self.effects.river_extent[seat] = (len(row) // 6 + 1) * (river.H // 2)
+            self.effects.confirm_river(seat, row, previous.get(seat), river.H // 2)
 
         if self.hud is None:
             self.hud = panel(frame, b)

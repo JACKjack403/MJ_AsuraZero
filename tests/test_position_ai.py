@@ -192,23 +192,34 @@ class Calls(TestCase):
             s.act.assert_called_once_with(483, 414, verify=ANY)
             self.assertEqual(t.pending_call.kind, key)
 
-    def test_missed_event_requires_two_consistent_left_turns(self):
+    def test_missed_event_requires_two_consistent_turns(self):
         p = Position((Rival("left", ("6m",)), Rival("top", ()), Rival("right", ())))
         rows = {s: [] for s in SEATS}
         rows["left"] = [Tile("6m", .99)]
         for keys in ({"chi", "skip"}, {"pon", "skip"}, {"chi", "skip", "win"}):
             prompt = CallPrompt(0, frozenset(keys), p)
-            self.assertIsNone(prompt.recover_chi(p, 1, rows, True))
-            self.assertIsNone(prompt.recover_chi(p, 1.2, rows, False))
-            self.assertIsNone(prompt.recover_chi(p, 1.4, rows, True))
-            self.assertIsNone(prompt.recover_chi(p, 1.6, dict(rows, top=[Tile("1p", .99)]), True))
-            self.assertIsNone(prompt.recover_chi(p, 1.8, rows, True))
-            self.assertIsNone(prompt.recover_chi(p, 4.0, rows, True))
-            found = prompt.recover_chi(p, 4.2, rows, True)
-            if keys == {"chi", "skip"}:
+            self.assertIsNone(prompt.recover_call(p, 1, rows, "left"))
+            self.assertIsNone(prompt.recover_call(p, 1.2, rows, None))
+            self.assertIsNone(prompt.recover_call(p, 1.4, rows, "left"))
+            self.assertIsNone(prompt.recover_call(p, 1.6, dict(rows, top=[Tile("1p", .99)]), "left"))
+            self.assertIsNone(prompt.recover_call(p, 1.8, rows, "left"))
+            self.assertIsNone(prompt.recover_call(p, 4.0, rows, "left"))
+            found = prompt.recover_call(p, 4.2, rows, "left")
+            if keys in ({"chi", "skip"}, {"pon", "skip"}):
                 self.assertEqual(found.last, ("left", "6m", 4.2))
             else:
                 self.assertIsNone(found)
+
+    def test_missed_pon_rejects_lamp_change_and_unclear_target(self):
+        p = Position((Rival("left", ("6m",)), Rival("top", ()), Rival("right", ("7p",))))
+        rows = {"left": [Tile("6m", .99)], "top": [], "right": [Tile("7p", .99)], "self": []}
+        prompt = CallPrompt(0, frozenset({"pon", "skip"}), p)
+        self.assertIsNone(prompt.recover_call(p, 1, rows, "left"))
+        self.assertIsNone(prompt.recover_call(p, 1.2, rows, "right"))
+        unclear = dict(rows, right=[Tile("7p", .72)])
+        self.assertIsNone(prompt.recover_call(p, 1.4, unclear, "right"))
+        self.assertIsNone(prompt.recover_call(p, 1.6, rows, "right"))
+        self.assertEqual(prompt.recover_call(p, 1.8, rows, "right").last, ("right", "7p", 1.8))
 
     def test_expired_event_stays_bound_to_same_prompt_only(self):
         t = Tactics(ai.SOUL)

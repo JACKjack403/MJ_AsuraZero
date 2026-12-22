@@ -36,6 +36,7 @@ class Effects:
         self.hidden = set()
         self.pending = {}
         self.river_extent = {}
+        self.river_candidates = {}
 
     def global_change(self, center):
         self.hidden.clear()
@@ -82,6 +83,26 @@ class Effects:
         self.pending.pop(name, None)
         self.clean[name] = current
         return False
+
+    def confirm_river(self, seat, row, previous, row_height):
+        # 动画可能被读成有牌名的横牌。先让观察器读到本帧，但牌面变化需连续
+        # 两次一致才替换遮挡检测的基准，否则动画消失后会一直把桌布判成特效。
+        if seat in self.hidden:
+            self.river_candidates.pop(seat, None)
+            return
+        signature = tuple((tile.name, tile.sideways) for tile in row)
+        before = self.river_candidates.get(seat)
+        if any(tile.name == "?" or tile.confidence < .88 for tile in row):
+            self.river_candidates.pop(seat, None)
+        else:
+            self.river_candidates[seat] = signature
+            if before == signature or previous is None:
+                self.river_extent[seat] = (len(row) // 6 + 1) * row_height
+                return
+        if previous is None:
+            self.clean.pop(seat, None)
+        else:
+            self.clean[seat] = previous
 
     @staticmethod
     def _clear_faces(current, changed):

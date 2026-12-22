@@ -166,14 +166,18 @@ class CallPrompt:
     baseline: Position | None
     confirmed: Position | None = None
     issue: str | None = None
-    retry: tuple[Position, float] | None = None
+    retry: Position | None = None
 
-    def recover_chi(self, current, elapsed, rows, lit):
-        """错过新增事件时，仅吃牌提示能唯一确定来源。两次读数须与稳定牌河逐张相符。"""
+    def recover_call(self, current, elapsed, rows, seat):
+        """错过新增事件时，连续两次核对同一灯位、四家稳定牌河和末张。"""
         previous, self.retry = self.retry, None
-        if (self.keys != {"chi", "skip"} or not current or current.last or not lit or not rows
-                or not rows["left"] or rows["left"][-1].sideways
-                or rows["left"][-1].confidence < .88):
+        if self.keys == {"chi", "skip"}:
+            if seat != "left":
+                return None
+        elif self.keys != {"pon", "skip"} or seat not in ("left", "top", "right"):
+            return None
+        if (not current or current.last or not rows or not rows.get(seat)
+                or rows[seat][-1].sideways or rows[seat][-1].confidence < .88):
             return None
         expected = {r.seat: r.river for r in current.rivals}
         expected["self"] = current.own
@@ -182,10 +186,12 @@ class CallPrompt:
             for s, names in expected.items()
         ):
             return None
-        self.retry = (current, elapsed)
-        if not previous or not .08 <= elapsed - previous[1] <= .85 or not _same_rivers(previous[0], current):
+        candidate = replace(current, last=(seat, rows[seat][-1].name, elapsed))
+        self.retry = candidate
+        if (not previous or not .08 <= elapsed - previous.last[2] <= .85
+                or previous.last[0] != seat or not _same_rivers(previous, current)):
             return None
-        return replace(current, last=("left", rows["left"][-1].name, elapsed))
+        return candidate
 
     def resolve(self, current, elapsed, read_rows):
         if current is None:

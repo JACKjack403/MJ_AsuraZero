@@ -161,6 +161,25 @@ class EffectsInPlay(TestCase):
         self.folder = Path(tmp.name)
         self.frame = board()
 
+    def test_one_spurious_sideways_tile_cannot_replace_clean_reference(self):
+        guard = Effects()
+        original = row("5z", "8p", "8m", "2s")
+        transient = row("5z", "8p", "8m", "2s", "9m", "1p", sideways=5)
+        transient[:, 120:122] = 0  # 留出牌缝，避免两张连成一大片遮挡
+        real = row("5z", "8p", "8m", "2s", "9m")
+        old = [river.Tile(name, .99) for name in ("5z", "8p", "8m", "2s")]
+        new = old + [river.Tile("9m", .96)]
+        for image, tiles in ((original, old), (transient, new + [river.Tile("1p", .99, True)]),
+                             (real, new), (real, new)):
+            previous = guard.clean.get("self")
+            self.assertFalse(guard.blocked("self", image))
+            guard.confirm_river("self", tiles, previous, 16)
+            if image is transient:
+                self.assertIs(previous, guard.clean["self"])
+                self.assertEqual(guard.river_extent["self"], 16)
+        np.testing.assert_array_equal(guard.clean["self"],
+                                      cv2.resize(real, (77, 80), interpolation=cv2.INTER_AREA))
+
     def test_one_glowing_river_never_erases_history_or_claims_a_discard(self):
         strips = {s: row() for s in river.SEATS}
         strips["left"] = row("1m", "2p")

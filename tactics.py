@@ -84,17 +84,18 @@ class Tactics(RoundState):
             nonlocal rows
             verify = None
             if self.prompt.retry:
-                previous = self.prompt.retry[0]
-                left = next(r for r in previous.rivals if r.seat == "left")
-                verify = ("left", len(left.river) - 1)
+                previous = self.prompt.retry
+                seat = previous.last[0]
+                rival = next(r for r in previous.rivals if r.seat == seat)
+                verify = (seat, len(rival.river) - 1)
             rows = self.call_reader.read(frame, verify=verify)
             return rows
 
         elapsed = t - s.zero
         p, confirmed = self.prompt.resolve(self.position, elapsed, read_rows)
         recovered = False
-        if not p and self.prompt.keys == {"chi", "skip"}:
-            p = self.prompt.recover_chi(self.position, elapsed, rows, view.left_turn(frame))
+        if not p and self.prompt.keys in ({"chi", "skip"}, {"pon", "skip"}):
+            p = self.prompt.recover_call(self.position, elapsed, rows, view.lit_opponent(frame))
             recovered = p is not None
         else:
             self.prompt.retry = None
@@ -130,7 +131,7 @@ class Tactics(RoundState):
             return self._pending(s, "舍牌与可选操作不符")
 
         def unchanged(current, current_opts):
-            return (not recovered or view.left_turn(current)) and offer.matches(
+            return (not recovered or view.lit_opponent(current) == p.last[0]) and offer.matches(
                 current, current_opts, p, reader=self.call_reader)
 
         if not plan:
@@ -141,7 +142,7 @@ class Tactics(RoundState):
             return
 
         def verify(current):
-            return (s.on_table(current) and (not recovered or view.left_turn(current))
+            return (s.on_table(current) and (not recovered or view.lit_opponent(current) == p.last[0])
                     and offer.verify(current, p, confirmed=confirmed, reader=self.call_reader))
 
         self.pending_call = plan
