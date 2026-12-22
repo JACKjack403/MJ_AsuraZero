@@ -118,7 +118,7 @@ class Panel:
                 self.remember = self.account is not None
             except Exception:
                 self._write("无法读取 Windows 凭据，请检查网页账号设置或手动登录。", "hint")
-        self._write("请先在比赛场手动匹配「修罗之战」，再点击「开始」。")
+        self._write("请先进入友人场或比赛场的「修罗之战」，再点击「开始」。")
         self._mode_changed()
         root.update_idletasks()
         width = max(p(884), root.winfo_reqwidth())
@@ -235,7 +235,7 @@ class Panel:
         self.status.configure(text=(
             ("打开网页后请保持浏览器在前台，填好后自行点击「进入游戏」。"
              if self.account else "可先设置「网页账号」自动填写，或直接打开网页手动登录。")
-            if web else "手动匹配首局后开始。运行时请保持雀魂客户端在前台。"
+            if web else "手动进入首局后开始。运行时请保持雀魂客户端在前台。"
         ))
         self._refresh_web()
 
@@ -391,7 +391,8 @@ class Panel:
     def _settings(self, box):
         p = self.px
         self._label(box, "任务设置", 17, NAVY, True).pack(anchor="w")
-        self._label(box, "修罗之战  ·  比赛场手动匹配首局", 13, MUTED).pack(
+        self.room_label = self._label(box, "修罗之战  ·  自动识别房间", 13, MUTED)
+        self.room_label.pack(
             anchor="w", pady=(p(5), p(12))
         )
         self._label(box, "打牌策略", 14, NAVY, True).pack(anchor="w")
@@ -476,7 +477,7 @@ class Panel:
             mouse_row, text=" 网页指针", variable=self.show_pointer, **options
         )
         self.pointer_option.pack(side="right", padx=(p(8), 0))
-        self._label(box, "随机落点、点击时间和移动弧线", 12, MUTED).pack(
+        self._label(box, "随机落点、点击时间和待机轨迹", 12, MUTED).pack(
             anchor="w", pady=(p(5), p(12))
         )
         self.capture = tk.Checkbutton(box, text=" 保存调试截图", variable=self.record, **options)
@@ -726,6 +727,8 @@ class Panel:
             self._write(message, "ok" if self.connection == "ready" else "hint")
         elif kind == "health":
             self.health_pending = False
+        elif kind == "room":
+            self.room_label.configure(text=f"修罗之战  ·  {value or '房间待识别'}")
         elif kind == "status" and (not self.stop.is_set()):
             self.status.configure(text=str(value))
         elif kind == "log":
@@ -827,6 +830,9 @@ def main():
                 assert sample(key).size
             assert ui.go.cget("text") == "开始" and (not ui.record.get())
             assert ui.random_mouse.get()
+            for kind in ("友人场", "比赛场", None):
+                ui._handle("room", kind)
+                assert ui.room_label.cget("text").endswith(kind or "房间待识别")
             assert ui.show_pointer.get() and ui.pointer_option.cget("state") == "disabled"
             assert ui.level.get() == ORIGINAL
             assert ui.mode.get() == "desktop"

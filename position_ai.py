@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import cv2
 
 import tiles
-from river import SEATS
+from river import SEATS, Reader
 
 OTHERS = SEATS[:3]
 IDS = tiles._IDS
@@ -261,6 +261,29 @@ class PassHistory:
         ))
 
 
+def same_discard(frame, position, *, confirmed_call=False, reader=None):
+    """按下前核对四家牌河长度和末张，避免提示切换后沿用上一张的决定。"""
+    if not position.last:
+        return False
+    seat, code, _ = position.last
+    index = next((len(r.river) - 1 for r in position.rivals if r.seat == seat), -1)
+    rows = (reader or Reader()).read(frame, verify=(seat, index))
+    if not rows or index < 0:
+        return False
+    row = rows[seat]
+    if not row or row[-1].name not in (code, "?"):
+        return False
+    # 仅执行已由后台连续两帧确认的鸣牌时，允许最新一帧因高亮临时缺字。
+    # 跳过、首帧推断和读到另一张牌均不得走此分支。
+    if not confirmed_call and (row[-1].name == "?" or row[-1].confidence < .88):
+        return False
+    expected = {r.seat: r.river for r in position.rivals}
+    expected["self"] = position.own
+    return all(len(rows[s]) == len(names) and all(
+        t.name in ("?", name) or name == "?" for t, name in zip(rows[s], names)
+    ) for s, names in expected.items())
+
+
 class Feed:
     """后台写入完整快照后一次替换。前台不等待推理，不读磁盘。"""
 
@@ -284,7 +307,7 @@ class Feed:
         if reader.status != "visible" or journal.last_status != "visible":
             self.history = None
             self.previous = self.candidate = self.seen_dealer = None
-            self.latest = number, elapsed, None
+            self.latest = number, elapsed, None, None
             return
         button = dealer(frame, reader.board)
         if button and button == self.seen_dealer:
@@ -324,10 +347,19 @@ class Feed:
             if self.history is None:
                 self.history = PassHistory()
             position = self.history.update(journal, position)
-        self.latest = number, elapsed, position
+        seed = reader.fork() if position and not partial and isinstance(reader, Reader) else None
+        self.latest = number, elapsed, position, seed
 
-    def read(self, number, elapsed):
+    def _fresh(self, number, elapsed):
         data = self.latest
         if data and data[0] == number and data[1] > self.valid_after and 0 <= elapsed - data[1] <= 0.95:
-            return data[2]
+            return data
         return None
+
+    def read(self, number, elapsed):
+        data = self._fresh(number, elapsed)
+        return data[2] if data else None
+
+    def prompt_reader(self, number, elapsed):
+        data = self._fresh(number, elapsed)
+        return data[3].fork() if data and data[3] else Reader()

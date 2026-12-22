@@ -256,8 +256,8 @@ class Decisions(TestCase):
         opts = {"riichi": (1, 2), "skip": (3, 4)}
         self.assertTrue(t.prepare(s, None, 1, t.xs, opts))
         s.skip.assert_called_once_with((3, 4))
-        self.assertEqual(s.log.call_args.args[0], "soul_riichi")
-        with patch("tactics._read", return_value=tuple(CHEAP)):
+        self.assertEqual([call.args[0] for call in s.log.call_args_list], ["soul_riichi", "skip"])
+        with patch("play_read.hand", return_value=tuple(CHEAP)):
             self.assertFalse(t.prepare(s, None, 2, tuple(range(14)), {}))
         picked = t.choose(s, t.xs)
         self.assertEqual(CHEAP[picked], "1z")

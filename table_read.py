@@ -247,6 +247,21 @@ def melds(img, seat):
 
 def read_melds(frame, board, seat, region):
     result = melds(region, seat)
+    groups = result["groups"]
+    if seat == "top" and result["complete"] and any(g.get("inferred") for g in groups):
+        # 桌沿的微小偏移可能把一副顺子错切成两张同牌，再推断出假的碰。
+        # 仅在两种微调都完整读出且保留所有非推断组时采纳。
+        for sign in (-1, 1):
+            shifted = river.Board(board.x + sign * 2, board.y, board.sx, board.sy)
+            candidate = melds(rect(frame, shifted, seat), seat)
+            fresh = candidate["groups"]
+            if (not candidate["complete"] or len(fresh) != len(groups)
+                    or any(g.get("inferred") for g in fresh)
+                    or any(not old.get("inferred") and old != new for old, new in zip(groups, fresh))):
+                continue
+            scaled = river.Board(board.x, board.y, board.sx * (1 - sign * .01), board.sy)
+            if melds(rect(frame, scaled, seat), seat) == candidate:
+                return candidate
     if not result["complete"]:
         # 中央定位误差会在桌沿放大，只有遇到断组才沿水平方向复核。
         for factor in (0.99, 1.01):
@@ -423,7 +438,16 @@ class TableReader(river.Reader):
             self.status = "rechecking"
             self.rechecking = False
             return None
+        previous = self.effects.clean.copy()
         rivers = self.read_rivers(frame, b, self.effects.blocked)
+        for seat, row in rivers.items():
+            if seat in self.effects.hidden:
+                continue
+            # 落牌的手可能被分割成几张假牌。保留旧基准，避免收手后反而判成遮挡。
+            if seat in previous and any(tile.name == "?" for tile in row):
+                self.effects.clean[seat] = previous[seat]
+                continue
+            self.effects.river_extent[seat] = (len(row) // 6 + 1) * (river.H // 2)
 
         if self.hud is None:
             self.hud = panel(frame, b)

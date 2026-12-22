@@ -79,6 +79,26 @@ def _can_kan(position):
     )
 
 
+def matches_offer(hand, opts, position):
+    """识别出的舍牌应能组成屏幕上每种鸣牌。多种吃法也算匹配，留给策略判断。"""
+    if not position or not position.last or len(hand) not in (13, 10, 7, 4) or not ai.valid(hand):
+        return False
+    seat, code, _ = position.last
+    if seat not in {r.seat for r in position.active} or code not in IDS or position.opponents == 0:
+        return False
+    tile = IDS[code]
+    _, counts = tiles._parse(hand)
+    if counts[tile] >= 4 or ("pon" in opts and counts[tile] < 2) or ("kan" in opts and counts[tile] != 3):
+        return False
+    if "chi" in opts:
+        return seat == "left" and tile < 27 and any(
+            start >= 0 and start // 9 == (start+2) // 9
+            and all(counts[i] for i in range(start, start+3) if i != tile)
+            for start in range(tile-2, tile+1)
+        )
+    return True
+
+
 def response(hand, opts, position, river, shown):
     if not position or not position.last or len(hand) not in (13, 10, 7, 4) or not ai.valid(hand):
         return None

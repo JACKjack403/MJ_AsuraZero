@@ -4,7 +4,7 @@ from dataclasses import replace
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import numpy as np
 from PIL import ImageFont
@@ -12,7 +12,8 @@ from PIL import ImageFont
 import buttons
 import calls_ai
 import strategy as ai
-from position_ai import Feed, Position, Rival
+from position_ai import Feed, Position, Rival, same_discard
+from play_state import CallPrompt
 from river import SEATS, Board, Tile
 from river_log import Journal, Observer
 from tactics import Tactics
@@ -121,7 +122,7 @@ class Calls(TestCase):
         h = KAN[:-2]
         t.kan = calls_ai.own_kan(h, [], t.shown, t.pons, Position(), True)
         self.assertEqual(t.kan.kind, "kakan")
-        with patch("tactics._read", side_effect=[h, h[:-1] + ("9p",)]):
+        with patch("play_read.hand", side_effect=[h, h[:-1] + ("9p",)]):
             self.assertFalse(t.commit_kan(None, list(range(11))))
             self.assertTrue(t.commit_kan(None, list(range(11))))
         self.assertEqual(t.shown, ["5z"] * 4)
@@ -144,31 +145,146 @@ class Calls(TestCase):
         t.feed = Feed()
         opts = {"chi": (325, 414), "skip": (620, 414)}
         with (
-            patch("tactics.buttons", return_value=opts),
-            patch("tactics.layout", return_value=list(range(13))),
-            patch("tactics._read", return_value=CHI),
+            patch("play_read.buttons", return_value=opts),
+            patch("play_read.layout", return_value=list(range(13))),
+            patch("play_read.hand", return_value=CHI),
         ):
-            t.response(s, None, 1, [True, True, False])
-            s.act.assert_not_called()
             t.position = offered("6m")
-            t.response(s, None, 1.4, [True, True, False])
-            s.act.assert_called_once_with(325, 414)
+            t.response(s, None, 1.0, [True, True, False])
+            s.act.assert_called_once_with(325, 414, verify=ANY)
+            s.skip.assert_not_called()
         self.assertFalse(t.shown)
         with (
-            patch("tactics.layout", return_value=list(range(11))),
-            patch("tactics._read", return_value=CHI[2:]),
+            patch("play_read.layout", return_value=list(range(11))),
+            patch("play_read.hand", return_value=CHI[2:]),
         ):
             self.assertEqual(t.layout(None), list(range(11)))
         self.assertEqual(t.shown, ["4m", "5m", "6m"])
         self.assertEqual(t.blocked, (5, 2))
         t.new_round()
         with (
-            patch("tactics.buttons", return_value=opts),
-            patch("tactics.layout", return_value=list(range(13))),
+            patch("play_read.buttons", return_value=opts),
+            patch("play_read.layout", return_value=list(range(13))),
         ):
-            for time in (2.0, 3.2):
-                t.response(s, None, time, [True, True, False])
-        s.skip.assert_called_once_with((620, 414))
+            t.response(s, None, 2.0, [True, True, False])
+        s.skip.assert_not_called()
+        s.read_clock.assert_not_called()
+        s.log.assert_called_with("call_pending", "对手最新舍牌尚未确认")
+
+    def test_delayed_offer_is_not_declined_and_later_calls(self):
+        for key, code, hand in (("pon", "5z", PON), ("chi", "6m", CHI), ("kan", "5z", KAN)):
+            t = Tactics(ai.SOUL)
+            s = Mock(turn=None, zero=0, riichi_active=False)
+            t.feed = Feed()
+            opts = {key: (483, 414), "skip": (620, 414)}
+            with (
+                patch("play_read.buttons", return_value=opts),
+                patch("play_read.layout", side_effect=[[], list(range(13)), list(range(13))]),
+                patch("play_read.hand", side_effect=[hand[:-1]+("?",), hand]),
+            ):
+                t.response(s, None, 1, [True, True, False])
+                t.position = offered(code)
+                for time in (1.6, 1.9):
+                    t.response(s, None, time, [True, True, False])
+                s.act.assert_not_called()
+                t.response(s, None, 2.1, [True, True, False])
+            s.skip.assert_not_called()
+            s.act.assert_called_once_with(483, 414, verify=ANY)
+            self.assertEqual(t.pending_call.kind, key)
+
+    def test_missed_event_requires_two_consistent_left_turns(self):
+        p = Position((Rival("left", ("6m",)), Rival("top", ()), Rival("right", ())))
+        rows = {s: [] for s in SEATS}
+        rows["left"] = [Tile("6m", .99)]
+        for keys in ({"chi", "skip"}, {"pon", "skip"}, {"chi", "skip", "win"}):
+            prompt = CallPrompt(0, frozenset(keys), p)
+            self.assertIsNone(prompt.recover_chi(p, 1, rows, True))
+            self.assertIsNone(prompt.recover_chi(p, 1.2, rows, False))
+            self.assertIsNone(prompt.recover_chi(p, 1.4, rows, True))
+            self.assertIsNone(prompt.recover_chi(p, 1.6, dict(rows, top=[Tile("1p", .99)]), True))
+            self.assertIsNone(prompt.recover_chi(p, 1.8, rows, True))
+            self.assertIsNone(prompt.recover_chi(p, 4.0, rows, True))
+            found = prompt.recover_chi(p, 4.2, rows, True)
+            if keys == {"chi", "skip"}:
+                self.assertEqual(found.last, ("left", "6m", 4.2))
+            else:
+                self.assertIsNone(found)
+
+    def test_expired_event_stays_bound_to_same_prompt_only(self):
+        t = Tactics(ai.SOUL)
+        t.feed = Feed()
+        s = Mock(turn=None, zero=0)
+        opts = {"chi": (483, 414), "skip": (620, 414)}
+        rows = {seat: [] for seat in SEATS}
+        rows["left"] = [Tile("6m", .99)]
+        s.act.side_effect = lambda x, y, verify: verify(None)
+        with (patch("play_read.buttons", return_value=opts),
+              patch("position_ai.Reader.read", return_value=rows),
+              patch("play_read.layout", return_value=list(range(13))),
+              patch("play_read.hand", side_effect=[CHI[:-1]+("?",), CHI, CHI])):
+            t.position = offered("6m")
+            t.response(s, None, 1.1, [True, True, False])
+            t.position = replace(t.position, last=None)
+            t.response(s, None, 4.0, [True, True, False])
+            self.assertEqual(t.pending_call.kind, "chi")
+            t.pending_call = None
+            t.response(s, None, 6.0, [True, True, False])
+            s.act.assert_called_once()
+            s.skip.assert_not_called()
+
+    def test_unreadable_and_inconsistent_offers_never_auto_skip(self):
+        t = Tactics(ai.SOUL)
+        s = Mock(turn=None, zero=0, riichi_active=False)
+        t.feed = Feed()
+        opts = {"pon": (483, 414), "skip": (620, 414)}
+        with patch("play_read.buttons", return_value=opts), patch("play_read.layout", return_value=list(range(13))), \
+                patch("play_read.hand", return_value=PON):
+            for when in (1, 1.5, 5, 9):
+                t.response(s, None, when, [True, True, False])
+            s.log.assert_called_once_with("call_pending", "对手最新舍牌尚未确认")
+            t.position = offered("3z")
+            t.response(s, None, 9.5, [True, True, False])
+            s.skip.assert_not_called()
+            s.act.assert_not_called()
+            opts["win"] = (346, 414)
+            t.response(s, None, 9.6, [True, True, False])
+            s.win.assert_called_once_with((346, 414))
+
+    def test_unknown_recheck_never_authorizes_skip(self):
+        p = offered("5z")
+        rows = {seat: [] for seat in SEATS}
+        with patch("position_ai.Reader.read", return_value=rows):
+            rows["left"] = [Tile("?", .7)]
+            self.assertFalse(same_discard(None, p))
+            self.assertTrue(same_discard(None, p, confirmed_call=True))
+            for row in ([], [Tile("1z", .99)], [Tile("1z", .99), Tile("?", .7)]):
+                rows["left"] = row
+                self.assertFalse(same_discard(None, p, confirmed_call=True))
+
+    def test_first_frame_call_checks_new_discard_before_press(self):
+        for changed in (False, True):
+            t = Tactics(ai.EXPERT)
+            t.feed = Feed()
+            t.position = Position(tuple(Rival(s) for s in SEATS[:3]), count=0)
+            s = Mock(turn=None, zero=0, riichi_active=False)
+            s.act.side_effect = lambda x, y, verify: verify(None)
+            rows = {seat: [] for seat in SEATS}
+            first = {**rows, "left": [Tile("6m", .99)]}
+            second = {**rows, "left": [Tile("2m", .99)]} if changed else first
+            opts = {"chi": (483, 414), "skip": (620, 414)}
+            with (
+                patch("position_ai.Reader.read", side_effect=[first, second]),
+                patch("play_read.buttons", return_value=opts),
+                patch("play_read.layout", return_value=list(range(13))),
+                patch("play_read.hand", return_value=CHI),
+            ):
+                t.response(s, None, 1, [True, True, False])
+            s.act.assert_called_once()
+            s.skip.assert_not_called()
+            s.read_clock.assert_not_called()
+            self.assertEqual(t.pending_call is None, changed)
+            self.assertEqual(t.pending_claim is None, changed)
+            self.assertEqual(s.log.call_args.args[0], "call_cancelled" if changed else "call")
 
 
 class LiveFeed(TestCase):

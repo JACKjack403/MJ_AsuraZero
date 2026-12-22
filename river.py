@@ -7,9 +7,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from river_geometry import H, W, cells_in, cloth_bounds, detail, face_at, is_cloth, top_offset
+
 BASE = Path(__file__).resolve().parent
 SEATS = ("left", "top", "right", "self")
-W, H = 24, 32
 ROWS = 5
 
 
@@ -124,100 +125,52 @@ def classify_many(crops):
     return [(LABELS[i], round(float(row[i]), 3)) for i, row in zip(prob.argmax(axis=1), prob)]
 
 
-def detail(image):
-    """只看小尺度笔画，渐变、阴影和缓慢变化的底纹不算牌面。"""
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    return cv2.absdiff(gray, cv2.GaussianBlur(gray, (5, 5), 1.2))
-
-
-def cloth_bounds(sample):
-    """从牌区尾部学习纯色或双色底纹。分布不集中时不做颜色排除。"""
-    mean, std = cv2.meanStdDev(sample)
-    if std.max() < 8:
-        low = high = mean.ravel().round().astype(int)
-        margin = 6
-    else:
-        # 格纹经透视矫正后会产生两种原色之间的过渡色。
-        gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY)
-        hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
-        peaks = np.flatnonzero(hist > gray.size * .15)
-        if len(peaks) != 2 or peaks[1] - peaks[0] < 24:
-            return None
-        a, b = [sample[gray == p].mean(axis=0).round().astype(int) for p in peaks]
-        low, high = np.minimum(a, b), np.maximum(a, b)
-        if (high - low).max() > 195:
-            return None
-        margin = 3
-    return tuple(map(int, low - margin)), tuple(map(int, high + margin))
-
-
-def is_cloth(patch, bounds):
-    if bounds is None or not patch.size:
-        return False
-    return cv2.countNonZero(cv2.inRange(patch, *bounds)) >= patch.shape[0] * patch.shape[1] * .995
-
-
-def _layout(row, seat, cloth=None):
-    # 旋转并矫正后的每行六张。横置牌占 32 格，后续牌须整行偏移 8 格。
-    lo = row.min(axis=2)
-    # 亮蓝桌布也会被网络高分判成六索。先找连续的白色牌底或蓝色高亮，
-    # 不能只靠分类分数推断这里有牌。
-    blue, green, red = cv2.split(row)
-    mask = ((lo > 170) & ((row.max(axis=2) - lo) < 60)) | (
-        (blue > 210) & (green > 170) & (red > 95) & (blue > green) & (green > red)
-    )
-    if cloth is not None and min(cloth[1]) < 252:
-        # 浅桌布也能满足白牌阈值，需要排除与本家实际底色相同的像素。
-        mask &= cv2.inRange(row, *cloth) == 0
-    coverage = mask[5:26].mean(axis=0)
-    lit = np.flatnonzero(coverage > 0.36)
-    if len(lit) < 9:
-        return 0, None
-    end = lit[-1] + 1
-    # 左侧在这个方向还会露出牌的灰色侧面。
-    extra = {"left": 5, "right": -1, "top": 0, "self": 0}[seat]
-    count = min(6, max(0, round((end - extra) / W)))
-    if not count or mask[4:28, : count * W].mean() < 0.31:
-        return 0, None
-    if end - extra - count * W < (3 if seat == "left" else 4):
-        return count, None
-    # 比较每个可能的横牌位置，寻找与六个牌缝最吻合的一种排列。
-    line = lo[5:27].mean(axis=0)
-
-    def seam(x):
-        return (line[x - 5 : x + 5].mean() - line[x - 3 : x + 2].min()) / 75
-
-    def score(j):
-        total = sum(seam(i * W + (8 if i > j else 0)) for i in range(1, count))
-        patch = lo[:, j * W + 4 : j * W + 24]
-        return total + (patch[6:25].mean() - (patch[:4].mean() + patch[28:].mean()) / 2) / 65
-
-    return count, max(range(count), key=score)
-
-
-def _occupied(row, start, width, patch):
-    # 牌心需要有笔画。白板没有笔画，另查白底及边缘牌缝，排除纯色空位。
-    core = patch[3:-3, 3:-3]
-    mean, deviation = cv2.meanStdDev(core)
-    if deviation.max() >= 15:
-        return cv2.countNonZero((detail(patch)[3:-3, 3:-3] > 9).astype(np.uint8)) >= 12
-    if mean.min() < 185 or mean.max() - mean.min() > 35 or deviation.max() > 9:
-        return False
-    # 只看到前一张的尾部阴影时，不能把后面的纯白桌布当成白板。
-    line = patch[5:27].mean(axis=(0, 2))
-    if line.min() < mean.min() - 20 and np.abs(np.diff(line)).max() > 12:
-        return True
-    if start < 2 or start + width + 2 > row.shape[1]:
-        return False
-    edges = row[6:26, start - 2:start + width + 2].mean(axis=(0, 2))
-    return max(edges[:2].min(), edges[-2:].min()) < mean.min() - 24
-
-
 @dataclass(frozen=True)
 class Tile:
     name: str
     confidence: float
     sideways: bool = False
+
+
+def _red_bamboo(tile):
+    # 同牌高亮会冲淡赤五索。仅在多数笔画为红色、几乎没有绿色时去除亮度再复核。
+    bgr = tile.astype(np.int16)
+    delta = bgr[:, :, 2:] - bgr[:, :, :2]
+    ink = delta[3:-3, 3:-3, 1]
+    if (ink > 30).mean() < .25 or (ink < -25).mean() > .03:
+        return None
+    normalized = np.full_like(tile, 220)
+    normalized[:, :, :2] = np.clip(220 - delta, 0, 255)
+    votes = classify_many([normalized, np.roll(normalized, 1, 0), np.roll(normalized, -1, 0)])
+    if all(label == "0s" and score >= .95 for label, score in votes):
+        return "0s", min(score for _, score in votes)
+
+
+def _recheck_face(tile):
+    """牌底变灰、染色或透视偏移时，按可见边界校正后再独立投票。"""
+    paper = np.percentile(tile, 90, axis=(0, 1))
+    # 对局特效会盖掉笔画，把南染成三索。过曝区域不能再做色彩补偿。
+    if paper.min() < 150 or paper.max() - paper.min() > 70 or (tile.min(axis=2) > 240).mean() > .04:
+        return None
+    gray = tile.min(axis=2)
+    # 远端第三行可能整体上移，底部已露出数行桌面。仅在能看到截边时补偿。
+    dy = 2 if gray[-4:, 3:-3].mean() < 80 and gray[0, 3:-3].mean() > 178 else 0
+    if gray[:3].mean() < gray[-3:].mean() - 22 and gray[-3:].mean() > 145:
+        dy = -2
+    dx = int(gray[3:-3, :2].mean() - gray[3:-3, -2:].mean() > 18)
+    if not dy and not dx and paper.min() >= 200:
+        return None
+    face = np.clip(tile + (220 - paper), 0, 255).astype(np.uint8)
+    shifts = ((0, 0), (0, 1), (0, -1), (1, 0)) if dy else ((0, 0), (1, 0), (0, 1), (1, 1))
+    if dy < 0:
+        shifts = ((0, 0), (-1, 0), (0, 1), (-1, 1))
+    votes = classify_many([np.roll(face, (dy+y, dx+x), axis=(0, 1)) for y, x in shifts])
+    name = votes[0][0]
+    if any(k != name or score < .93 for k, score in votes):
+        return None
+    if name == "5z" and face[4:-4, 4:-4].std() > 9:
+        return None
+    return name, min(score for _, score in votes)
 
 
 def _identify(cells):
@@ -229,6 +182,8 @@ def _identify(cells):
         core = tile[3:-3, 3:-3]
         lo = core.min(axis=2)
         neutral = (lo > 118) & ((core.max(axis=2) - lo) < 86)
+        if name in ("5s", "0s") and confidence < .92 and neutral.mean() >= .38:
+            name, confidence = _red_bamboo(tile) or (name, confidence)
         if confidence < 0.92 and neutral.mean() >= 0.38:
             # 仅对不确定的小图复核。如果轻微平移让候选冲突，则留空。
             shifts = [
@@ -251,6 +206,8 @@ def _identify(cells):
             name = "?"
         if name == "5z" and (lo < 110).mean() > 0.04:
             name = "?"
+        if name == "?" and not side:
+            name, confidence = _recheck_face(tile) or (name, confidence)
         result.append(Tile(name, confidence, side))
     return result
 
@@ -281,17 +238,28 @@ class Reader:
         board = board or locate(frame)
         if board is None:
             return None
-        if board != self.board:
+        if board != self.board or frame.shape != self.shape:
             self.cache.clear()
         self.board, self.shape = board, frame.shape
         return board
 
-    def read(self, frame, board=None):
-        board = self.resolve(frame, board)
-        return self.read_rivers(frame, board) if board is not None else None
+    def fork(self):
+        """行缓存只替换不修改，前台取独立字典，复核不写回观察线程。"""
+        other = Reader()
+        other.board, other.shape = self.board, self.shape
+        other.cache = self.cache.copy()
+        return other
 
-    def read_rivers(self, frame, board, blocked=None):
+    def read(self, frame, board=None, *, verify=None):
+        board = self.resolve(frame, board)
+        if board is None:
+            self.cache.clear()
+            return None
+        return self.read_rivers(frame, board, verify=verify)
+
+    def read_rivers(self, frame, board, blocked=None, *, verify=None):
         rivers = {}
+        updated = {}
         for seat in SEATS:
             region = strip(frame, board, seat)
             if blocked and blocked(seat, region):
@@ -300,37 +268,90 @@ class Reader:
             cloth = cloth_bounds(region[-20:])
             tiles = []
             for i in range(ROWS):
-                row = region[i * H : (i + 1) * H]
                 key = seat, i
-                stamp = cv2.resize(row, (77, 16), interpolation=cv2.INTER_AREA)
-                prev = self.cache.get(key)
-                if prev is not None and cv2.absdiff(stamp, prev[0]).mean() < 1.1:
-                    current = prev[1]
-                else:
-                    n, side = _layout(row, seat, cloth)
-                    cells = []
-                    for index in range(n):
-                        start = index * W + (8 if side is not None and index > side else 0)
-                        patch = row[:, start : start + W]
-                        if index == side:
-                            rotation = (
-                                cv2.ROTATE_90_COUNTERCLOCKWISE
-                                if seat == "self"
-                                else cv2.ROTATE_90_CLOCKWISE
-                            )
-                            patch = cv2.rotate(row[4:28, start : start + H], rotation)
-                        if is_cloth(patch, cloth) or not _occupied(row, start, H if index == side else W, patch):
-                            break
-                        cells.append((patch, index == side))
-                    current = _identify(cells)
-                    if seat == "left" and side == n - 1 and len(current) == n and current[-1].name == "?":
-                        # 上家行尾有时能看到厚侧面，宽度接近横牌。仅在横读失败时复核。
-                        upright = _identify([(row[:, side * W : (side + 1) * W], False)])[0]
-                        if upright.name != "?" and upright.confidence >= 0.98:
-                            current[-1] = upright
-                    self.cache[key] = (stamp, current)
-                tiles.extend(current)
-                if len(current) < 6:
+                force = verify[1] - i*6 if verify and verify[0] == seat else -1
+                row = _read_row(region, i, seat, cloth, self.cache.get(key), force)
+                updated[key] = row
+                tiles.extend(row.tiles)
+                if len(row.tiles) < 6:
                     break
             rivers[seat] = tiles
+        # 牌河变短、被遮挡时，未访问的行不再有效。
+        self.cache = updated
         return rivers
+
+
+@dataclass(frozen=True)
+class _Row:
+    stamp: np.ndarray
+    faces: tuple
+    tiles: tuple
+
+    def unchanged(self, stamp, force):
+        if 0 <= force < 6 or any(t.name == "?" for t in self.tiles):
+            return False
+        diff = cv2.absdiff(stamp, self.stamp)
+        peak = diff.max()
+        if not peak:
+            return True
+        return peak < 32 and diff.mean() < 1.6 and all(_clear(t) for t in self.tiles)
+
+
+def _clear(tile):
+    return tile.name != "?" and tile.confidence >= .88
+
+
+def _read_row(region, i, seat, cloth, previous, force):
+    row = region[i*H:(i+1)*H]
+    stamp = cv2.resize(row, (77, 16), interpolation=cv2.INTER_AREA)
+    if previous and previous.unchanged(stamp, force):
+        return previous
+    cells, side = cells_in(row, seat, cloth)
+    n = len(cells)
+    current = [None] * n
+    faces, changed = [], []
+    for j, (patch, horizontal) in enumerate(cells):
+        face = patch[2:-2, 2:-2]
+        if previous and j != force and j < len(previous.tiles):
+            old = previous.tiles[j]
+            if old.sideways == horizontal and _clear(old):
+                diff = cv2.absdiff(face, previous.faces[j])
+                if diff.max() < 36 and diff.mean() < 2.4:
+                    current[j] = old
+                    # 始终与最后实际分类的像素比较，避免小变化逐帧累积。
+                    faces.append(previous.faces[j])
+                    continue
+        faces.append(face.copy())
+        changed.append(j)
+    if changed:
+        for j, tile in zip(changed, _identify([cells[j] for j in changed])):
+            current[j] = tile
+        _recheck_edges(region, i, seat, current, side)
+    return _Row(stamp, tuple(faces), tuple(current))
+
+
+def _recheck_edges(region, i, seat, current, side):
+    n = len(current)
+    row = region[i*H:(i+1)*H]
+    if seat == "top" and 0 < i < ROWS - 1 and any(t.name == "?" for t in current):
+        dy = top_offset(row, n)
+        if dy:
+            shifted = region[i*H+dy:(i+1)*H+dy]
+            for j, tile in enumerate(current):
+                if tile.name == "?":
+                    _, patch = face_at(shifted, seat, j, side)
+                    alt = _identify([(patch, j == side)])[0]
+                    if alt.confidence >= .92 and alt.name != "?":
+                        current[j] = alt
+    if (seat == "left" and side is not None and side + 1 < n
+            and current[side].name == current[side+1].name == "?"):
+        # 末张高亮会把行宽撑大，误认为前面有横置牌。
+        # 只在横牌及紧随的一张都失败、整段直读都清晰时更改排列。
+        upright = _identify([(row[:, j*W:(j+1)*W], False) for j in range(side, n)])
+        if all(tile.name != "?" and tile.confidence >= .98 for tile in upright):
+            current[side:] = upright
+    if seat == "left" and n and side == n - 1 and current[-1].name == "?":
+        # 上家行尾有时能看到厚侧面，宽度接近横牌。仅在横读失败时复核。
+        upright = _identify([(row[:, side * W : (side + 1) * W], False)])[0]
+        if upright.name != "?" and upright.confidence >= 0.98:
+            current[-1] = upright

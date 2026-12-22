@@ -4,9 +4,11 @@ import ctypes as C
 import random
 import sys
 from ctypes import wintypes as W
-from math import hypot
 from pathlib import Path
-from time import sleep
+from time import perf_counter, sleep
+
+import idle_motion
+from pointer_profile import desktop_click, desktop_path
 
 import cv2
 import numpy as np
@@ -58,36 +60,39 @@ def _validate_point(x, y):
         raise Halt("点击点超出游戏画面")
 
 
-def _curve(start, end, bounds, speed=1.0):
-    """二次贝塞尔曲线，随机选择弯曲方向、弧度和用时。"""
-    dx, dy = end.x - start.x, end.y - start.y
-    distance = hypot(dx, dy)
-    if distance < 6:
-        return
+def client_padding(width, height):
+    # 较宽的客户端仍按宽度绘制牌桌，补足上下边距，点击时逆向扣除。
+    if width / height <= SIZE[0] / SIZE[1] + .055:
+        return 0
+    return max(0, round((width * SIZE[1] / SIZE[0] - height) / 2))
+
+
+def normalize_client(bgr):
+    h, w = bgr.shape[:2]
+    pad = client_padding(w, h)
+    if pad:
+        bgr = cv2.copyMakeBorder(bgr, pad, pad, 0, 0, cv2.BORDER_CONSTANT)
+    return cv2.resize(bgr, SIZE, interpolation=cv2.INTER_LINEAR)
+
+
+def client_point(bounds, x, y):
     left, top, width, height = bounds
-    along = random.uniform(0.35, 0.65)
-    bend = random.choice((-1, 1)) * random.uniform(0.10, 0.30)
-    cx = min(left + width - 1, max(left, start.x + along * dx - bend * dy))
-    cy = min(top + height - 1, max(top, start.y + along * dy + bend * dx))
-    duration = min(0.19, 0.06 + 0.16 * distance / width) * random.uniform(0.85, 1.1)
-    duration /= speed
-    steps = max(4, round(duration / 0.015))
-    for i in range(1, steps):
-        t = i / steps
-        t = t * t * (3 - 2 * t)  # 起步和接近目标时减速
-        s = 1 - t
-        x = s * s * start.x + 2 * s * t * cx + t * t * end.x
-        y = s * s * start.y + 2 * s * t * cy + t * t * end.y
-        yield W.POINT(round(x), round(y)), duration / steps
+    pad = client_padding(width, height)
+    px = round(x * width / SIZE[0])
+    py = round(y * (height + 2*pad) / SIZE[1]) - pad
+    if not (0 <= px < width and 0 <= py < height):
+        raise Halt("目标落在客户区外的补边")
+    return W.POINT(left + px, top + py)
 
 
-def click_plan(x, y, discard, random_mouse, *, urgent=False):
-    """在基准画面生成落点和时序，两个操作方式使用相同参数。"""
+def click_plan(x, y, discard, random_mouse, *, urgent=False, web=False):
+    """在基准画面生成落点和时序，网页使用独立的短等待。"""
     _validate_point(x, y)
     if urgent:
         return x, y, .012, .036, .008
     settle, hold, pause = (0.11, 0.08, 0.105) if discard else (0.055, 0.057, 0.055)
-    if y == 503 or (x, y) == (618, 414):
+    fast = y == 503 or (x, y) == (618, 414)
+    if fast:
         settle, hold, pause = 0.025, 0.04, 0.025
     elif discard and random_mouse:
         settle, hold, pause = 0.065, 0.06, 0.055
@@ -95,6 +100,8 @@ def click_plan(x, y, discard, random_mouse, *, urgent=False):
         radius = 7 if discard else 3
         x = random.randint(max(1, x - radius), min(SIZE[0] - 1, x + radius))
         y = random.randint(max(1, y - radius), min(SIZE[1] - 1, y + radius))
+        if not web and not fast:
+            return x, y, *desktop_click(discard, random)
         settle *= random.uniform(0.8, 1.4)
         hold *= random.uniform(0.8, 1.3)
         pause *= random.uniform(0.8, 1.3)
@@ -107,6 +114,7 @@ class Window:
     def __init__(self, stop=None, *, random_mouse=True):
         self.stop = stop
         self.random_mouse = random_mouse
+        self.next_idle = self.idle_origin = None
         self.u = u = C.WinDLL("user32", use_last_error=True)
         try:
             u.SetProcessDpiAwarenessContext(C.c_void_p(-4))
@@ -170,8 +178,8 @@ class Window:
         ):
             raise Halt("无法确定游戏可见区域")
         (w, h) = (r.right, r.bottom)
-        if w < 800 or h < 480 or abs(w / h - SIZE[0] / SIZE[1]) > 0.055:
-            raise Halt(f"目前支持约 16:10 的客户区，当前为 {w}×{h}")
+        if w < 800 or h < 480 or not SIZE[0] / SIZE[1] - .055 <= w / h <= 1.70:
+            raise Halt(f"请使用约 16:10 或 2560×1510 比例的客户区，当前为 {w}×{h}")
         return (p.x, p.y, w, h)
 
     def frame(self):
@@ -180,7 +188,7 @@ class Window:
         im = np.asarray(ImageGrab.grab((x, y, x + w, y + h), all_screens=True))
         if self.check() != self.bounds or im.shape[:2] != (h, w):
             raise Halt("截取时窗口位置发生变化")
-        return cv2.cvtColor(cv2.resize(im, SIZE, interpolation=cv2.INTER_LINEAR), cv2.COLOR_RGB2BGR)
+        return cv2.cvtColor(normalize_client(im), cv2.COLOR_RGB2BGR)
 
     def _check_target(self, p):
         if self.check() != self.bounds:
@@ -203,29 +211,54 @@ class Window:
         if not self.u.SetCursorPos(p.x, p.y):
             raise Halt("移动指针失败")
 
-    def move(self, x, y, settle=0.025):
+    def move(self, x, y, settle=0.025, *, returning=False, quick=False):
         _validate_point(x, y)
-        (l, t, w, h) = self.bounds
-        p = W.POINT(l + round(x * w / SIZE[0]), t + round(y * h / SIZE[1]))
+        self.next_idle = self.idle_origin = None
+        p = client_point(self.bounds, x, y)
         self._check_target(p)
         if self.random_mouse and self.urgent is not True:
-            speed = 1.8 if 495 <= y <= 509 or (x, y) == (792, 356) else 1.0
-            for point, delay in _curve(self._cursor(), p, self.bounds, speed):
+            deadline = perf_counter()
+            for px, py, delay in desktop_path(self._cursor(), p, self.bounds, random,
+                                               returning=returning, quick=quick):
+                point = W.POINT(px, py)
                 self._set_cursor(point)
-                sleep(delay)
+                deadline += delay
+                sleep(max(0, deadline - perf_counter()))
                 self._check_target(p)
                 self._check_cursor(point)
         self._set_cursor(p)
         sleep(settle)
         self._check_target(p)
         self._check_cursor(p)
+        if returning or (x, y) == (792, 356):
+            self.idle_origin = (x, y)
+            self.idle_bounds = self.bounds
+
+    def idle_motion(self, match, frame, t):
+        from buttons import buttons
+
+        def send(x, y):
+            if self.bounds != self.idle_bounds:
+                raise Halt("待机期间窗口位置发生变化")
+            dest = client_point(self.bounds, x, y)
+            self._check_target(dest)
+            self._check_cursor(client_point(self.bounds, *self.idle_origin))
+            if any(self.u.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4)):
+                raise ManualStop("用户按下鼠标，已停止")
+            self._set_cursor(dest)
+            self.idle_origin = (x, y)
+
+        idle_motion.advance(self, match, frame, t, self.idle_origin, buttons, send, web=False)
 
     def click(self, x, y, right=False, discard=False, *, notice=None, verify=None):
         u = self.u
         target = (x, y)
         x, y, settle, hold, pause = click_plan(x, y, discard, self.random_mouse,
                                                urgent=self.urgent is True)
-        self.move(x, y, settle)
+        if target[1] == 503:
+            self.move(x, y, settle, quick=True)
+        else:
+            self.move(x, y, settle)
         if verify is not None:
             before, cursor = self.bounds, self._cursor()
             fresh = self.frame()

@@ -1,0 +1,204 @@
+"""简繁体用字、网页缩放和局末按钮分流。仅使用本地生成的画面和模拟输入。"""
+
+from itertools import count
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+import buttons
+import end_text
+import rematch
+import vision
+from series import Match
+from tools.check_web import notification, stamp
+from web_window import WebWindow
+from window import Interrupted
+from test_turn_safety import board
+
+
+def blank():
+    return np.full((562, 918, 3), (60, 100, 30), np.uint8)
+
+
+def put(a, word, x, y, size, font="msyhbd.ttc", *, box=None, fg="white", bg=(38, 51, 72)):
+    im = Image.new("RGB", box or (size*len(word)+10, size+12), bg)
+    pos = im.width//2, im.height//2
+    ImageDraw.Draw(im).text(pos, word, fg, font=ImageFont.truetype(font, size), anchor="mm")
+    x, y = x-pos[0], y-pos[1]
+    a[y:y+im.height, x:x+im.width] = np.asarray(im)[:, :, ::-1]
+
+
+def scaled(a):
+    return cv2.resize(cv2.resize(a, (1152, 702)), (918, 562))
+
+
+def result(progress=True, confirm="確認", replay=True):
+    a = blank()
+    stamp(a, "view_record", 840, 76)
+    put(a, "終局", 457, 64, 27)
+    if progress:
+        a[200:212, 363:463] = (94, 207, 80)
+        put(a, "3/4", 512, 206, 14)
+    if replay:
+        put(a, "再來一場", 704, 497, 21, bg=(48, 89, 174), box=(120, 40))
+    put(a, confirm, 840, 497, 22, fg="#743622", bg=(248, 208, 97), box=(120, 40))
+    return scaled(a)
+
+
+class Traditional(TestCase):
+    def test_action_fonts_and_mixed_scripts(self):
+        labels = {
+            "吃": "chi", "碰": "pon", "杠": "kan", "槓": "kan", "加槓": "kan",
+            "暗槓": "kan", "明槓": "kan", "立直": "riichi", "和": "win", "和牌": "win",
+            "榮和": "win", "自摸": "win", "荣和": "win", "未知": "uncertain",
+        }
+        for font, size in (("msyhbd.ttc", 27), ("simkai.ttf", 24), ("simsun.ttc", 30)):
+            for title, key in labels.items():
+                with self.subTest(font=font, title=title):
+                    a = blank()
+                    put(a, "跳過", 620, 414, size, font)
+                    put(a, title, 483, 414, size, font)
+                    opts = buttons.buttons(scaled(a), include_pon=True)
+                    self.assertEqual(set(opts), {"skip", key})
+                    self.assertEqual(buttons.safe_to_skip(opts), key not in ("win", "uncertain"))
+
+    def test_avatar_and_name_do_not_form_an_extra_button(self):
+        a = blank()
+        put(a, "跳過", 620, 414, 28)
+        put(a, "吃", 483, 414, 28)
+        a[397:402, 200:214] = 230
+        a[426:431, 204:222] = 230
+        self.assertEqual(set(buttons.buttons(a, include_pon=True)), {"skip", "chi"})
+        put(a, "未知", 209, 414, 28)
+        self.assertFalse(buttons.safe_to_skip(buttons.buttons(a, include_pon=True)))
+
+    def test_blue_pon_requires_consistent_red_channel_readings(self):
+        crop = blank()[:50, :100].copy()
+        stamp(crop, "pon", 25, 6)
+        crop[:, :, :2] = (235, 165)
+        with patch("end_text._read", side_effect=[[("碰", .52)], [("碰", .95), ("碰", .93)]]):
+            self.assertEqual(buttons._word(crop), "pon")
+        with patch("end_text._read", side_effect=[[("碰", .52)], [("碰", .95), ("和", .93)]]):
+            self.assertIsNone(buttons._word(crop))
+
+    def test_win_vetoes_skip_with_multiple_calls(self):
+        a = blank()
+        for x, word in zip((620, 483, 346, 209), ("跳过", "碰", "槓", "榮和")):
+            put(a, word, x, 414, 28)
+        opts = buttons.buttons(scaled(a), include_pon=True)
+        self.assertEqual(set(opts), {"skip", "pon", "kan", "win"})
+        self.assertFalse(buttons.safe_to_skip(opts))
+
+    def test_round_end_and_final_confirmation_are_distinct(self):
+        for text in ("確認", "確定", "取消"):
+            a = blank()
+            put(a, text, 836, 497, 22, bg=(48, 89, 174), box=(122, 40))
+            self.assertEqual(vision.round_ok(scaled(a)), None if text == "取消" else (836, 497))
+            page = result(confirm=text)
+            self.assertTrue(vision.ending(page))
+            self.assertEqual(vision.yellow_confirm(page), text != "取消")
+            self.assertIsNone(vision.round_ok(page))
+
+    def test_dialog_requires_complete_glyphs_and_safe_context(self):
+        for label in ("確認", "確定", "繼續", "下一步"):
+            self.assertEqual(end_text.button(notification("對局結束", button=label)),
+                             (end_text.POPUP_OK, (459, 408)))
+        for label in ("確", "續", "取消"):
+            self.assertIsNone(end_text.button(notification("對局結束", button=label)))
+        for title in ("是否購買禮物", "是否離開", "是否退出對局", "選擇獎勵", "是否兌換物品",
+                      "是否放棄", "是否放棄獎勵", "無法辨識"):
+            self.assertIsNone(end_text.button(notification(title, button="確認")))
+
+    def test_traditional_rematch_requires_correct_mode(self):
+        for mode in ("修羅之戰·四人東", "修羅之戰·四人南", "修羅之戰·三人東"):
+            a = blank()
+            a[96:468, 170:748] = (54, 40, 25)
+            put(a, "再來一場", 459, 128, 23)
+            put(a, mode, 449, 265, 23)
+            put(a, "的匹配對局嗎？", 461, 301, 18)
+            put(a, "確認", 366, 413, 22, fg="#b34d10", bg=(250, 213, 91), box=(132, 42))
+            put(a, "取消", 550, 413, 22, bg=(62, 115, 185), box=(132, 42))
+            frame = scaled(a)
+            expected = (366, 413) if mode.endswith("四人東") else None
+            self.assertEqual(rematch.confirm(frame), expected)
+            if expected is None:
+                self.assertIsNone(end_text.button(frame))
+
+
+class Progress(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.stop = Event()
+        self.stop.wait = Mock(return_value=False)
+        self.page = Mock()
+        browser = SimpleNamespace(page=self.page, check=Mock())
+        self.w = WebWindow(browser, self.stop, random_mouse=False)
+        with patch("main.OUT", Path(tmp.name)):
+            self.m = Match(self.w, False, Mock())
+        self.w.match = self.m
+        self.m.seen = self.m.playing = True
+        self.m.last_board = self.m.zero
+        key = patch("web_window.emergency", return_value=False)
+        key.start()
+        self.addCleanup(key.stop)
+
+    def test_last_game_waits_for_progress_then_confirms_once(self):
+        page = result()
+        with patch("series.perf_counter", side_effect=count(0, .2)):
+            self.w.frame = Mock(side_effect=[result(False), result(False), page, page, page])
+            self.assertTrue(self.m._run_game(1, 1, self.stop, Mock()))
+        self.page.mouse.down.assert_called_once()
+        self.assertGreater(self.page.mouse.move.call_args_list[0].args[0], 1000)
+        self.assertFalse(self.m.requeued)
+
+    def test_timeout_after_completion_does_not_fail_game(self):
+        with patch("series.perf_counter", side_effect=count(0, .2)):
+            self.w.frame = Mock(side_effect=[result(False), result(False), Interrupted("取图超时")])
+            self.assertTrue(self.m._run_game(1, 1, self.stop, Mock()))
+        self.m.emit.assert_any_call("completed", 1)
+        self.page.mouse.down.assert_not_called()
+
+    def test_riichi_becoming_kan_never_presses(self):
+        frame = board()
+        put(frame, "跳過", 620, 414, 27)
+        put(frame, "杠", 483, 414, 27)
+        target = buttons.buttons(frame)["kan"]
+        self.w.frame = Mock(return_value=frame)
+        self.assertFalse(self.m.special("riichi", target))
+        self.page.mouse.down.assert_not_called()
+        self.assertTrue(self.m.special("kan", target))
+        self.page.mouse.down.assert_called_once()
+
+    def test_switch_already_set_during_motion(self):
+        frame = board()
+        self.w.frame = Mock(return_value=frame)
+        self.assertTrue(vision.switches(frame)[1])
+        self.assertFalse(self.w.click(19, 315, verify=lambda a: not vision.switches(a)[1]))
+        self.page.mouse.down.assert_not_called()
+
+    def test_more_games_replay_only(self):
+        page = result()
+        self.m.ended = True
+        self.w.frame = Mock(return_value=page)
+        self.m.settle(page, 1)
+        self.m.settle(page, 1.5)
+        self.page.mouse.down.assert_called_once()
+        self.assertLess(self.page.mouse.move.call_args_list[0].args[0], 930)
+        self.assertTrue(self.m.requeued)
+
+    def test_no_replay_does_not_exit_and_changed_progress_cancels(self):
+        self.m.ended = True
+        self.assertIsNone(end_text.button(result(replay=False)))
+        self.assertIsNone(end_text.progress_confirm(result(confirm="取消")))
+        self.assertIsNone(end_text.progress_confirm(result(False)))
+        self.w.frame = Mock(side_effect=[result(), result(False)])
+        self.m.finish_progress(result(), self.stop)
+        self.page.mouse.down.assert_not_called()

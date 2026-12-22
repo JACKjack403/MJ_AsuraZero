@@ -291,8 +291,11 @@ class RecoveryTests(unittest.TestCase):
             self.m.advance(a, 7, 6)
             self.m.advance(a, 8, 7)
             self.m.advance(board(), 9, 8)
+            self.assertTrue(self.m.wait_hint)
+            self.m.advance(board(), 9.2, 9)
         self.assertEqual(
-            [args[0] for args, _ in self.emit.call_args_list], ["attention", "recovered"]
+            [args[0] for args, _ in self.emit.call_args_list],
+            ["attention", "room", "log", "recovered"],
         )
 
     def test_browser_guard_still_applies_before_refresh(self):

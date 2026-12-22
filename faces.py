@@ -193,7 +193,34 @@ class FaceReader:
         center = cv2.blur(image, (3, 3))[9:-9, 6:-6].copy()
         self.patches.setdefault(name, []).append(center)
 
-    def _aligned(self, crop):
+    def _glare(self, crop, symbol):
+        # 反光会抹掉深色笔画，但红色相对绿色的色差通常仍在。
+        face = crop[5:-5, 3:-3]
+        if np.count_nonzero(face.min(axis=2) >= 240) < 35:
+            return "?"
+        red = cv2.inRange(cv2.subtract(face[:, :, 2], face[:, :, 1]), 26, 255)
+        if cv2.countNonZero(red) > 350:
+            x, y, w, h = cv2.boundingRect(red)
+            ink = red[y:y+h, x:x+w]
+            if (self.templates.choose(_vector(symbol), .87, .10) == "0s"
+                    and self.templates.choose(_vector(cv2.merge([ink, ink, np.zeros_like(ink)])),
+                                              .93, .12) == "0s"):
+                return "0s"
+        # 无色反光只在轮廓已有明确候选时复核。掩掉过曝区，仍须彩色原图匹配。
+        label = self.templates.choose(_vector(symbol), .90, .05)
+        if label not in self.patches or label.startswith("0"):
+            return "?"
+        area = cv2.blur(crop, (3, 3))[6:-6, 3:-3]
+        mask = (cv2.dilate(crop.min(axis=2), np.ones((3, 3), np.uint8))[9:-9, 6:-6] < 240)
+        if mask.mean() < .75:
+            return "?"
+        for ref in self.patches[label]:
+            scores = cv2.matchTemplate(area, ref, cv2.TM_CCOEFF_NORMED, mask=mask.astype(np.uint8))
+            if np.any(np.isfinite(scores) & (scores >= .94)):
+                return label
+        return "?"
+
+    def _aligned(self, crop, symbol):
         # 网页缩放会改变二值笔画的连通性。只对未确定的牌在原彩色图上
         # 搜索 ±3 像素，保留赤五颜色，并要求第一名明显优于其他牌种。
         area = cv2.blur(crop, (3, 3))[6:-6, 3:-3]
@@ -206,7 +233,13 @@ class FaceReader:
                 best, runner_up, label = score, best, name
             else:
                 runner_up = max(runner_up, score)
-        return label if best >= 0.91 and best - runner_up >= 0.045 else "?"
+        if best >= .91 and best - runner_up >= .045:
+            return label
+        # 一筒的大圆纹在个别牌位会被压扁。只对双色和轮廓同时远胜次选的一筒补读。
+        if (label == "1p" and best >= .90 and best - runner_up >= .25 and self.templates
+                and self.templates.choose(_vector(symbol), .92, .08) == "1p"):
+            return label
+        return self._glare(crop, symbol) if self.templates else "?"
 
     def read(self, crops: list[np.ndarray]) -> list[str]:
         result = []
@@ -217,7 +250,7 @@ class FaceReader:
                 continue
             guess = self.templates.choose(_vector(symbol), 0.955, 0.023) if self.templates else "?"
             if guess in (None, "?"):
-                fallback = self._aligned(crop)
+                fallback = self._aligned(crop, symbol)
                 if fallback == "?" and guess == "?":
                     fallback = _honor(symbol, self.fonts)
                 guess = fallback

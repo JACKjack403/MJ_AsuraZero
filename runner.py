@@ -56,9 +56,10 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
             if stop.is_set():
                 return
             w.check()
+            emit("room", None)
             emit("status", f"等待第 {position} 局 · 修罗之战")
             emit(
-                "log", "等待你已匹配的牌桌。" if position == 1 else "正在检查续局弹窗，等待下一桌。"
+                "log", "等待已进入的友人场或比赛场。" if position == 1 else "正在检查续局弹窗，等待下一桌。"
             )
             s = Match(w, record, emit, level)
             state.update(session=s, stage="playing" if position == 1 else "rematch")

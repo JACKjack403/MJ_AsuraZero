@@ -35,6 +35,7 @@ class Effects:
         self.clean = {}
         self.hidden = set()
         self.pending = {}
+        self.river_extent = {}
 
     def global_change(self, center):
         self.hidden.clear()
@@ -60,6 +61,9 @@ class Effects:
         if clean is not None:
             diff = cv2.absdiff(current, clean).max(axis=2)
             changed = (diff > 50).astype(np.uint8)
+            if name in self.river_extent:
+                # 对手收手时可能只有远端空桌布发生变化。只检查已有牌及下一落牌行。
+                changed[self.river_extent[name]:] = 0
             if cv2.countNonZero(changed) >= 24:
                 # 高饱和桌布在末张被鸣走后重新露出，不应判作新的强光。
                 mean, spread = cv2.meanStdDev(clean[-8:])

@@ -14,13 +14,18 @@ from action_recovery import recover_special, remaining_tags
 import discard_priority
 from strategy import LEVELS, ORIGINAL, CALL_LEVELS
 from tactics import Tactics
-from turn_guard import Discard
+from play_input import GameInput
+from pointer_profile import think_delay
+from play_read import drawn_frame
+from turn_guard import Discard, align_hover
 from countdown import Countdown
 from diagnostics import background_error
 
 # 从上次观察起预留移动、网页复核、按键和网络时间，不依赖长考时间。
 _DISCARD_BUDGET = 1.15
 _EARLIEST_CLICK = 0.50
+_ACTIONS = {"chi": "吃", "pon": "碰", "kan": "杠", "riichi": "立直", "win": "和牌",
+            "skip": "跳过", "uncertain": "未识别按钮"}
 
 
 class Session:
@@ -30,6 +35,7 @@ class Session:
         self.level = level
         self.tactics = None if level == ORIGINAL else Tactics(level)
         self.w = w
+        self.actions = GameInput(w)
         self.emit = emit or (lambda *args: None)
         self.record = record
         self.folder = OUT / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
@@ -46,6 +52,8 @@ class Session:
         self.selection_progress = None
         self.selection_retry_at = 0
         self.exchange_active = False
+        self.exchange_issue = None
+        self.shown_count = None
         self.exchange_submitted = False
         self.round_closed = False
         self.grab = 0
@@ -64,6 +72,7 @@ class Session:
         self.missing_switches = None
         self.switched = False
         self.last_skip = -10
+        self.prompt_options = ()
         self.forecast = None
         self.discarded = frozenset()
         self.reset()
@@ -91,6 +100,9 @@ class Session:
         self.declared = []
         self.last_special = -10
         self.gone = 0
+        self.holding_riichi = self.holding_light = False
+        self.last_light = None
+        self.move_after = None
         self.kan_size = 0
         self.prompt_misses = 0
         self.riichi_choice = None
@@ -135,6 +147,9 @@ class Session:
         self.clear_forecast(new_round=True)
         self.reset()
         self.exchange_active = True
+        self.prompt_options = ()
+        self.shown_count = None
+        self.exchange_issue = None
         self.exchange_submitted = False
         self.round_closed = False
         self.playing = self.riichi_active = False
@@ -150,47 +165,89 @@ class Session:
         self.index += 1
         self.log("round_start", self.index)
 
+    def report_count(self, count):
+        if count is not None and count != self.shown_count:
+            self.shown_count = count
+            self.exchange_issue = None
+            self.log("exchange_count", count)
+
     def confirm(self):
         if getattr(self.w, "web_mode", False) is True:
             # 网页在移动到确认按钮后取新帧。未选满或已经提交时不点击。
-            submitted = self.w.click(618, 414, exchange=True)
-            self.w.move(792, 356)
+            submitted = self.actions.press(618, 414, exchange=True)
+            self.actions.rest()
             if not submitted:
+                self.exchange_blocked(None, "尚未复核到选满三张和可用的确认按钮")
                 return
-        else:
-            self.act(618, 414)
+        elif not self.act(618, 414, verify=lambda a: self.on_table(a) and v.selected(a)
+                          and not v.exchange_waiting(a)):
+            self.exchange_blocked(None, "换牌确认条件已变化")
+            return
+        self.report_count(3)
+        self.exchange_issue = None
         self.log("confirm", round(now() - self.last_exchange, 3))
         self.last_confirm = now()
         self.playing = True
         self.frozen_until = now() + 0.55
 
+    def exchange_blocked(self, a, reason):
+        if self.exchange_issue != reason:
+            self.log("exchange_blocked", reason)
+            if self.exchange_issue is None and a is not None:
+                self.snapshot(a, "exchange_blocked")
+            self.exchange_issue = reason
+
     def swap(self, a, t):
+        if t - self.last_confirm <= .65:
+            return
         if v.selected(a):
-            if t - self.last_confirm > 0.65:
-                self.confirm()
+            self.confirm()
             return
         if t - self.select_at < (0.14 if self.urgent else 0.23):
             return
-        tags = v.recommended(a)
-        if tags and len(self.tags) < 3:
+        count = v.exchange_count(a)
+        if count is None:
+            self.exchange_blocked(a, "未读清已选张数")
+            return
+        self.report_count(count)
+        if count == 3:
+            self.exchange_blocked(a, "已选三张，未识别到可用的确认按钮")
+            return
+        if count == 0 and len(self.tags) < 3:
+            tags = v.recommended(a)
+            # 混天、魂天能独立读全手牌时，不必等齐三个推荐标记。
+            if self.tactics and (not self.urgent or not tags):
+                tags = self.tactics.swap(a, tags)
+            if not tags:
+                self.exchange_blocked(a, "推荐标记不足，未能确定换牌方案")
+                return
             self.tags = tags
-            if self.tactics and not self.urgent:
-                self.tags = self.tactics.swap(a, tags)
             self.selection_tries = 0
             self.snapshot(a, "exchange")
         if not self.tags:
             self.tags = remaining_tags(a, ())
+            if not self.tags and count and self.level in CALL_LEVELS:
+                # 中途接手时，已选的未必是推荐牌。保留抬起的牌，只补足余数。
+                raised = v.exchange_raised(a)
+                if raised is not None and len(raised) == count:
+                    remaining = [x for x in v.SLOTS if x not in raised and v.tagged(a, x)]
+                    if 3 - count <= len(remaining) <= 3:
+                        self.tags = remaining[:3-count]
             if not self.tags:
+                self.exchange_blocked(a, f"已选 {count} 张，剩余推荐标记不符")
                 return
             self.log("exchange_resume", self.tags)
         if self.tactics and self.tactics.custom_swap:
             # 选中后牌会上移。只重试仍在原位置且牌面未变的牌。
             pending = self.tactics.pending(a, self.tags)
-            if v.exchange_count(a) != 3 - len(pending):
-                return
+            if count:
+                raised = v.exchange_raised(a)
+                if raised is not None and len(raised) == count:
+                    pending = [x for x in pending if all(abs(x-y) > 4 for y in raised)]
         else:
             pending = remaining_tags(a, self.tags)
-        if not pending:
+        if len(pending) != 3 - count:
+            self.exchange_blocked(a, f"已选 {count} 张，待选位置复核不符")
             return
         if tuple(pending) != self.selection_progress:
             self.selection_progress = tuple(pending)
@@ -202,27 +259,40 @@ class Session:
             self.selection_tries = 0
         self.selection_tries += 1
         self.selection_retry_at = t + (.45 if self.urgent else .85)
-        for x in pending:
-            def still_available(frame, slot=x):
+        for expected, x in enumerate(pending, start=count):
+            failure = None
+
+            def still_available(frame, slot=x, before=expected):
+                nonlocal failure
                 if not (self.on_table(frame) and v.exchange(frame)) or v.exchange_waiting(frame):
                     return False
-                if v.exchange_count(frame) not in (0, 1, 2):
+                actual = v.exchange_count(frame, hover=slot)
+                self.report_count(actual)
+                if actual != before:
+                    failure = (frame, f"预计已选 {before} 张，复读 {actual} 张" if actual is not None
+                               else "移动后未读清已选张数")
                     return False
                 if self.tactics and self.tactics.custom_swap:
-                    # 鼠标悬停时上移，选中状态按点击前后计数和下一帧落下的牌复核。
-                    return slot in self.tactics.custom_swap
-                return v.tagged(frame, slot)
+                    valid = bool(self.tactics.pending(align_hover(frame, slot), [slot]))
+                else:
+                    valid = v.tagged(frame, slot, hover=True)
+                if not valid:
+                    failure = (frame, "移动后未能核实目标牌或推荐标记")
+                return valid
 
-            if not self.w.click(x, 503, verify=still_available):
-                self.w.move(792, 356)
+            if not self.actions.press(x, 503, verify=still_available):
+                self.actions.rest()
                 self.log("exchange_changed", x)
+                if failure:
+                    self.exchange_blocked(*failure)
                 return
+            self.log("exchange_click", expected + 1)
         self.select_at = now()
         self.log("select", pending)
         if getattr(self.w, "web_mode", False) is True:
             self.confirm()
             return
-        self.w.move(792, 356, settle=0.012)
+        self.actions.rest(settle=0.012)
         b = self.w.frame()
         self.snapshot(b, "selected")
         if self.on_table(b) and v.selected(b):
@@ -233,6 +303,21 @@ class Session:
 
     def verify_table(self, a):
         return v.all_cpu(a)
+
+    def report_options(self, opts, frame):
+        keys = tuple(k for k in _ACTIONS if k in opts)
+        if keys == self.prompt_options:
+            return
+        self.prompt_options = keys
+        if not keys:
+            return
+        message = "识别到" + "、".join(_ACTIONS[k] for k in keys)
+        blocked = "win" not in opts and ("uncertain" in opts or keys == ("skip",))
+        if blocked:
+            message += "，其他选项未读清，暂不跳过"
+        self.log("options", message)
+        if blocked:
+            self.snapshot(frame, "call_uncertain")
 
     def log(self, name, info="", action=False):
         if name != "countdown":
@@ -249,12 +334,28 @@ class Session:
         with open(self.folder / "events.csv", "a", encoding="utf-8", newline="") as f:
             csv.writer(f).writerow(row)
         print(*row, flush=True)
+        if name == "options":
+            self.emit("log", info)
+        elif name == "exchange_click":
+            self.emit("log", f"换牌已点击第 {info}/3 张")
+        elif name == "exchange_count":
+            self.emit("log", f"牌桌显示已选 {info}/3 张")
+        elif name == "call_pending":
+            self.emit("log", f"{info}，正在复读，暂不跳过")
+        elif name in ("call", "pon"):
+            self.emit("log", "已点击" + _ACTIONS[info[0] if name == "call" else "pon"])
+        elif name == "skip":
+            self.emit("log", "已点击跳过" + (f"（{info}）" if info else ""))
+        elif name == "skip_cancelled":
+            self.emit("log", f"已取消跳过，{info}")
+        elif name == "call_cancelled":
+            self.emit("log", f"已取消鸣牌，{info}")
         if name == "cleared":
             self.emit("latency", float(info))
             self.emit("log", f"已出牌，用时 {float(info):.2f} 秒")
             return
         if name == "confirm":
-            self.emit("log", f"推荐换牌已确认，用时 {float(info):.2f} 秒")
+            self.emit("log", f"换牌已确认，用时 {float(info):.2f} 秒")
             self.emit("status", f"第 {self.index} 小局进行中")
             return
         if name == "toggles":
@@ -280,27 +381,28 @@ class Session:
 
     def snapshot(self, a, name="frame"):
         if self.record:
-            save(self.folder / f"{now() - self.zero:07.2f}_{name}.jpg", a)
+            ext = "png" if name in ("exchange_blocked", "call_uncertain") else "jpg"
+            save(self.folder / f"{now() - self.zero:07.2f}_{name}.{ext}", a)
             self.shot_at = now()
             return
 
-    def act(self, x, y):
-        self.w.click(int(x), int(y))
-        self.w.move(792, 356)
+    def act(self, x, y, *, verify):
+        return self.actions.act(x, y, verify=verify)
 
-    def skip(self, target, *, right=False):
+    def skip(self, target, *, right=False, check_offer=None):
         def verify(frame):
             if not self.on_table(frame) or v.exchange(frame):
                 return False
             opts = buttons(frame, include_pon=True)
+            if self.prompt_options and set(opts) != set(self.prompt_options):
+                return False
             return safe_to_skip(opts) and all(
                 abs(x-y) <= 6 for x, y in zip(target, opts["skip"])
-            )
+            ) and (check_offer is None or check_offer(frame, opts))
 
-        accepted = self.w.click(*target, right=right, verify=verify)
-        self.w.move(792, 356)
+        accepted = self.actions.skip(target, verify, right)
         if not accepted:
-            self.log("skip_cancelled", "按钮变化或出现和牌")
+            self.log("skip_cancelled", "复核时按钮或牌面变化、未读清或出现和牌")
         return accepted
 
     def win(self, target):
@@ -310,10 +412,10 @@ class Session:
             fresh = buttons(frame, include_pon=True).get("win")
             return fresh is not None and all(abs(x-y) <= 6 for x, y in zip(fresh, target))
 
-        if self.w.click(*target, verify=verify):
+        if self.actions.press(*target, verify=verify):
             self.last_special = now()
             self.log("win", target, self.turn is not None)
-        self.w.move(792, 356)
+        self.actions.rest()
 
     def click_discard(self, xs, pick):
         if self.tactics:
@@ -326,23 +428,22 @@ class Session:
             self.pick = None
             return False
         plan = Discard(tuple(xs), tuple(hand), pick, bool(self.declared))
-        started = now()
-        checked = None
+        def blocked(frame):
+            if now() - self.shot_at > 1:
+                self.snapshot(frame, "discard_blocked")
 
-        def verify(frame):
-            nonlocal checked
-            checked = now()
-            return self.on_table(frame) and plan.matches(frame)
-
-        if not self.w.click(pick, 502, discard=True, verify=verify):
-            self.w.move(792, 356)
-            self.log("discard_cancelled", "目标牌或回合变化")
+        receipt = self.actions.discard(plan, self.on_table, blocked)
+        started, checked = receipt.started, receipt.checked
+        if not receipt.accepted:
+            self.actions.rest(after=pick)
+            reason = receipt.reason
+            self.log("discard_cancelled", reason)
             if self.clicked is None and not self.declared:
                 self.pick = self.discard_plan = self.retry_plan = None
                 if self.tactics:
                     self.tactics.reset_turn()
             return False
-        self.clicked = now()
+        self.clicked = receipt.finished
         self.pending_discard = plan
         self.log("timing_ms", {
             "capture": round(self.grab * 1000, 1),
@@ -352,7 +453,7 @@ class Session:
             "urgent": self.urgent,
         })
         self.clear_forecast()
-        self.w.move(792, 356)
+        self.actions.rest(after=pick)
         return True
 
     def finish_turn(self, frame=None, *, verified=None):
@@ -398,22 +499,42 @@ class Session:
 
     def pick_random(self, a, xs):
         early = _EARLIEST_CLICK - (now() - self.first)
-        if early > 0 and not self.urgent:
+        if early > 0 and not self.urgent and self.move_after is None:
             sleep(early)
         if self.tactics:
             return self.tactics.choose(self, xs)
         return self.original_pick(a, xs)
 
+    def special(self, kind, target):
+        def verify(frame):
+            if not self.on_table(frame) or not v.own(frame) or v.exchange(frame):
+                return False
+            opts = buttons(frame, include_pon=True)
+            return (kind in opts and not {"win", "uncertain", "chi", "pon"}.intersection(opts)
+                    and max(abs(x-y) for x, y in zip(target, opts[kind])) <= 6)
+
+        if self.act(*target, verify=verify):
+            return True
+        if self.tactics:
+            self.tactics.kan = None
+            if not self.declared:
+                self.tactics.reset_turn()
+        self.log("special_cancelled", kind)
+        return False
+
     def declare(self, a, t, opts):
         if self.riichi_choice is not None and v.action_ok(a) and (not self.riichi_confirmed):
-            self.act(618, 414)
+            if not self.act(618, 414, verify=lambda frame: self.on_table(frame) and v.own(frame)
+                            and v.action_ok(frame) and not buttons(frame, include_pon=True)):
+                return
             self.riichi_confirmed = True
             self.log("riichi_ok", "", True)
             return
         if t - self.last_special < 0.15:
             return
         if "riichi" in opts and t - self.last_special > 0.48 and (self.special_tries < 3):
-            self.act(*opts["riichi"])
+            if not self.special("riichi", opts["riichi"]):
+                return
             self.special_tries += 1
             self.last_special = now()
             return
@@ -443,7 +564,8 @@ class Session:
                     if self.finished_clicks >= 5:
                         raise Halt("终局确认无响应")
                     self.snapshot(a, "finish")
-                    self.act(833, 496)
+                    if not self.act(833, 496, verify=v.final_ok):
+                        return
                     self.finished = True
                     self.playing = False
                     self.clear_forecast(new_round=True)
@@ -456,7 +578,12 @@ class Session:
             target = v.round_ok(a)
             if target and t - self.settled_at > 0.9:
                 self.snapshot(a, "round_end")
-                self.act(*target)
+                def still_round(frame):
+                    fresh = v.round_ok(frame)
+                    return fresh and max(abs(x-y) for x, y in zip(target, fresh)) <= 6
+
+                if not self.act(*target, verify=still_round):
+                    return
                 self.log("round_ok", target)
                 self.playing = False
                 self.finish_turn()
@@ -486,6 +613,26 @@ class Session:
             self.missing_switches = None
             return
         own = v.own(a)
+        # 接入手动立直选牌或复核期间界面已切换。不能把暗牌当成普通手牌，
+        # 也不能把外部开启的选牌界面当作已执行的立直。
+        if not self.declared and v.choosing_discard(a):
+            if self.turn is not None:
+                self.finish_turn()
+            return
+        if own or (self.turn is not None and self.clicked is None):
+            a = drawn_frame(a)
+        # 回合灯的脉冲与立直特效都可能形成连续暗帧，只保持已有巡次。
+        self.holding_riichi = self.holding_light = False
+        if own:
+            self.last_light = t
+        elif self.turn is not None and a is not None and layout(a):
+            options = buttons(a, include_pon=True)
+            self.holding_riichi = "riichi" in options
+            self.holding_light = (not options and self.clicked is None and self.last_light is not None
+                                  and t - self.last_light <= .36)
+            if self.holding_riichi or self.holding_light:
+                self.gone = 0
+                return
         if own:
             self.read_clock(a, t, "discard")
         elif self.timer.phase != "call":
@@ -508,8 +655,17 @@ class Session:
                 raise Halt("开关状态未更新")
             self.last_switch = now()
             for i in missing:
-                self.w.click(19, (284, 315, 345)[i])
-            self.w.move(792, 356)
+                def needs_switch(frame, index=i):
+                    if not self.on_table(frame) or v.exchange(frame):
+                        return False
+                    state = v.switches(frame)[index]
+                    return state is not None and state != desired[index]
+
+                if not self.actions.press(19, (284, 315, 345)[i], verify=needs_switch):
+                    self.actions.rest()
+                    self.log("switch_changed", i)
+                    return
+            self.actions.rest()
             self.log("toggles", status)
             self.snapshot(a, "switch")
             return
@@ -536,24 +692,36 @@ class Session:
                 if pending and not verified and self.verify_since is None:
                     self.verify_since = t
                 # 仅复用后续自然帧，不阻塞和牌、鸣牌或下一巡。
-                if (not pending or verified or self.gone >= 4 or t - self.verify_since >= .65
+                if (not pending or verified or (self.gone >= 4 and t - self.verify_since >= .35)
+                        or t - self.verify_since >= .65
                         or buttons(a, include_pon=True)):
                     self.finish_turn(a, verified=verified)
             if self.tactics:
                 self.tactics.response(self, a, t, status)
-            elif not layout(a) and t - self.last_skip > 0.75 and (not status[2]):
-                opts = buttons(a)
-                if "skip" in opts and "win" not in opts:
+            elif t - self.last_skip > 0.75 and t - self.last_special > .3:
+                opts = buttons(a, include_pon=True)
+                self.report_options(opts, a)
+                if "win" in opts:
+                    self.win(opts["win"])
+                elif status[2] is False and safe_to_skip(opts) and not layout(a):
                     if self.skip(opts["skip"], right=True):
                         self.last_skip = now()
                         self.log("skip")
             return
         if self.verify_since is not None:
+            # 出牌动画中灯会短暂复亮。没有新摸牌和提示时，沿用原复核期限，
+            # 不提前丢弃待确认的牌，也不在动画期间重新下发出牌。
+            if (self.pending_discard and t - self.verify_since < .65 and not layout(a)
+                    and not buttons(a, include_pon=True)):
+                return
             self.finish_turn()
             self.read_clock(a, t, "discard")
         self.gone = 0
+        if self.tactics:
+            self.tactics.clear_prompt()
         xs = self.tactics.layout(a) if self.tactics else layout(a)
         opts = buttons(a, include_pon=True) if self.level in CALL_LEVELS else buttons(a)
+        self.report_options(opts, a)
         if "win" in opts:
             if t - self.last_special >= .3:
                 self.win(opts["win"])
@@ -581,6 +749,8 @@ class Session:
             return
         if self.turn is None:
             self.turn = t
+            if self.w.random_mouse is True:
+                self.move_after = t + think_delay(web=getattr(self.w, "web_mode", False) is True)
             self.first = prev
             self.snapshot(a, "draw")
         if self.declared:
@@ -605,7 +775,8 @@ class Session:
                     elif key == "kan":
                         self.clear_forecast()
                     self.snapshot(a, key)
-                    self.act(*opts[key])
+                    if not self.special(key, opts[key]):
+                        return
                     self.special_tries += 1
                     if key in ("kan", "riichi") and self.special_started is None:
                         self.special_started = t
@@ -644,8 +815,12 @@ class Session:
             return
         if self.clicked is not None and (t - self.clicked < 0.32 or self.attempts >= 4):
             return
-        if not self.urgent and t - self.turn < 0.28 and now() - self.first < _DISCARD_BUDGET:
-            return
+        if not self.urgent and not self.attempts:
+            if self.move_after is not None:
+                if t < self.move_after:
+                    return
+            elif t - self.turn < .28 and now() - self.first < _DISCARD_BUDGET:
+                return
         if self.attempts and self.pick not in xs:
             return
         if self.pick not in xs:

@@ -148,8 +148,8 @@ class Integration(TestCase):
         self.patch(patch.object(main.v, "switches", return_value=[True, True, False, False]))
         self.own = self.patch(patch.object(main.v, "own", return_value=True))
         self.xs = list(range(100, 730, 45))
-        self.layout = self.patch(patch("tactics.layout", return_value=self.xs))
-        self.read = self.patch(patch("tactics._read", return_value=tuple(ORPHANS)))
+        self.layout = self.patch(patch("play_read.layout", return_value=self.xs))
+        self.read = self.patch(patch("play_read.hand", return_value=tuple(ORPHANS)))
         self.buttons = self.patch(patch.object(main, "buttons", return_value={}))
 
     def test_panel_to_match(self):
@@ -207,7 +207,7 @@ class Integration(TestCase):
             main.v.switches.return_value = [True, True, level in ai.CALL_LEVELS, False]
             self.w.reset_mock()
             s.step(None, 10, 9.9)
-            self.w.click.assert_called_once_with(19, 345)
+            self.w.click.assert_called_once_with(19, 345, verify=ANY)
 
     def test_kan_commit_after_replacement_draw(self):
         self.read.return_value = tuple(KAN)
@@ -215,7 +215,7 @@ class Integration(TestCase):
         self.s.step(None, 10, 9.9)
         self.s.step(None, 10.2, 10)
         self.assertFalse(self.s.tactics.shown)
-        self.w.click.assert_called_once_with(400, 410)
+        self.w.click.assert_called_once_with(400, 410, verify=ANY)
         self.buttons.return_value = {}
         self.layout.return_value = self.xs[:11]
         self.s.step(None, main.now() + 1, 10.2)
@@ -244,9 +244,9 @@ class Integration(TestCase):
         self.own.return_value = False
         self.layout.return_value = self.xs[:13]
         self.read.return_value = tuple(PON)
-        with patch("tactics.buttons", return_value={"skip": (600, 410), "pon": (470, 410)}):
+        with patch("play_read.buttons", return_value={"skip": (600, 410), "pon": (470, 410)}):
             self.s.step(None, 10, 9.9)
-        self.w.click.assert_called_once_with(470, 410)
+        self.w.click.assert_called_once_with(470, 410, verify=ANY)
         self.own.return_value = True
         self.layout.return_value = self.xs[:11]
         self.read.return_value = tuple(x for x in PON if x != "5z")

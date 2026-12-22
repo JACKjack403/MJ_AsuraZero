@@ -2,12 +2,14 @@
 
 from ctypes.wintypes import POINT
 import random
+from math import hypot
 from time import monotonic
 
 import cv2
 import numpy as np
 
 import end_text
+import idle_motion
 import rematch
 import vision as v
 from buttons import buttons, safe_to_skip
@@ -15,12 +17,35 @@ from action_recovery import BACK
 from room import score
 from strategy import CALL_LEVELS
 from web_session import VIEW, decode_view, emergency
-from window import SIZE, Halt, Interrupted, SceneChanged, _curve, _validate_point, click_plan
+from window import SIZE, Halt, Interrupted, SceneChanged, _validate_point, click_plan
 
 # 用实测牌面上沿 y=593 对齐读牌模板 (约 y=468)，鼠标走相反映射。
 TOP = 9
 HEIGHT = VIEW[1] - 2 * TOP
 BOUNDS = (0, TOP, VIEW[0], HEIGHT)
+
+
+def _curve(start, end, bounds, speed=1.0):
+    """二次贝塞尔曲线，随机选择弯曲方向、弧度和用时。"""
+    dx, dy = end.x - start.x, end.y - start.y
+    distance = hypot(dx, dy)
+    if distance < 6:
+        return
+    left, top, width, height = bounds
+    along = random.uniform(0.35, 0.65)
+    bend = random.choice((-1, 1)) * random.uniform(0.10, 0.30)
+    cx = min(left + width - 1, max(left, start.x + along * dx - bend * dy))
+    cy = min(top + height - 1, max(top, start.y + along * dy + bend * dx))
+    duration = min(0.19, 0.06 + 0.16 * distance / width) * random.uniform(0.85, 1.1)
+    duration /= speed
+    steps = min(10, max(4, round(duration / 0.019)))
+    for i in range(1, steps):
+        t = i / steps
+        t = t * t * (3 - 2 * t)  # 起步和接近目标时减速
+        s = 1 - t
+        x = s * s * start.x + 2 * s * t * cx + t * t * end.x
+        y = s * s * start.y + 2 * s * t * cy + t * t * end.y
+        yield POINT(round(x), round(y)), duration / steps
 
 
 def point(x, y):
@@ -50,6 +75,8 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     if match.ended or (match.awaiting_next and not match.seen):
         if discard or right:
             return False
+        if getattr(match, "finishing", False):
+            return match.ended and verify is not None and _near(target, end_text.progress_confirm(frame))
         check = rematch.inspect(frame)
         if check.foreground:
             return _near(target, check.point)
@@ -111,7 +138,8 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
         if call or tactics.kan:
             expected = call.kind if call else "kan"
             return "win" not in opts and _near(target, opts.get(expected))
-    return any(_near(target, p) for p in opts.values())
+    # 普通立直、杠等必须由发起者核对原动作，单凭坐标重合不能授权。
+    return verify is not None and any(_near(target, p) for p in opts.values())
 
 
 class WebWindow:
@@ -220,51 +248,27 @@ class WebWindow:
             if self.urgent:
                 speed = 5.0
             for pt, delay in _curve(self.pos, dest, BOUNDS, speed):
-                self._send(pt)
                 deadline += delay
+                if monotonic() > deadline + delay:
+                    continue  # 浏览器阻塞时跳过到期的中间点，终点始终发送。
+                self._send(pt)
                 # 浏览器已花在移动上的时间从等待中扣除。
                 self._wait(deadline - monotonic())
         self._send(dest)
         self._wait(settle)
 
     def idle_motion(self, frame, t):
-        """用本轮已经核验的画面，偶尔短距离移动。没有后台定时器、截图或点击。"""
-        m = self.match
-        if (
-            not self.random_mouse or not m or not m.seen or not m.playing
-            or m.last_board != t or m.turn is not None or t < m.frozen_until
-            or m.ended or m.awaiting_next or m.recovering is not None
-            or m.animation_since is not None or m.notice or m.wait_hint
-            or v.own(frame) or v.exchange(frame)
-        ):
-            self.next_idle = None
-            return
-        now = monotonic()
-        if self.next_idle is None:
-            self.next_idle = now + random.uniform(1.6, 5.5)
-        if now < self.next_idle:
-            return
-        self.next_idle = None
-        if m.tactics and (
-            m.tactics.prompt_since is not None or m.tactics.pending_call
-            or m.tactics.pending_pon or m.tactics.kan
-        ):
-            return
-        if end_text.dialog_bounds(frame) or buttons(frame, include_pon=True):
-            return
-        # 右侧桌面，避开手牌、头像、开关和操作按钮。偶尔原地多停一会儿。
-        if random.random() < 0.22:
-            return
-        x, y = random.randint(644, 772), random.randint(246, 351)
-        self.move(x, y, settle=0)
-        self.next_idle = monotonic() + random.uniform(1.1, 6.5)
+        origin = (round(self.pos.x * SIZE[0] / VIEW[0]),
+                  round((self.pos.y - TOP) * SIZE[1] / HEIGHT))
+        idle_motion.advance(self, self.match, frame, t, origin, buttons,
+                            lambda x, y: self._send(point(x, y)), web=True)
 
     def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
         target = (int(x), int(y))
         if not self.match or not (self.match.seen or self.match.awaiting_next):
             raise Halt("未确认修罗对局，禁止点击")
         px, py, settle, hold, pause = click_plan(*target, discard, self.random_mouse,
-                                                 urgent=self.urgent)
+                                                 urgent=self.urgent, web=True)
         self.move(px, py, settle)
         fresh = self.frame()
         if exchange and (
@@ -287,7 +291,8 @@ class WebWindow:
                     and v.scene_moved(getattr(self.match, "scene", None), v.scene_sample(fresh))
                 ):
                     raise SceneChanged("画面切换，取消待执行操作")
-            if verify is not None and self.match.on_table(fresh):
+            if verify is not None and (self.match.on_table(fresh) or self.match.ended
+                                       or self.match.awaiting_next):
                 return False
             raise Halt("网页目标已变化，已取消本次点击并停止。请检查牌桌")
         self.check()

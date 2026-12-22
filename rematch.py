@@ -73,12 +73,29 @@ def _active_button(frame, x, y, question):
     return (active, detail)
 
 
+def _text_check(frame, fallback):
+    """传统字形与样本不同时，要求完整的四人东续局询问和可用的黄色确认。"""
+    import end_text
+
+    bounds = end_text.dialog_bounds(frame)
+    if not bounds:
+        return fallback
+    result = end_text.dialog_button(frame, bounds, rematch_only=True)
+    if not result or result[0] != end_text.POPUP_OK:
+        return fallback
+    x, y = result[1]
+    l, t, r, b = _REGIONS["question"]
+    active, detail = _active_button(frame, x, y, frame[t:b, l:r])
+    return Check((x, y) if active else None, f"text {detail}", True)
+
+
 def inspect(frame):
     """先核验前景。已认出续局标题时，禁止回退到被遮住的结算按钮。"""
     for key, minimum in (("title", 0.82), ("mode", 0.83), ("east", 0.82), ("question", 0.8)):
         (score, dx, dy) = _locate(frame, key)
         if score < minimum:
-            return Check(None, f"{key}={score:.3f}", key != "title")
+            check = Check(None, f"{key}={score:.3f}", key != "title")
+            return _text_check(frame, check) if key != "title" or score > .50 else check
         if key == "mode":
             mode_shift = (dx, dy)
         if key == "east" and (abs(dx - mode_shift[0]) > 4 or abs(dy - mode_shift[1]) > 3):
@@ -90,7 +107,7 @@ def inspect(frame):
     match = cv2.matchTemplate(_gray(strip), _features()["ok"], cv2.TM_CCOEFF_NORMED)
     (_, best, _, (left, top)) = cv2.minMaxLoc(match)
     if best < 0.8:
-        return Check(None, f"ok={best:.3f}", True)
+        return _text_check(frame, Check(None, f"ok={best:.3f}", True))
     match[:, max(0, left - 32) : left + 33] = 0
     if match.max() >= 0.8:
         return Check(None, "multiple_ok", True)

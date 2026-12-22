@@ -11,7 +11,7 @@ BACK = (689, 427)
 
 def _can_back(frame):
     return (vision.own(frame) and not vision.exchange(frame)
-            and score(frame, "bright_return", 663, 405) > .8
+            and vision.choosing_discard(frame)
             and not vision.action_ok(frame) and not buttons(frame, include_pon=True))
 
 
@@ -37,10 +37,9 @@ def recover_special(s, frame, t, kind, opts):
         s.ordinary_layout = None
         if ((s.riichi_attempts >= 3 or not bright_tiles(frame, s.declared))
                 and t - s.last_special > .4):
-            if s.w.click(*BACK, verify=lambda a: s.on_table(a) and _can_back(a)):
+            if s.act(*BACK, verify=lambda a: s.on_table(a) and _can_back(a)):
                 s.last_special = t
                 s.log("special_back", kind)
-            s.w.move(792, 356)
             return True
     if opts or vision.action_ok(frame) or score(frame, "bright_return", 663, 405) > .73:
         s.ordinary_layout = None

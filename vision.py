@@ -4,6 +4,7 @@ from functools import lru_cache
 import re
 import cv2
 import numpy as np
+import brush_text
 from room import score, sample
 from window import BASE
 
@@ -54,8 +55,44 @@ def match_name(a):
     """只识别玩法名称，忽略入口前缀、头像和玩家昵称。"""
     header = cv2.cvtColor(a[65:141, :235], cv2.COLOR_BGR2GRAY)
     return any(cv2.matchTemplate(header, b, cv2.TM_CCOEFF_NORMED).max() > 0.71 for b in _titles()) or (
-        _matches_strokes(a[100:141, 6:111, 2], "strokes")
+        _matches_strokes(a[96:141, 6:155, 2], "strokes")
     )
+
+
+FRIEND_ROOM = "友人场"
+MATCH_ROOM = "比赛场"
+
+
+def room_kind(a):
+    """只看玩法标题及其前后缀。缺失、遮挡或三人、南场等其他规则均返回未知。"""
+    from end_text import _read
+
+    if not controls(a):
+        return None
+    gray = cv2.cvtColor(a[65:141, :180], cv2.COLOR_BGR2GRAY)
+    if cv2.matchTemplate(gray, sample("table"), cv2.TM_CCOEFF_NORMED).max() > .82:
+        return FRIEND_ROOM
+    # 用玩法名锚定行高。简繁标题、客户端和网页的标题高度不同。
+    regions = ((gray, _titles(), .71), (a[65:141, :180, 2], _web_strokes("strokes"), .76))
+    candidates = []
+    for region, refs, threshold in regions:
+        for ref in refs:
+            _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED))
+            if score > threshold:
+                candidates.append((score, x, 65+y+(ref.shape[0]+1)//2))
+    if not candidates:
+        return None
+    _, x, center = max(candidates)
+    row = a[center-12:center+13]
+    if 65 <= x <= 105:
+        expected, kind = "友人场", FRIEND_ROOM
+        parts = [row[:, 15:68], row[:, 14:70]]
+    elif 5 <= x <= 35:
+        expected, kind = "四人东", MATCH_ROOM
+        parts = [row[:, 94:145], a[center-11:center+14, 94:145], row[:, 92:146]]
+    else:
+        return None
+    return kind if any(word == expected and conf >= .82 for word, conf in _read(parts)) else None
 
 
 def controls(a):
@@ -77,20 +114,31 @@ def ending(a):
     if score(a, "finish", 419, 31, 10) > 0.76:
         return True
     header = cv2.cvtColor(a[13:83, 400:497], cv2.COLOR_BGR2GRAY)
-    if cv2.countNonZero(cv2.inRange(header, 175, 255)) < 180:
+    if cv2.countNonZero(cv2.inRange(header, 175, 255)) < 110:
         return False
-    return (
-        cv2.matchTemplate(_white_strokes(header), _finish_strokes(), cv2.TM_CCOEFF_NORMED).max()
-        > 0.78
-    )
+    if cv2.matchTemplate(_white_strokes(header), _finish_strokes(), cv2.TM_CCOEFF_NORMED).max() > .78:
+        return True
+    if controls(a):
+        return False
+    from buttons import result_glyph
+
+    for cy in (47, 64):
+        crop = a[cy-19:cy+19, 416:498]
+        if result_glyph(crop) == "终局" and _text(crop) == "终局":
+            return True
+    return False
 
 
 def yellow_confirm(a):
     area = a[483:510, 781:888]
-    return (
-        cv2.countNonZero(cv2.inRange(area, (0, 156, 193), (186, 255, 255))) > 1250
-        and score(a, "end_ok", 811, 484, 16) > 0.74
-    )
+    if cv2.countNonZero(cv2.inRange(area, (0, 156, 193), (186, 255, 255))) <= 1250:
+        return False
+    if score(a, "end_ok", 811, 484, 16) > .74:
+        return True
+    from end_text import _button_word, _read
+
+    crop = a[480:514, 786:880]
+    return _button_word(crop, next(iter(_read([crop])))) in ("确定", "确认")
 
 
 def _standings(a):
@@ -110,11 +158,18 @@ def _standings(a):
 
 
 def result_page(a):
-    return (
-        ending(a)
-        or _standings(a)
-        or (score(a, "view_record", 840, 76, 16) > 0.77 and (not controls(a)))
-    )
+    if ending(a) or _standings(a):
+        return True
+    if controls(a):
+        return False
+    if score(a, "view_record", 840, 76, 16) > .77:
+        return True
+    crop = a[71:101, 832:913]
+    if cv2.countNonZero(cv2.inRange(crop, (60, 145, 175), (255, 255, 255))) < 90:
+        return False
+    from buttons import result_glyph
+
+    return result_glyph(crop) == "查看详情" and _text(crop).startswith("查看")
 
 
 def switches(a):
@@ -137,7 +192,7 @@ def _caption(shape, pixels):
 
     crop = np.frombuffer(pixels, np.uint8).reshape(shape)
     word, confidence = next(iter(_read([crop])))
-    # 零张还须同时读到三枚推荐标记，不能单凭这个弱读数确认提交。
+    # 零张还须同时读到三枚推荐标记或完整手牌，不能单凭这个弱读数确认提交。
     return word if confidence >= (.65 if word == "已选0张" else .76) else ""
 
 
@@ -163,14 +218,90 @@ def exchange_waiting(a):
     return "等待中" in _text(a[354:380, 412:501])
 
 
-def exchange_count(a):
+def exchange_count(a, *, hover=None):
     zero = score(a, "zero", 425, 357)
     three = score(a, "chosen", 425, 357)
     if max(three, zero) > .86 and abs(three-zero) > .04:
         return 3 if three > zero else 0
     crop = a[354:379, 421:487]
-    match = re.fullmatch(r"已选([0-3])张", _text(crop) or _text(crop[1:-1, 1:-1]))
-    return int(match[1]) if match else None
+    # 首次 OCR 可能读出置信度高但格式不符的词，仍需换边界再读。
+    for part in (crop, crop[1:-1, 1:-1], a[353:381, 416:501]):
+        match = re.fullmatch(r"已选([0-3])张", _text(part))
+        if match:
+            return int(match[1])
+    # 网页书法体「選」会误读为「遥」或「送」。只在换牌页用已有样本的
+    # 「已选」定位，避开该字，从两种裁剪独立复读后半句。
+    if not exchange(a) or exchange_waiting(a):
+        return None
+    area = cv2.cvtColor(a[352:381, 419:463], cv2.COLOR_BGR2GRAY)
+    prefix = sample("zero")[:, :30]
+    _, confidence, _, (dx, dy) = cv2.minMaxLoc(
+        cv2.matchTemplate(area, prefix, cv2.TM_CCOEFF_NORMED)
+    )
+    if confidence < .76:
+        return None
+    x, y = 419 + dx + prefix.shape[1], 352 + dy
+    suffix = a[y-2:y+20, x:x+28]
+    text = _text(suffix)
+    if re.fullmatch(r"[0-3]张", text):
+        second = _text(suffix[1:, 1:])
+        if second == text:
+            return int(text[0])
+        if re.fullmatch(r"[0-3]张", second):
+            return None
+    # 「1張」连读会变成「限」。定位右侧「張」，单独复读夹在两字之间的数字。
+    end = cv2.cvtColor(a[y-2:y+20, x+5:x+31], cv2.COLOR_BGR2GRAY)
+    _, right_score, _, (rx, ry) = cv2.minMaxLoc(
+        cv2.matchTemplate(end, sample("zero")[:, 42:], cv2.TM_CCOEFF_NORMED)
+    )
+    gap = 5 + rx
+    if right_score < .76 or abs(ry-2) > 1 or not 8 <= gap <= 13:
+        return None
+    mid = x + gap//2 + 1
+    digit = a[y:y+18, mid-4:mid+5]
+    number = _counter_digit(digit.tobytes())
+    if number is not None:
+        return number if not re.fullmatch(r"[0-3]张", text) or int(text[0]) == number else None
+    # 两端文字均定位且中间确有数字时，用完整手牌的上下边缘补读。
+    # 按下前的目标可能因鼠标悬停临时上浮，不计入已选。
+    _, _, w, h = cv2.boundingRect(cv2.inRange(digit, (150,)*3, (255,)*3))
+    if 3 <= w <= 9 and 10 <= h <= 16:
+        raised = exchange_raised(a)
+        if raised is not None:
+            count = len([x for x in raised if hover is None or abs(x-hover) > 4])
+            if 1 <= count <= 3 and (not re.fullmatch(r"[0-3]张", text) or int(text[0]) == count):
+                return count
+    return None
+
+
+def exchange_raised(a):
+    """要求每一列都能明确区分抬起和落下。末张摸牌位允许为空。"""
+    raised = []
+    for x in SLOTS:
+        strip = a[449:537, x-14:x+15].min(axis=2)
+        top, bottom = np.median(strip[:6]), np.median(strip[-6:])
+        if top > 175 and bottom < 135 and np.median(strip[58:64]) > 165:
+            raised.append(x)
+        elif bottom > 165 and top < 155 and np.median(strip[22:26]) > 165:
+            continue
+        elif x != DRAW or max(top, bottom) >= 135:
+            return None
+    return raised
+
+
+@lru_cache(maxsize=32)
+def _counter_digit(pixels):
+    from end_text import _read
+
+    crop = np.frombuffer(pixels, np.uint8).reshape(18, 9, 3)
+    ink = cv2.inRange(crop, (150,)*3, (255,)*3)
+    _, _, w, h = cv2.boundingRect(ink)
+    if not (3 <= w <= 9 and 10 <= h <= 16):
+        return None
+    (first, c1), (second, c2) = _read([crop, crop[1:-1, 1:-1]])
+    if first == second and min(c1, c2) >= .85 and first in ("0", "1", "2", "3"):
+        return int(first)
+    return None
 
 
 def recommended(a):
@@ -182,12 +313,15 @@ def recommended(a):
     return []
 
 
-def tagged(a, x):
-    mask = cv2.inRange(a[453:466, x - 15 : x + 15], (169, 169, 0), (255, 255, 101))
-    return cv2.countNonZero(mask) > 76 and (
-        max(score(a, k, x - 15, 451, 4) for k in ("tag", "tag2")) > .51
-        or _text(a[449:468, x-18:x+18]) == "推荐"
-    )
+def tagged(a, x, *, hover=False):
+    for y in (451, 428) if hover else (451,):
+        mask = cv2.inRange(a[y+2:y+15, x - 15 : x + 15], (169, 169, 0), (255, 255, 101))
+        if cv2.countNonZero(mask) > 76 and (
+            max(score(a, k, x - 15, y, 4) for k in ("tag", "tag2")) > .51
+            or _text(a[y-2:y+17, x-18:x+18]) == "推荐"
+        ):
+            return True
+    return False
 
 
 def round_ok(a):
@@ -197,6 +331,29 @@ def round_ok(a):
         (_, conf, _, (x, y)) = cv2.minMaxLoc(cv2.matchTemplate(crop, pattern, cv2.TM_CCOEFF_NORMED))
         if conf > 0.79:
             return (x + 717 + pattern.shape[1] // 2, y + 458 + pattern.shape[0] // 2)
+    # 只在右下角蓝底白字的结算按钮上补识别，避开普通手牌和黄色终局按钮。
+    area = a[458:548, 717:905]
+    blue = cv2.inRange(area, (112, 45, 0), (255, 202, 135))
+    if cv2.countNonZero(blue) < 900 or controls(a):
+        return None
+    from end_text import _button_boxes, _button_word, _read, dialog_bounds
+
+    if dialog_bounds(a):
+        return None
+    # 客户端流局页有倒计时和金色「確認」，框线被特效截断时无法靠轮廓找到。
+    if (cv2.countNonZero(blue[39:70, 73:161]) > 760 and match_name(a)
+            and brush_text.matches(a, "round")):
+        return (834, 513)
+    targets = []
+    for (x, y), button in _button_boxes(a, 450):
+        if not (755 <= x <= 867 and 473 <= y <= 529):
+            continue
+        cx, cy = x - 717, y - 458
+        if cv2.countNonZero(blue[cy-12:cy+12, cx-32:cx+32]) < 700:
+            continue
+        if _button_word(button, next(iter(_read([button])))) in ("确定", "确认"):
+            targets.append((x, y))
+    return targets[0] if len(targets) == 1 else None
 
 
 def _confirm(a, minimum):
@@ -207,8 +364,25 @@ def _confirm(a, minimum):
     return _read(a[387:437, 573:673]) == "confirm"
 
 
+def choosing_discard(a):
+    """立直选牌界面会压暗普通手牌，右侧显示返回箭头。"""
+    return a is not None and score(a, "bright_return", 663, 405) > .8
+
+
 def action_ok(a):
-    return _confirm(a, .78) and not exchange(a)
+    if exchange(a):
+        return False
+    if _confirm(a, .78):
+        return True
+    return _lit_confirm(a)
+
+
+def _lit_confirm(a):
+    crop = a[387:437, 573:673]
+    if cv2.countNonZero(cv2.inRange(crop, (0, 50, 175), (160, 240, 255))) <= 120:
+        return False
+    ink = cv2.inRange(crop, (150,) * 3, (255,) * 3)
+    return _text(cv2.cvtColor(ink, cv2.COLOR_GRAY2BGR)) in ("确认", "确定")
 
 
 def final_ok(a):
@@ -218,14 +392,12 @@ def final_ok(a):
 
 
 def selected(a):
-    return (
-        exchange(a)
-        and exchange_count(a) == 3
-        and _confirm(a, .71)
-        and (
-            cv2.countNonZero(cv2.inRange(a[403:438, 575:674], (0, 50, 175), (160, 240, 255))) > 120
-        )
-    )
+    if not exchange(a) or exchange_count(a) != 3:
+        return False
+    gold = cv2.inRange(a[403:438, 575:674], (0, 50, 175), (160, 240, 255))
+    if cv2.countNonZero(gold) <= 120:
+        return False
+    return brush_text.matches(a, "selected") or _confirm(a, .71) or _lit_confirm(a)
 
 
 def own(a):

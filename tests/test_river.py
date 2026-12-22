@@ -91,6 +91,43 @@ class RiverReading(unittest.TestCase):
                 self.assertEqual(len(reader.read(frame, b)["right"]), 2)
                 self.assertTrue(net.called)
 
+    def test_incremental_append_replace_shorten_and_verify(self):
+        board = river.Board(459, 220, .717, .717)
+        frame = np.zeros((562, 918, 3), np.uint8)
+        strips = {seat: row() for seat in SEATS}
+        strips["top"] = row("1m", "2p", "3s")
+        reader = river.Reader()
+        with patch("river.strip", side_effect=lambda a, b, s: strips[s]):
+            reader.read(frame, board)
+            with patch("river._identify", wraps=river._identify) as classify:
+                def check(r, names, count, **kwargs):
+                    classify.reset_mock()
+                    strips["top"] = row(*names)
+                    current = r.read(frame, board, **kwargs)
+                    self.assertEqual([t.name for t in current["top"]], names)
+                    self.assertEqual(sum(len(call.args[0]) for call in classify.call_args_list), count)
+
+                check(reader, ["1m", "2p", "3s", "4z"], 1)
+                check(reader, ["1m", "2p", "3s"], 0)
+                check(reader, ["1m", "2p", "3s", "6z"], 1)
+                check(reader, ["1m", "2p", "3s", "6z"], 0)
+                check(reader, ["1m", "4p", "3s", "6z"], 1)
+                copy = reader.fork()
+                check(copy, ["1m", "4p", "3s", "6z"], 1, verify=("top", 3))
+                check(copy, ["1m", "4p", "3s", "7z"], 1)
+                check(reader, ["1m", "4p", "3s", "6z"], 0)
+
+    def test_unknown_slot_is_retried(self):
+        board = river.Board(459, 220, .717, .717)
+        image = row("1m", "2p")
+        reader = river.Reader()
+        with patch("river.strip", side_effect=lambda a, b, s: image if s == "left" else row()):
+            with patch("river._identify", return_value=[Tile("1m", 1), Tile("?", .15)]):
+                reader.read(image, board)
+            with patch("river._identify", wraps=river._identify) as read:
+                self.assertEqual(reader.read(image, board)["left"][-1].name, "2p")
+                self.assertEqual(len(read.call_args.args[0]), 1)
+
     def test_hidden_tile_is_not_white_dragon(self):
         cell = np.full((32, 24, 3), (35, 60, 105), np.uint8)
         self.assertEqual(river._identify([(cell, False)])[0].name, "?")

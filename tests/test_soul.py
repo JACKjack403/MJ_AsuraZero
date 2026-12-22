@@ -251,7 +251,7 @@ class Planning(TestCase):
         t.kan = calls_ai.Call("kakan", ("1z",), tuple(rest))
         t.hand = tuple(rest + ["3z"])
         t.xs = tuple(range(11))
-        with patch("tactics._read", return_value=t.hand):
+        with patch("play_read.hand", return_value=t.hand):
             self.assertTrue(t.commit_kan(None, t.xs))
         self.assertEqual(t.melds, [("kakan", ("1z",) * 4)])
         t.opened = True

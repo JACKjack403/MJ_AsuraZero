@@ -10,14 +10,31 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import brush_text
+
 _DIR = Path(__file__).with_name("samples")
 _WORDS = {
     "kan": ("杠", "槓", "暗杠", "暗槓"),
     "riichi": ("立直",),
-    "win": ("和", "自摸", "荣和", "榮和"),
+    "win": ("和", "自摸", "荣和", "榮和", "和牌"),
     "skip": ("跳过", "跳過"),
     "confirm": ("确认", "確認", "确定", "確定"),
-    "other": ("吃", "碰", "取消", "明杠", "加杠", "明槓", "加槓", "拔北"),
+    "chi": ("吃",),
+    "pon": ("碰",),
+    "open_kan": ("明杠", "加杠", "明槓", "加槓"),
+    "other": ("取消", "拔北", "返回"),
+}
+
+# 结算与对局操作分库，避免一个页面的候选影响另一页面的分类。
+_RESULT = {
+    "确认": ("确认", "確認", "确定", "確定"),
+    "继续": ("继续", "繼續"),
+    "关闭": ("关闭", "關閉"),
+    "终局": ("终局", "終局"),
+    "查看详情": ("查看详情", "查看詳情", "查看牌谱", "查看牌譜"),
+    "再来一局": ("再来一局", "再來一局", "再来一场", "再來一場"),
+    "other": ("取消", "退出", "购买", "購買", "返回", "稍后", "稍後", "跳過", "跳过",
+              "離開", "离开", "返回大厅", "返回大廳", "取消匹配", "结束对局", "結束對局"),
 }
 
 
@@ -45,17 +62,20 @@ def _vector(mask, n):
     return cv2.normalize(block, None, norm_type=cv2.NORM_L2, dtype=cv2.CV_32F).ravel()
 
 
-@lru_cache(maxsize=1)
-def _fonts():
+@lru_cache(maxsize=2)
+def _fonts(result_page=False):
     from PIL import ImageFont
 
-    groups = {1: [], 2: []}
+    words_by_key = _RESULT if result_page else _WORDS
+    groups = {}
     for name in (
         "STXINGKA.TTF",
         "STXINWEI.TTF",
         "simkai.ttf",
         "STKAITI.TTF",
         "msyhbd.ttc",
+        "msyh.ttc",
+        "simsun.ttc",
         "STZHONGS.TTF",
     ):
         try:
@@ -64,8 +84,14 @@ def _fonts():
             )
         except OSError:
             continue
-        for key, words in _WORDS.items():
+        # 缺字时 Pillow 有时返回空白或方框，不能把半个词存为完整按钮。
+        missing = bytes(font.getmask("\uffff"))
+        chars = set("".join(word for words in words_by_key.values() for word in words))
+        unsupported = {ch for ch in chars if bytes(font.getmask(ch)) == missing}
+        for key, words in words_by_key.items():
             for word in words:
+                if unsupported.intersection(word):
+                    continue
                 for stroke in (0, 1, 3):
                     glyph = font.getmask(word, mode="L", stroke_width=stroke)
                     if 0 in glyph.size:
@@ -84,11 +110,7 @@ def _fonts():
                         mask = cv2.compare(rotated, 100, cv2.CMP_GE)
                         if not cv2.countNonZero(mask):
                             continue
-                        # 只在混天和魂天鸣牌提示中细分，默认仍归入原先的 other。
-                        label = {"吃": "chi", "明杠": "open_kan", "加杠": "open_kan"}.get(
-                            word.replace("槓", "杠"), key
-                        )
-                        groups[len(word)].append((label, _vector(mask, len(word))))
+                        groups.setdefault(len(word), []).append((key, _vector(mask, len(word))))
     result = {}
     for n, items in groups.items():
         if items:
@@ -100,7 +122,7 @@ def _fonts():
 
 def warmup():
     """在发牌之前可选调用，把系统字体渲染开销移到第一轮之前。"""
-    _fonts()
+    _fonts(False)
     for key in ("skip", "pon", "kan", "riichi", "win", "ron", "tsumo"):
         _sample(key)
 
@@ -114,26 +136,33 @@ def _ink(crop, cutoff):
     return np.where(keep[labels], np.uint8(255), np.uint8(0))
 
 
-def _read(crop, *, calls=False):
+def _read(crop, *, calls=False, result_page=False, hint=None):
     best = {}
-    for cutoff in (121, 154, 192):
+    for cutoff in (90, 121, 154, 192):
         ink = _ink(crop, cutoff)
         (x, y, w, h) = cv2.boundingRect(ink)
         if (
-            not (20 <= h <= 39 and 20 <= w <= 86)
+            not (13 <= h <= 39 and 12 <= w <= 160)
             or abs(x + w / 2 - crop.shape[1] / 2) > 8
             or abs(y + h / 2 - crop.shape[0] / 2) > 8
             or (not 0.12 < cv2.countNonZero(ink) / (w * h) < 0.78)
         ):
             continue
-        n = 1 if w < 1.48 * h else 2
-        group = _fonts().get(n)
+        if result_page:
+            n = 4 if w >= 3.2*h else 2
+            if not 0.76*n <= w/h <= 1.4*n:
+                continue
+        else:
+            if h < 16 or w < 14 or w > 86:
+                continue
+            n = 1 if w < 1.48 * h else 2
+        group = _fonts(result_page).get(n)
         if not group:
             continue
         (masks, matrix) = group
         scores = np.einsum("ij,j->i", matrix, _vector(ink, n))
         for key, indices in masks.items():
-            if key in ("chi", "open_kan") and not calls:
+            if key in ("chi", "pon", "open_kan") and not calls:
                 key = "other"
             if key == "open_kan":
                 key = "kan"
@@ -141,13 +170,27 @@ def _read(crop, *, calls=False):
     if len(best) < 2:
         return None
     (top, runner) = sorted(best, key=best.get, reverse=True)[:2]
-    if best[top] >= 0.57 and best[top] - best[runner] > 0.08:
+    if result_page and top == hint and best[top] >= .74 and best[top] - best[runner] > .015:
+        return top
+    if best[top] >= .72 and best[top] - best[runner] > 0.08:
         return top
 
 
-def _glyphs(crop):
-    ink = _ink(crop, 178)
+def result_glyph(crop, *, hint=None):
+    """黄底深字按绿色通道反相，蓝底白字直接提取。只用于已定位的结算文字。"""
+    if np.median(crop[:, :, 1]) > 145:
+        crop = cv2.cvtColor(255 - crop[:, :, 1], cv2.COLOR_GRAY2BGR)
+    return _read(crop, result_page=True, hint=hint)
+
+
+def _glyphs(crop, cutoff=178):
+    ink = _ink(crop, cutoff)
     x, y, w, h = cv2.boundingRect(ink)
+    # 最左候选区与头像、昵称重叠。上下两处零碎亮点的外框可能和按钮一样大，
+    # 但文字中段没有笔画。保留带真实笔画的未知按钮，仍然禁止跳过。
+    center = len(ink)//2
+    if cv2.countNonZero(ink[center-7:center+8]) < 12:
+        return False
     return (h >= 13 and w >= 12 and abs(x + w/2 - crop.shape[1]/2) <= 19
             and abs(y + h/2 - crop.shape[0]/2) <= 11 and cv2.countNonZero(ink) >= 55)
 
@@ -156,10 +199,46 @@ def _word(crop):
     from end_text import _read as recognize
 
     text, confidence = next(iter(recognize([crop])))
+    # 指针靠近按钮边缘时会被当成冒号，须在两个内框独立读清同一个字。
+    if text in ("吃：", "吃:", "碰：", "碰:"):
+        reads = list(recognize([crop[:, 14:-14], crop[2:-2, 18:-18]]))
+        if len(reads) == 2 and all(word == text[0] and conf >= .92 for word, conf in reads):
+            return "chi" if text[0] == "吃" else "pon"
+    # 网页蓝底「碰」在彩色图中对比度偏低。须有字形匹配，且红通道两次读数一致。
+    if text == "碰" and confidence < .83:
+        if _match(crop[:, :, 2], "pon")[0] >= .60:
+            red = cv2.cvtColor(crop[:, :, 2], cv2.COLOR_GRAY2BGR)
+            reads = list(recognize([red, red[:, 18:-18]]))
+            if len(reads) == 2 and all(word == "碰" and conf >= .85 for word, conf in reads):
+                return "pon"
+    # 书法体的阴影在缩放后会粘连。限定候选词、底色和位置，再换两种边界核实。
+    if text == "跳过" and .70 <= confidence < .83:
+        reads = list(recognize([crop[1:-1, 8:-8], crop[3:-3, 10:-10]]))
+        if len(reads) == 2 and all(word == "跳过" and conf >= .70 for word, conf in reads):
+            return "skip"
+    if text == "立直" and .60 <= confidence < .83 and _warm_button(crop):
+        reads = list(recognize([crop[4:-4, 6:-6], crop[1:-1, 8:-8]]))
+        if len(reads) == 2 and all(word == "立直" and conf >= .60 for word, conf in reads):
+            return "riichi"
     if confidence >= .83:
-        return {"自摸": "win", "和": "win", "荣和": "win", "立直": "riichi",
+        return {"自摸": "win", "和": "win", "和牌": "win", "荣和": "win", "立直": "riichi",
                 "吃": "chi", "碰": "pon", "杠": "kan", "暗杠": "kan",
                 "明杠": "kan", "加杠": "kan", "跳过": "skip"}.get(text)
+
+
+def _warm_button(crop):
+    return cv2.countNonZero(cv2.inRange(crop, (0, 0, 130), (120, 130, 255))) >= 500
+
+
+def _win_without_skip(frame):
+    # 跳过被遮挡时只准识别和牌，不能由此推断其他动作或补出跳过。
+    for x in (483, 346, 209):
+        crop = frame[389:439, x-50:x+50]
+        if not _warm_button(crop) or not _glyphs(crop, 121):
+            continue
+        if _word(crop) == "win" and _word(crop[:, 8:-8]) == "win":
+            return {"win": (x, 414)}
+    return {}
 
 
 def safe_to_skip(opts):
@@ -172,17 +251,24 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
     if not isinstance(a, np.ndarray) or a.shape != (562, 918, 3) or a.dtype != np.uint8:
         return {}
     (value, (x, y)) = _match(cv2.cvtColor(a[383:447, 550:688], cv2.COLOR_BGR2GRAY), "skip")
-    if value < 0.73:
+    # 书法体的阴影会拉偏文字外框。整词两个字都命中时用固定槽位。
+    brush = value < .73 and _glyphs(a[389:439, 570:670], 121) and brush_text.matches(a, "skip")
+    if brush:
+        x, y = 620, 414
+    elif value < 0.73:
         region = a[385:441, 551:675]
-        if not _glyphs(region):
-            return {}
-        ix, iy, w, h = cv2.boundingRect(_ink(region, 178))
-        if not (33 <= w <= 90 and 18 <= h <= 41):
-            return {}
-        x, y = 551 + ix + w//2, 385 + iy + h//2
-        crop = a[y-24:y+26, x-50:x+50]
-        if _read(crop) != "skip" and _word(crop) != "skip":
-            return {}
+        for cutoff in (178, 121):
+            if not _glyphs(region, cutoff):
+                continue
+            ix, iy, w, h = cv2.boundingRect(_ink(region, cutoff))
+            if not (30 <= w <= 90 and 16 <= h <= 41):
+                continue
+            x, y = 551 + ix + w//2, 385 + iy + h//2
+            crop = a[y-24:y+26, x-50:x+50]
+            if _read(crop) == "skip" or _word(crop) == "skip":
+                break
+        else:
+            return _win_without_skip(a)
     else:
         x += 550
         y += 383
@@ -190,6 +276,14 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
     for index in range(1, 4):
         cx = x - 137 * index
         crop = a[y - 24 : y + 26, cx - 50 : cx + 50]
+        if brush and index == 1:
+            kind = brush_text.single(a)
+            if not kind and _warm_button(crop) and brush_text.matches(a, "riichi"):
+                kind = "riichi"
+            if kind:
+                if include_pon or kind not in ("chi", "pon"):
+                    result[kind] = (cx, y)
+                continue
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         pon_score = _match(gray, "pon")[0]
         if pon_score >= 0.82:
@@ -203,8 +297,19 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
             name = _read(crop, calls=include_pon)
         elif scores[name] - scores[second] < 0.05:
             name = None
-        if name not in ("kan", "riichi", "win", "chi", "pon") and _glyphs(crop):
+        if name not in ("kan", "riichi", "win", "chi", "pon") and (
+            _glyphs(crop) or _glyphs(crop, 121)
+        ):
+            # 繁体固定槽位按文字中心重取一遍，避免竖直方向少一行。
+            if brush:
+                crop = a[389:439, cx-50:cx+50]
             name = _word(crop) or "uncertain"
+            # 最左格与头像重叠。中间格为空、两种阈值下都只有昵称的小碎笔时排除。
+            if (index == 3 and name == "uncertain" and not _glyphs(crop, 121)
+                    and not any(abs(px - (cx + 137)) <= 6 for px, _ in result.values())):
+                stats = cv2.connectedComponentsWithStats(_ink(crop, 178))[2][1:]
+                if len(stats) <= 4 and all(h <= 8 for h in stats[:, cv2.CC_STAT_HEIGHT]):
+                    continue
         if name in ("kan", "riichi", "win", "uncertain") or (include_pon and name in ("chi", "pon")):
             result[name] = (cx, y)
     return result

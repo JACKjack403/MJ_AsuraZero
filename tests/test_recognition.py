@@ -113,7 +113,7 @@ class HandRecognition(unittest.TestCase):
         session = Mock(turn=10, riichi_active=False)
         xs = vision.SLOTS
         hand = tuple("1m 2m 3m 4m 5m 7m 7m 1p 2p 3p 6s 7s 9s 9s".split())
-        with patch("tactics._read", side_effect=[("?",) + hand[1:], hand[:-1] + ("?",)]):
+        with patch("play_read.hand", side_effect=[("?",) + hand[1:], hand[:-1] + ("?",)]):
             self.assertTrue(t.prepare(session, None, 10.2, xs, {}))
             self.assertFalse(t.prepare(session, None, 10.4, xs, {}))
         self.assertEqual(t.hand, hand)
@@ -123,7 +123,7 @@ class HandRecognition(unittest.TestCase):
         t = Tactics(strategy.EXPERT)
         session = Mock(turn=10, first=9.85, riichi_active=False)
         hand = tuple("1m 1m 3m 0m 8m 9m 9m ? 6p 7p 5s 6s 8s 8s".split())
-        with patch("tactics._read", return_value=hand):
+        with patch("play_read.hand", return_value=hand):
             self.assertTrue(t.prepare(session, None, 10.2, vision.SLOTS, {}))
             self.assertFalse(t.prepare(session, None, 10.7, vision.SLOTS, {}))
         pick = t.choose(session, vision.SLOTS)
@@ -132,7 +132,7 @@ class HandRecognition(unittest.TestCase):
     def test_no_cross_turn_merge(self):
         t = Tactics(strategy.STANDARD)
         session = Mock(turn=10, riichi_active=False)
-        with patch("tactics._read", side_effect=[("1m", "?"), ("?", "2p")]):
+        with patch("play_read.hand", side_effect=[("1m", "?"), ("?", "2p")]):
             self.assertTrue(t.prepare(session, None, 10.2, [120, 180], {}))
             t.reset_turn()
             self.assertTrue(t.prepare(session, None, 10.4, [120, 180], {}))

@@ -75,7 +75,8 @@ _CHINESE = str.maketrans(dict(pair for pair in (
     "來来 確确 認认 繼继 續续 請请 選选 擇择 張张 進进 換换 薦荐 過过 榮荣 槓杠 "
     "網网 絡络 連连 線线 斷断 開开 異异 時时 穩稳 錯错 誤误 敗败 對对 結结 試试 "
     "遊游 戲戏 關关 閉闭 後后 獲获 禮礼 獎奖 勵励 寶宝 點点 擊击 輕轻 觸触 區区 處处 畫画 "
-    "購购 買买 費费 離离 棄弃 廳厅 刪删 兌兑 錄录 帳账 賬账 號号 贈赠 領领 羅罗 戰战 東东"
+    "購购 買买 費费 離离 棄弃 廳厅 刪删 兌兑 錄录 帳账 賬账 號号 贈赠 領领 羅罗 戰战 東东 "
+    "場场 終终 詳详 譜谱 嗎吗 計计 銅铜 幣币 級级 達达 務务 額额"
 ).split()))
 
 
@@ -90,7 +91,7 @@ def _read(parts):
     for scores in _run("rec", batch):
         idx = scores.argmax(axis=1)
         keep = (idx != 0) & (idx != np.r_[0, idx[:-1]])
-        text = "".join(letters[c] for c in idx[keep]).replace(" ", "")
+        text = "".join("".join(letters[c] for c in idx[keep]).split())
         confidence = float(scores.max(axis=1)[keep].mean()) if keep.any() else 0.0
         yield (text.translate(_CHINESE), confidence)
 
@@ -171,7 +172,55 @@ def _dialog_lines(frame, bounds, button_y):
         yield body[max(top - 5, 0) : bottom + 5, max(xx.min() - 7, 0) : xx.max() + 8]
 
 
-def dialog_button(frame, bounds):
+def _button_word(crop, reading):
+    """缺字的 OCR 结果须由完整按钮字形独立核验，不能把单个「确」当确认。"""
+    from buttons import result_glyph
+
+    word, confidence = reading
+    if confidence >= .82 and (word in NEXT or _REPLAY_TEXT.fullmatch(word)):
+        return word
+    hint = {"确": "确认", "续": "继续", "关": "关闭"}.get(word) if confidence >= .82 else None
+    if hint or confidence < .82:
+        label = result_glyph(crop, hint=hint)
+        if label in ("确认", "继续", "关闭", REPLAY) and (not hint or label == hint):
+            return label
+    return word if confidence >= .82 and not hint else None
+
+
+def progress_panel(frame):
+    """任务条旁的分数与绿色填充须同一行出现，排除牌桌、弹窗和普通积分。"""
+    if dialog_bounds(frame) or v.controls(frame) or not v.result_page(frame):
+        return False
+    area = frame[126:435, 335:520]
+    green = cv2.inRange(area, (35, 150, 20), (185, 255, 160))
+    for x, y, w, h, n in cv2.connectedComponentsWithStats(green)[2][1:]:
+        if not (12 <= x <= 45 and 5 <= w <= 145 and 7 <= h <= 16 and n >= w*h*.8):
+            continue
+        cy = 126 + y + h//2
+        parts = [frame[cy-14:cy+14, 490:535], frame[cy-13:cy+13, 480:544]]
+        for word, conf in _read(parts):
+            match = re.fullmatch(r"(\d{1,6})[/／](\d{1,6})", word)
+            if match and conf >= .72 and 0 < int(match[1]) <= int(match[2]):
+                return True
+    return False
+
+
+def progress_confirm(frame):
+    if not progress_panel(frame):
+        return None
+    targets = []
+    for (x, y), crop in _button_boxes(frame, 452):
+        if abs(x-838) > 28 or abs(y-497) > 20:
+            continue
+        gold = cv2.inRange(crop, (0, 150, 185), (190, 255, 255))
+        if gold.mean() < 130:
+            continue
+        if _button_word(crop, next(iter(_read([crop])))) in ("确认", "确定"):
+            targets.append((x, y))
+    return targets[0] if len(targets) == 1 else None
+
+
+def dialog_button(frame, bounds, *, rematch_only=False):
     (x, y, w, h) = bounds
     top = y + h // 2
     boxes = [
@@ -187,8 +236,9 @@ def dialog_button(frame, bounds):
     lines = list(_dialog_lines(frame, bounds, row))[:10]
     decoded = list(_read(parts + lines))
     body = "".join(word for (word, c) in decoded[len(parts) :] if c > 0.72)
+    possible = "".join(word for word, _ in decoded[len(parts):])
     if any(
-        s in body
+        s in possible
         for s in (
             "购买",
             "充值",
@@ -201,41 +251,39 @@ def dialog_button(frame, bounds):
             "离开",
             "放弃",
             "取消匹配",
-            "返回大厅",
+            "返回大",
             "删除",
             "兑换",
+            "允换",
             "登录",
             "登入",
             "账号",
             "帐号",
             "切换",
             "赠送",
-            "选择奖励",
+            "选",
         )
     ):
         return None
-    mode = body.replace("羅", "罗").replace("戰", "战").replace("東", "东")
-    if "匹配对局" in mode and "修罗之战" not in mode:
-        return None
-    if "修罗之战" in mode and any(s in mode for s in ("三人", "四人南")):
-        return None
-    actions = [(word, pos) for ((pos, _), (word, c)) in zip(boxes, decoded) if c >= 0.82]
+    # 字表没有「戰」「嗎」，只有标题、玩法、四人东和匹配问题共同成立才容许缺字。
+    rematch = any(token in possible for token in ("匹配", "修罗", "四人", "再来一"))
+    if rematch_only or rematch:
+        lines = [word for word, confidence in decoded[len(parts):] if confidence >= .80]
+        if not (any(_REPLAY_TEXT.fullmatch(line) for line in lines)
+                and any(re.fullmatch(r"修罗之战?[·•・.﹒]?四人东", line) for line in lines)
+                and any(re.fullmatch(r"的匹配对局吗?[？?]?", line) for line in lines)
+                and not any(s in possible for s in ("三人", "四人南"))):
+            return None
+    actions = [(word, pos) for (pos, crop), reading in zip(boxes, decoded)
+               if (word := _button_word(crop, reading))]
     retry = {"重试", "重连", "重新连接", "重新连线", "重新连接游戏", "返回对局", "继续对局", "重新进入对局"}
     lost = re.search(
         r"网[络路].{0,6}(异常|超时|中断|断开|不稳定|错误|失败)|连[接线].{0,5}(断开|失败|中断|超时)"
         r"|断开.{0,4}连[接线]|重新连[接线]|对局尚未结束|未结束的对局|正在进行的对局",
         body,
     )
-    # 模型字表不含「斷」「認」。仅允许固定断线句省略该字，确认还需按钮字形独立通过。
+    # 模型字表不含「斷」。仅允许固定断线句省略该字。
     lost = lost or re.fullmatch(r"网[络路]连[线接]已(?:中|开)[！!。]?", body)
-    if lost:
-        from buttons import _read as glyph
-
-        actions = [
-            ("确认" if word == "确" and confidence >= .85 and glyph(255 - crop) == "confirm"
-             else word, pos)
-            for (pos, crop), (word, confidence) in zip(boxes, decoded) if confidence >= .82
-        ]
     if lost or any(word in retry for word, _ in actions):
         targets = [
             pos for word, pos in actions if word in retry or (lost and word in {"确认", "确定"})
@@ -249,16 +297,24 @@ def dialog_button(frame, bounds):
             return (RECONNECT, targets[0])
         return None
     replay = [pos for (word, pos) in actions if _REPLAY_TEXT.fullmatch(word)]
-    if replay:
+    if replay and not rematch_only:
         if len(replay) == 1:
             return (REPLAY, replay[0])
         return None
-    confirms = [pos for (word, pos) in actions if word in NEXT]
+    # 字表缺字会把「是否放棄」截成「是否放」。普通弹窗还要有明确结算语境。
+    if not rematch and (
+        "是否" in possible or not re.search(
+            r"终局|结算|对局结束|对局完成|任务(?:进度|完成|达成)|获得|奖励|宝箱|礼物|升级", body
+        )
+    ):
+        return None
+    advances = {"确认", "确定"} if rematch else NEXT
+    confirms = [pos for (word, pos) in actions if word in advances]
     if (
         len(confirms) == 1
         and len(actions) == len(boxes)
         and all(
-            word in NEXT or word in ("取消", "关闭", "關閉", "返回", "稍后")
+            word in advances or word in ("取消", "关闭", "返回", "稍后")
             for (word, _) in actions
         )
     ):
@@ -352,15 +408,18 @@ def button(frame):
         extra.append(((cx, cy), crop))
     if extra:
         local_next = []
-        for (pos, _), (word, conf) in zip(extra, _read([crop for (_, crop) in extra])):
-            if _REPLAY_TEXT.fullmatch(word) and conf >= 0.82:
+        for (pos, crop), reading in zip(extra, _read([crop for (_, crop) in extra])):
+            word = _button_word(crop, reading)
+            if not word:
+                continue
+            if _REPLAY_TEXT.fullmatch(word):
                 if hints and (
                     not any(abs(x - pos[0]) < 65 and abs(y - pos[1]) < 24 for (x, y) in hints)
                 ):
                     return None
                 replay.append(pos)
                 continue
-            if word in NEXT and conf >= 0.82:
+            if word in NEXT:
                 local_next.append((word, pos))
         if replay:
             if len(replay) == 1:
@@ -368,7 +427,7 @@ def button(frame):
             return None
         if not advance and len(local_next) == 1:
             target = local_next[0]
-    if hints or not target or (not lit(frame, target[1])):
+    if hints or not target or (not lit(frame, target[1])) or progress_panel(frame):
         return None
     (x, y) = target[1]
     if any(abs(cy - y) < 28 and 46 <= abs(cx - x) < 360 for ((cx, cy), _) in extra):

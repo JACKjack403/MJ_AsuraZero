@@ -4,7 +4,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import numpy as np
 
@@ -13,7 +13,7 @@ import vision
 from discard_priority import Choices
 from series import Match
 from tools.check_web import stamp
-from turn_guard import Discard
+from turn_guard import Discard, align_hover
 
 
 HAND = tuple("1m 2m 3m 4m 5m 7m 7m 1p 2p 3p 6s 7s 9s 9s".split())
@@ -58,6 +58,33 @@ class Safety(TestCase):
             self.assertFalse(check.matches(board(red, hover)))
         self.assertFalse(check.matches(board((), None)))
         self.assertFalse(check.matches(board(HAND[:-1])))
+
+    def test_web_hover_uses_outer_edge_for_north(self):
+        hand = HAND[:12] + ("4z", "1z")
+        x = XS[12]
+        frame = board(hand, x)
+        frame[444:449, x-20:x+20] = 176
+        aligned = align_hover(frame, x)
+        np.testing.assert_array_equal(aligned[469:540, x-22:x+23], frame[446:517, x-22:x+23])
+        self.assertTrue(Discard(XS, hand, x).matches(frame))
+        self.assertFalse(Discard(XS, HAND, x).matches(frame))
+
+    def test_hover_top_beats_high_contrast_stroke_inside_west(self):
+        hand = HAND[:-1] + ("3z",)
+        x = XS[-1]
+        frame = board(hand, x)
+        frame[442:444, x-20:x+20] = 120
+        frame[444:449, x-20:x+20] = 176
+        frame[470:472, x-20:x+20] = 20
+        frame[472:474, x-20:x+20] = 220
+        aligned = align_hover(frame, x)
+        np.testing.assert_array_equal(aligned[469:540, x-22:x+23], frame[446:517, x-22:x+23])
+
+    def test_discard_rejects_new_prompt_or_changed_draw(self):
+        plan = Discard(XS, HAND, self.pick)
+        self.assertFalse(plan.matches(board(HAND[:-1] + ("4z",))))
+        with patch("turn_guard.buttons", return_value={"riichi": (483, 414), "skip": (620, 414)}):
+            self.assertFalse(plan.matches(board()))
 
     def test_only_confirmed_discard_is_recorded(self):
         for _ in range(2):
@@ -109,6 +136,12 @@ class Safety(TestCase):
         for right in (False, True):
             self.assertFalse(self.s.skip((600, 414), right=right))
 
+    def test_skip_rejects_changed_offer_even_at_same_point(self):
+        self.s.prompt_options = ("riichi", "skip")
+        self.w.click.side_effect = lambda *args, verify, **kw: verify(board())
+        with patch("main.buttons", return_value={"skip": (620, 414), "kan": (483, 414)}):
+            self.assertFalse(self.s.skip((620, 414)))
+
     def test_waiting_enters_new_round_only_once(self):
         self.s.riichi_active = True
         self.s.tactics.river.append("5m")
@@ -133,4 +166,4 @@ class Safety(TestCase):
         self.s.advance(a, 10, 9.8)
         self.assertEqual(self.s.index, 2)
         self.assertFalse(self.s.tactics.river)
-        self.w.click.assert_called_once_with(618, 414)
+        self.w.click.assert_called_once_with(618, 414, verify=ANY)
