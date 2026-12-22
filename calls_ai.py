@@ -99,19 +99,11 @@ def matches_offer(hand, opts, position):
     return True
 
 
-def response(hand, opts, position, river, shown):
-    if not position or not position.last or len(hand) not in (13, 10, 7, 4) or not ai.valid(hand):
-        return None
+def offers(hand, opts, position):
+    """对已核对的提示，列出无需二次选择的组合和对应余牌。"""
     seat, code, _ = position.last
-    if seat in position.retired or seat == "self" or code not in IDS or position.opponents == 0:
-        return None
-    ids, c = tiles._parse(hand)
+    ids, _ = tiles._parse(hand)
     tile = IDS[code]
-    if c[tile] >= 4:
-        return None
-    need = (len(hand) - 1) // 3
-    before = ai.distance(c, need)
-    after_table = position.without_last()
     matches = [i for i, x in enumerate(ids) if x == tile]
     options = []
     if "pon" in opts and len(matches) == 2:
@@ -122,10 +114,27 @@ def response(hand, opts, position, river, shown):
             options.append(("chi", *seq))
     if "kan" in opts and len(matches) == 3 and _can_kan(position):
         options.append(("kan", matches, ()))
-    best = None
     for kind, picks, banned in options:
         meld = tuple(hand[i] for i in picks) + (code,)
         rest = tuple(x for i, x in enumerate(hand) if i not in picks)
+        yield Call(kind, meld, rest, banned)
+
+
+def response(hand, opts, position, river, shown):
+    if not position or not position.last or len(hand) not in (13, 10, 7, 4) or not ai.valid(hand):
+        return None
+    seat, code, _ = position.last
+    if seat in position.retired or seat == "self" or code not in IDS or position.opponents == 0:
+        return None
+    _, c = tiles._parse(hand)
+    if c[IDS[code]] >= 4:
+        return None
+    need = (len(hand) - 1) // 3
+    before = ai.distance(c, need)
+    after_table = position.without_last()
+    best = None
+    for call in offers(hand, opts, position):
+        kind, meld, rest, banned = call.kind, call.meld, call.rest, call.forbidden
         exposed = tuple(shown) + meld
         if kind == "kan":
             base = tiles._parse(rest)[1]
@@ -164,7 +173,7 @@ def response(hand, opts, position, river, shown):
                 continue
             score = d.score - 20 * d.shanten
         if best is None or score > best[0]:
-            best = score, Call(kind, meld, rest, banned)
+            best = score, call
     return best[1] if best else None
 
 

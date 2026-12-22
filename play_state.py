@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from position_ai import Position
+    from table_state import Position
 
 import tiles
 
@@ -52,6 +52,11 @@ class RoundState:
                 self.decision = None
 
     def reset_turn(self):
+        self.search_deadline = None
+        self.clear_read()
+
+    def clear_read(self):
+        """同巡复读时保留已经开始的出牌时限。"""
         self.hand = ()
         self.partial = ()
         self.partial_xs = ()

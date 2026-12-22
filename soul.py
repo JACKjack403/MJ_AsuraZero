@@ -1,13 +1,17 @@
 """第四档的牌效搜索。只使用手牌和可见信息，不模拟对手出牌。"""
 
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from math import log2
 from time import perf_counter
+from typing import Protocol
 
+import soul_opponents
 import strategy as ai
 import tiles
+from soul_defense import Battle
 from soul_score import Table, payment, red_tiles
 
 BUDGET = 0.24
@@ -142,11 +146,12 @@ class Wait:
 
 
 class Search:
-    def __init__(self, table, need, deadline, riichi):
+    def __init__(self, table, need, deadline, riichi, *, score=payment):
         self.table = table
         self.need = need
         self.deadline = deadline
         self.riichi = riichi
+        self.score = score
         self.cache = {}
 
     def check(self):
@@ -164,8 +169,8 @@ class Search:
                 continue
             self.check()
             args = state.base, i, state.reds, self.table
-            r = payment(*args, False, declare)
-            t = payment(*args, True, declare)
+            r = self.score(*args, False, declare)
+            t = self.score(*args, True, declare)
             if not furiten and r.points:
                 ron_count += state.live[i]
                 ron += state.live[i] * r.points
@@ -347,6 +352,21 @@ class Search:
         )
 
 
+class OpponentModel(Protocol):
+    def read(self, rival, position): ...
+    def risk(self, tile, rivals, seen, position, red=False): ...
+
+
+@dataclass(frozen=True)
+class Modules:
+    """每个实验版本可以单独替换对手模型、攻守、推演或计分。"""
+
+    model: OpponentModel = soul_opponents
+    defense: type[Battle] = Battle
+    search: type[Search] = Search
+    score: Callable = payment
+
+
 def select_discard(
     hand,
     options,
@@ -360,7 +380,9 @@ def select_discard(
     *,
     deep,
     started,
+    deadline=None,
     battle=None,
+    modules=Modules(),
 ):
     """按照完整推演层比较进攻候选，有可靠桌面时再与退向听方案比较。"""
     best = options[0]
@@ -373,7 +395,8 @@ def select_discard(
         return battle.choose([(d, False) for d in options]) if battle else best
     table = Table.read(position, melds)
     enough = not position or not position.scores or position.scores[-1] >= 1000
-    search = Search(table, need, started + BUDGET, enough)
+    limit = started + BUDGET if deadline is None else deadline
+    search = modules.search(table, need, limit, enough, score=modules.score)
     ids, counts = tiles._parse(hand)
     roots = []
     for d in options:

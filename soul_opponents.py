@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import prod
 
-from position_ai import IDS, SEATS
+from table_state import IDS, SEATS
 
 
 @dataclass(frozen=True)

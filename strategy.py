@@ -20,6 +20,14 @@ NAMES = tuple(k for k in tiles._IDS if not k.startswith("0"))
 SEARCH_SECONDS = 0.085
 
 
+def search_seconds(level):
+    if level == SOUL:
+        from soul import BUDGET
+
+        return BUDGET
+    return SEARCH_SECONDS
+
+
 def valid(hand):
     ids, counts = tiles._parse(hand)
     return bool(ids) and -1 not in ids and max(counts) <= 4
@@ -164,7 +172,7 @@ def _fold_candidate(scores, risks, low, position, hand, positions):
 
 def decide(
     hand, level, river=(), shown=(), allowed=None, *,
-    sent=(), position=None, deep=True, melds=(), riichi=None, locked=False,
+    sent=(), position=None, deep=True, melds=(), riichi=None, locked=False, deadline=None, modules=None,
 ):
     """按手牌位置返回首选，allowed 可限制立直亮牌。读不全时交给调用者复读。"""
     if level not in LEVELS[1:]:
@@ -172,7 +180,8 @@ def decide(
     if len(hand) not in tiles._HAND_SIZES or not valid(hand):
         return None
     started = perf_counter()
-    deadline = started + SEARCH_SECONDS
+    limit = started + search_seconds(level)
+    deadline = limit if deadline is None else min(limit, deadline)
     ids, counts = tiles._parse(hand)
     positions = {}
     for i in range(len(ids)) if allowed is None else allowed:
@@ -201,10 +210,14 @@ def decide(
         exposed = tiles._parse(x for r in rivals for row in (r.river, *r.groups) for x in row)[1]
         drawable = tuple(max(0, n - max(0, s - v)) for n, s, v in zip(left, sent_counts, exposed))
     battle = None
-    if level == SOUL and position and position.active and position.opponents != 0:
-        from soul_defense import Battle
+    if level == SOUL:
+        from soul import Modules, select_discard
 
-        battle = Battle(position, hand, positions, scores, left, drawable, locked)
+        if modules is None:
+            modules = Modules()
+        if position and position.active and position.opponents != 0:
+            battle = modules.defense(position, hand, positions, scores, left, drawable, locked,
+                                     model=modules.model)
     if position and level == EXPERT:
         fold = _fold_candidate(scores, risks, low, position, hand, positions)
         if fold is not None and scores[fold] > low:
@@ -276,11 +289,9 @@ def decide(
     options.sort(key=key, reverse=True)
     top = options[0]
     if level == SOUL:
-        from soul import select_discard
-
         return select_discard(
             hand, options, left, drawable, past, position, shown, melds, riichi,
-            deep=deep, started=started, battle=battle,
+            deep=deep, started=started, deadline=deadline, battle=battle, modules=modules,
         )
     if (
         not deep

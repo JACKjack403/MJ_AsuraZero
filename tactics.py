@@ -2,6 +2,7 @@
 
 from time import perf_counter
 
+from decision_core import Engine
 from play_policy import TurnPolicy
 from play_state import CallPrompt, RoundState
 import strategy
@@ -13,6 +14,10 @@ from window import Halt
 
 
 class Tactics(RoundState):
+    def __init__(self, level, *, engine=None):
+        super().__init__(level)
+        self.engine = engine if engine is not None else Engine()
+
     def refresh(self, s, t):
         if self.feed is not None:
             elapsed = t - s.zero
@@ -27,7 +32,7 @@ class Tactics(RoundState):
             return recommended
         hand = view.hand(frame, xs)
         official = tuple(min(range(len(xs)), key=lambda i: abs(xs[i] - x)) for x in recommended)
-        picks = strategy.exchange(hand, official)
+        picks = TurnPolicy.capture(self, hand=hand).exchange(official)
         if not picks:
             return recommended
         self.custom_swap = {xs[i]: hand[i] for i in picks}
@@ -252,13 +257,15 @@ class Tactics(RoundState):
                 return True
             s.log("skip", "本巡不选立直或杠")
             s.last_special = perf_counter()
-            self.reset_turn()
+            self.clear_read()
             self.declined = True
             return True
         return False
 
     def _decision(self, *, deep=True):
         if self.decision is None:
+            if self.search_deadline is None:
+                self.search_deadline = perf_counter() + strategy.search_seconds(self.level)
             self.decision = TurnPolicy.capture(self).decide(deep=deep)
         return self.decision
 
@@ -267,9 +274,9 @@ class Tactics(RoundState):
             raise Halt("手牌位置发生变化")
         indices = None if bright is None else [i for i, x in enumerate(xs) if x in bright]
         deep = s.urgent is not True and perf_counter() - s.first < 1.0
-        policy = TurnPolicy.capture(self)
         try:
-            index, d = policy.choose(self._decision(deep=deep), indices, deep=deep)
+            cached = self._decision(deep=deep)
+            index, d = TurnPolicy.capture(self).choose(cached, indices, deep=deep)
         except ValueError as exc:
             raise Halt(str(exc)) from exc
         if d:

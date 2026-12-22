@@ -8,9 +8,9 @@ import cv2
 import numpy as np
 
 from river_geometry import H, W, cells_in, cloth_bounds, detail, face_at, is_cloth, top_offset
+from table_state import SEATS
 
 BASE = Path(__file__).resolve().parent
-SEATS = ("left", "top", "right", "self")
 ROWS = 5
 
 

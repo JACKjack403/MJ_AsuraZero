@@ -57,7 +57,7 @@ class Plan:
 
 
 class Battle:
-    def __init__(self, position, hand, positions, scores, left, stock, locked):
+    def __init__(self, position, hand, positions, scores, left, stock, locked, *, model=opponents):
         self.position = position
         self.hand = hand
         self.positions = positions
@@ -67,14 +67,14 @@ class Battle:
         self.need = (len(hand) - 2) // 3
         self.stock = stock
         self.locked = locked
-        self.rivals = tuple(opponents.read(r, position) for r in position.active)
+        self.rivals = tuple(model.read(r, position) for r in position.active)
         seen = tuple(4 - x for x in left)
         self.risks = tuple(
-            opponents.risk(i, self.rivals, seen, position) for i in range(34)
+            model.risk(i, self.rivals, seen, position) for i in range(34)
         )
         self.cuts = {
             i: (
-                opponents.risk(i, self.rivals, seen, position, red=True)
+                model.risk(i, self.rivals, seen, position, red=True)
                 if hand[idx].startswith("0")
                 else self.risks[i]
             )

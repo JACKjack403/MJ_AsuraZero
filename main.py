@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import os
 import random
 from datetime import datetime
 from time import perf_counter as now, sleep
@@ -14,6 +15,8 @@ from action_recovery import recover_special, remaining_tags
 import discard_priority
 from strategy import LEVELS, ORIGINAL, CALL_LEVELS
 from tactics import Tactics
+from decision_core import Engine
+from decision_log import DecisionLog
 from play_input import GameInput
 from pointer_profile import think_delay
 from play_read import drawn_frame
@@ -33,7 +36,6 @@ class Session:
         if level not in LEVELS:
             raise ValueError("未知策略")
         self.level = level
-        self.tactics = None if level == ORIGINAL else Tactics(level)
         self.w = w
         self.actions = GameInput(w)
         self.emit = emit or (lambda *args: None)
@@ -41,6 +43,12 @@ class Session:
         self.folder = OUT / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
         self.folder.mkdir(parents=True)
         self.zero = now()
+        self.tactics = None
+        if level != ORIGINAL:
+            log = None
+            if os.getenv("ASURAZERO_DECISION_LOG") != "0":
+                log = DecisionLog(self.folder / "decisions.jsonl", zero=self.zero)
+            self.tactics = Tactics(level, engine=Engine(record=log))
         self.shot_at = -10
         self.prev = self.zero
         self.last_switch = -10
@@ -457,7 +465,7 @@ class Session:
             if self.clicked is None and not self.declared:
                 self.pick = self.discard_plan = self.retry_plan = None
                 if self.tactics:
-                    self.tactics.reset_turn()
+                    self.tactics.clear_read()
             return False
         self.clicked = receipt.finished
         self.pending_discard = plan
@@ -534,7 +542,7 @@ class Session:
         if self.tactics:
             self.tactics.kan = None
             if not self.declared:
-                self.tactics.reset_turn()
+                self.tactics.clear_read()
         self.log("special_cancelled", kind)
         return False
 

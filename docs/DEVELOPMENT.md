@@ -14,6 +14,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 并行开发
 
+本机以 `MJ_AsuraZero` 为正式仓库。并行任务从这个仓库创建独立工作区，验收后合回这里的 main。旧版目录只供对照。
+
 日常维护使用 main。独立功能、修复和实验分别使用 feature/、fix/、experiment/ 前缀。需要同时运行两个版本时，从仓库根目录创建独立工作区。例如：
 
 ```powershell
