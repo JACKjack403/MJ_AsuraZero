@@ -83,8 +83,14 @@ class RecoveryTests(unittest.TestCase):
         self.m.pending_confirm = 1.5
         self.m.resume_after = 2
         self.m.advance(board(), 4, 2)
-        with self.assertRaisesRegex(Halt, "换牌确认"):
-            self.m.advance(board(), 9.6, 4)
+        self.m.advance(board(), 9.6, 4)
+        self.assertTrue(self.m.confirm_expired)
+        self.assertFalse(self.m.playing)
+        self.m.advance(board(), 10, 9.6)
+        with patch("series.layout", return_value=[1]*14):
+            self.m.advance(board(), 10.3, 10)
+        self.assertTrue(self.m.playing)
+        self.assertIsNone(self.m.pending_confirm)
         self.w.click.assert_not_called()
 
     def test_waiting_without_title_or_controls_prevents_reclick(self):

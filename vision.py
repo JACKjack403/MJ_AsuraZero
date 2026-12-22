@@ -5,11 +5,11 @@ import re
 import cv2
 import numpy as np
 import brush_text
+from handlayout import HAND, DRAWS, tile_height
 from room import score, sample
 from window import BASE
 
-HAND = [round(128.5 + i * 45.3) for i in range(13)]
-DRAW = 732
+DRAW = DRAWS[0]
 SLOTS = HAND + [DRAW]
 
 
@@ -137,10 +137,42 @@ def room_kind(a):
     return kind if any(word == expected and conf >= .82 for word, conf in _read(parts)) else None
 
 
+@lru_cache(maxsize=8)
+def _toolbar(raw):
+    # 只比对各行字形。绿色通道对已开启的绿字和未开启的蓝灰字都有对比度。
+    strip = np.frombuffer(raw, np.uint8).reshape(162, 46)
+    ref = sample("toggle")
+    points = []
+    for i in range(4):
+        top = i * 31
+        area = strip[top:top+69]
+        _, value, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(
+            area, ref[top:top+24], cv2.TM_CCOEFF_NORMED))
+        if value >= .66:
+            points.append((i, x + 12, 248 + top + y + 12))
+    if len(points) < 3:
+        return ()
+    (first, _, y0), (last, _, y1) = points[0], points[-1]
+    step = (y1 - y0) / (last - first)
+    if (not 28 <= step <= 35 or max(x for _, x, _ in points) - min(x for _, x, _ in points) > 2
+            or any(abs(y-y0-(i-first)*step) > 2 for i, _, y in points)):
+        return ()
+    return tuple(points)
+
+
+def toolbar(a):
+    return _toolbar(a[248:410, :46, 1].tobytes())
+
+
 def controls(a):
-    return sum(val is not None for val in switches(a)) >= 3 and (
-        score(a, "toggle", 7, 271) > 0.56 or exchange(a)
-    )
+    status = switches(a)
+    if sum(val is not None for val in status) < 3:
+        return False
+    if score(a, "toggle", 7, 271) > .56 or exchange(a):
+        return True
+    # 单行遮挡或背景干扰时要求至少三行同时读清字形、位置和状态。
+    return sum(status[i] is not None and abs(x-19) <= 4 and abs(y-283-i*31) <= 5
+               for i, x, y in toolbar(a)) >= 3
 
 
 def _white_strokes(gray):
@@ -253,10 +285,10 @@ def switches(a):
     result = []
     for y in (284, 315, 345, 376):
         b = a[y - 11 : y + 12, 7:31]
-        if cv2.countNonZero(cv2.inRange(b, (0, 160, 0), (255, 255, 105))) > 65:
+        if 65 < cv2.countNonZero(cv2.inRange(b, (0, 160, 0), (255, 255, 105))) < 460:
             result.append(True)
             continue
-        if cv2.countNonZero(cv2.inRange(b, (145, 115, 93), (255, 255, 255))) > 63:
+        if 63 < cv2.countNonZero(cv2.inRange(b, (145, 115, 93), (255, 255, 255))) < 460:
             result.append(False)
             continue
         result.append(None)
@@ -362,7 +394,21 @@ def exchange_raised(a):
         elif bottom > 165 and top < 155 and np.median(strip[22:26]) > 165:
             continue
         elif x != DRAW or max(top, bottom) >= 135:
-            return None
+            # 亮桌布下看牌身两侧和上下延伸。没有独立摸牌时只允许末列为空。
+            height = tile_height(a, x)
+            if height == 23 and top > 165 and np.median(strip[58:64]) > 165:
+                raised.append(x)
+            elif height == 0 and bottom > 165 and np.median(strip[25:28]) > 165:
+                continue
+            elif x != DRAW or height is not None:
+                return None
+            else:
+                # 仅有十三张时末列可见花纹桌布。缺少成对牌缝时，任何一侧
+                # 仍有连续、中性的白面都视为未读清，不能漏计刚抬起的摸牌。
+                ends = a[np.array([451, 452, 453, 532, 533, 534]), x-14:x+15]
+                white = (ends.min(axis=2) > 165) & (np.ptp(ends, axis=2) < 24)
+                if np.ptp(strip[18:56]) > 60 and (white.sum(axis=1) >= 22).any():
+                    return None
     return raised
 
 

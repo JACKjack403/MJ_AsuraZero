@@ -15,7 +15,6 @@ from series import Match
 from table_identity import TableIdentity
 from tests.test_turn_safety import HAND, XS, board
 from turn_guard import Discard
-from window import Halt
 
 
 def no_title(frame):
@@ -183,9 +182,12 @@ class LiveTable(TestCase):
         xs = self.t.layout(frame)
         self.w.click.side_effect = lambda *args, verify, **kw: verify(frame)
         with patch("main.now", return_value=self.m.zero+2.51):
-            with self.assertRaisesRegex(Halt, "迟到"):
-                self.m.click_discard(xs, xs[0])
+            self.assertFalse(self.m.click_discard(xs, xs[0]))
         self.assertIsNone(self.m.sent_discard)
+        with patch("main.now", return_value=self.m.zero+2.8):
+            self.feed(frame, 2.8)
+        self.assertIsNotNone(self.m.sent_discard)
+        self.assertNotEqual(self.m.sent_discard.tile, "8s")
 
     def test_stale_pon_buttons_do_not_send_twice(self):
         self.setup_pon()

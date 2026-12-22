@@ -87,7 +87,7 @@ stop = threading.Event()
 
 
 def emit(kind, value):
-    if kind in {"status", "log", "room", "completed", "attention", "latency", "clock"}:
+    if kind in {"status", "log", "room", "completed", "attention", "recovered", "latency", "clock"}:
         send("event", kind=kind, value=value)
 
 

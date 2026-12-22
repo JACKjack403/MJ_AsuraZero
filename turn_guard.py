@@ -6,10 +6,18 @@ from dataclasses import dataclass
 import numpy as np
 
 import vision
+import tiles
 from buttons import buttons
 from discard_priority import reader
 from faces import crops
-from handlayout import bright_tiles, hover_center, layout
+from handlayout import bright_tiles, hover_center, layout, tile_height
+
+
+def readable(hand, size, *, unknown=0):
+    """赤五和普通五共用四张上限。缺少一整列时不能用 zip 截断比较。"""
+    return (len(hand) == size and size > 0 and hand.count("?") <= unknown
+            and all(t == "?" or t in tiles._IDS for t in hand)
+            and max(tiles._parse(hand)[1]) <= 4)
 
 
 def hover_lifts(frame, x):
@@ -35,6 +43,8 @@ def hover_lifts(frame, x):
                 return tuple(dict.fromkeys((lift, 23, lift-1, lift+1)))
         if hover_center(frame, x) is not None and np.median(frame[510:513, x-15:x+16].min(2)) > 165:
             return (23, 22, 24)
+    if tile_height(frame, x) == 23:
+        return (23, 22, 24)
     if not valid.any():
         return ()
     lift = 32 - int(np.argmax(np.where(valid, delta.mean(axis=1), 0)))
@@ -48,6 +58,7 @@ def _aligned(frame, x, lift):
     if not lift:
         return frame
     aligned = frame.copy()
+    aligned[449:461, x-22:x+23] = 0
     aligned[461:540, x-22:x+23] = frame[461-lift:540-lift, x-22:x+23]
     return aligned
 
@@ -68,11 +79,12 @@ class Discard:
     def tile(self):
         return self.hand[self.xs.index(self.pick)]
 
-    def matches(self, frame):
-        return self.mismatch(frame) is None
+    def matches(self, frame, *, strict=False):
+        return self.mismatch(frame, strict=strict) is None
 
-    def mismatch(self, frame, detail=None):
-        if self.tile == "?" or not vision.own(frame) or vision.exchange(frame):
+    def mismatch(self, frame, detail=None, *, strict=False):
+        if (not readable(self.hand, len(self.xs), unknown=2) or self.tile == "?"
+                or not vision.own(frame) or vision.exchange(frame)):
             return "目标未知或回合变化"
         if not self.riichi and vision.choosing_discard(frame):
             return "已进入立直选牌界面"
@@ -84,7 +96,7 @@ class Discard:
             detail["lifts"] = lifts
         first_error = None
         for lift in lifts:
-            error, retry = self._check_height(frame, lift, detail)
+            error, retry = self._check_height(frame, lift, detail, strict)
             if not retry:
                 return error
             first_error = first_error or error
@@ -94,7 +106,7 @@ class Discard:
                                        or (lifts[0] != 0 and not detail.get("layout_seen")))
         return first_error
 
-    def _check_height(self, frame, lift, detail):
+    def _check_height(self, frame, lift, detail, strict):
         a = _aligned(frame, self.pick, lift)
         xs = layout(a) or layout(a, packed=(len(self.xs),))
         if not xs and 21 <= lift <= 25:
@@ -112,6 +124,8 @@ class Discard:
         if self.riichi and self.pick not in bright_tiles(a, list(self.xs)):
             return "立直候选未亮起", False
         fresh = reader().read(crops(a, xs))
+        if len(fresh) != len(xs):
+            return "手牌张数与牌位不符", False
         current = fresh[self.xs.index(self.pick)]
         if detail is not None:
             detail["reads"][lift] = current
@@ -121,10 +135,21 @@ class Discard:
         if current != self.tile:
             # 只对读不清的牌尝试邻近高度，明确读到不同牌时禁止继续搜索。
             return f"目标 x={self.pick} 计划 {self.tile}，复读 {current}，悬停校正 {a is not frame}", current == "?"
+        # 立直选牌界面会主动压暗整手，仅在目标亮起且其余已读牌均无冲突时例外。
+        allowance = len(xs)-1 if self.riichi and vision.choosing_discard(frame) else 2
+        if not readable(fresh, len(xs), unknown=0 if strict else allowance):
+            return "整手复核未通过", False
+        if "?" in self.hand:
+            combined = tuple(new if old == "?" else old for old, new in zip(self.hand, fresh))
+            if not readable(combined, len(xs), unknown=2):
+                return "两次读数合并后牌数冲突", False
+        if strict and tuple(fresh) != self.hand:
+            return "重试时未能逐张确认同一手牌", False
         return None, False
 
     def confirmed(self, frame):
-        if frame is None or vision.own(frame) or vision.exchange(frame):
+        if (frame is None or vision.own(frame) or vision.exchange(frame)
+                or vision.choosing_discard(frame) or buttons(frame, include_pon=True)):
             return False
         return self.remaining_matches(frame)
 
@@ -133,7 +158,13 @@ class Discard:
         xs = layout(frame, packed=(len(self.hand) - 1,))
         if not xs:
             return False
-        remaining = Counter(reader().read(crops(frame, xs)))
+        labels = reader().read(crops(frame, xs))
+        if not readable(labels, len(self.hand)-1):
+            return False
+        return self.rest_matches(labels)
+
+    def rest_matches(self, labels):
+        remaining = Counter(labels)
         expected = Counter(self.hand)
         expected[self.tile] -= 1
         # 允许其他未知牌，不允许目标牌数量不符或剩余位置有冲突。

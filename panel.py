@@ -825,7 +825,7 @@ class Panel:
             client.ready = False
             self._refresh_web()
             self._handle("error", value)
-        elif kind in ("room", "log", "completed", "status", "latency", "clock"):
+        elif kind in ("room", "log", "completed", "status", "latency", "clock", "attention", "recovered"):
             self._handle(kind, value)
 
     def _handle(self, kind, value):

@@ -59,6 +59,7 @@ class RoundState:
 
     def clear_read(self):
         """同巡复读时保留已经开始的出牌时限。"""
+        self.read_wait = False
         self.hand = ()
         self.partial = ()
         self.partial_xs = ()

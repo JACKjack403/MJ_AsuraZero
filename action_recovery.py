@@ -35,9 +35,11 @@ def recover_special(s, frame, t, kind, opts):
         return True
     if not opts and kind == "riichi" and _can_back(frame):
         s.ordinary_layout = None
-        if ((s.riichi_attempts >= 3 or not bright_tiles(frame, s.declared))
+        expired = s.recovery.deadline is not None and t > s.recovery.deadline + .8
+        if ((s.riichi_attempts >= 3 or s.recovery.exhausted or expired
+             or not bright_tiles(frame, s.declared))
                 and t - s.last_special > .4):
-            if s.act(*BACK, verify=lambda a: s.on_table(a) and _can_back(a)):
+            if s.prompt_action("back", lambda: s.act(*BACK, verify=lambda a: s.on_table(a) and _can_back(a))):
                 s.last_special = t
                 s.log("special_back", kind)
             return True

@@ -4,6 +4,82 @@ import cv2
 import numpy as np
 
 
+HAND = [round(128.5 + i * 45.3) for i in range(13)]
+DRAWS = [round(732 - 135.9*i) for i in range(5)]
+
+
+def _side_positions(a, xs):
+    """逐列实测两条纵向牌缝。0 表示没测到完整牌宽，-1 表示高度不明。"""
+    start = min(xs) - 28
+    gray = cv2.cvtColor(a[453:533, start:max(xs)+29], cv2.COLOR_BGR2GRAY).astype(np.int16)
+    delta = gray[:, 2:] - gray[:, :-2]
+    columns = np.asarray(xs) - start - 1
+
+    def seam(step, inside, side):
+        # 先在抬起和落下共有的牌身找两侧，再独立核对上下延伸部分。
+        edge = (step >= 26) & (inside >= 100)
+        middle = edge[23:54].sum(axis=0)
+        upper = ((step[:10] >= 18) & (inside[:10] >= 150)).sum(axis=0)
+        lower = edge[-12:].sum(axis=0)
+        score = (middle >= 21) * (middle + np.maximum(upper, lower))
+        search = columns[:, None] + 22*side + np.arange(-3, 4)
+        best = search[np.arange(len(xs)), np.argmax(score[search], axis=1)]
+        near = best[:, None] + np.arange(-2, 3)
+        # 白桌布可能和一侧亮边等亮。另一侧必须实际延伸到上方、并在底部消失。
+        ends = ((upper[near] >= 8) & (middle[near] >= 26) & (lower[near] <= 2)).any(axis=1)
+        return (best - columns, score[best] > 0,
+                upper[near].max(axis=1) >= 6, lower[near].max(axis=1) >= 8, ends)
+
+    left, lmid, lup, ldown, lend = seam(delta, gray[:, 2:], -1)
+    right, rmid, rup, rdown, rend = seam(-delta, gray[:, :-2], 1)
+    width = right - left
+    pair = lmid & rmid & (width >= 41) & (width <= 46)
+    centers = np.asarray(xs) + np.rint((left + right)/2).astype(int)
+    # 亮桌布会延续相邻牌的阴影，必须在相应高度另见完整的白色牌面。
+    cols = np.asarray(xs)[:, None] + np.arange(-14, 15)
+    top = (a[451:455, cols].min(axis=-1) > 165).sum(axis=(0, 2)) >= 85
+    bottom = (a[532:535, cols].min(axis=-1) > 100).sum(axis=(0, 2)) >= 58
+    raised = lup & rup & top
+    down = ldown & rdown & bottom & ~raised
+    # 桌布几乎与白面等亮时，一个竖边也可能属于邻牌。只有一个高度的
+    # 完整牌面可读时才认定该高度，不能单靠邻牌阴影把两张同时算作抬起。
+    ambiguous = pair & top & (lend | rend) & ~raised
+    if ambiguous.any():
+        from discard_priority import reader
+
+        for i in np.flatnonzero(ambiguous):
+            x = xs[i]
+            up, normal = reader().read([a[y:y+71, x-22:x+23] for y in (446, 469)])
+            raised[i] = up != "?" and normal == "?"
+            down[i] = normal != "?" and up == "?" and bottom[i]
+    return np.where(pair, centers, 0), np.where(pair & (raised | down), np.where(raised, 23, 0), -1)
+
+
+def tile_height(a, x):
+    """从白面侧边独立区分悬停、落下与不确定。"""
+    if not 28 <= x < a.shape[1]-28:
+        return None
+    _, heights = _side_positions(a, [x])
+    return int(heights[0]) if heights[0] >= 0 else None
+
+
+def _side_layout(a, packed):
+    # 只在牌背、桌布或称号遮住顶边时复核。不能按预定间距凭空补牌。
+    centers, heights = _side_positions(a, HAND + DRAWS)
+    n = int(np.count_nonzero(centers[:13]))
+    if not n or not centers[:n].all() or np.any(heights[:n] != 0):
+        return []
+    # 只考虑与已测连牌分离的摸牌位，避免把索子内部竖纹当成副露后摸牌。
+    visible = (centers > centers[n-1] + 35)
+    visible[:13] = True
+    present = visible & (centers > 0)
+    xs = np.sort(centers[present])
+    if (np.all(heights[present] == 0) and _spacing(xs, packed)
+            and _levels(a, xs).min() >= 95 and not _raised_tail(a, xs)):
+        return xs.tolist()
+    return []
+
+
 def _edge_layout(gray, delta):
     active = delta > np.maximum(6, 0.06 * gray[2:])
     coords = np.nonzero(np.diff(active, axis=1, prepend=False, append=False))[1]
@@ -29,12 +105,15 @@ def _centers(edge, contrast):
 
 
 def _spacing(xs, packed=()):
-    if len(xs) not in (packed or (14, 11, 8, 5, 2)) or not 80 <= xs[0] <= 440:
+    # 打出动画和悬停可能只留下右半手，恰好也是合法张数。副露不会移动左端。
+    if len(xs) not in (packed or (14, 11, 8, 5, 2)) or abs(xs[0] - HAND[0]) > 5:
         return False
     intervals = np.diff(xs)
     if packed:
         return np.all((intervals >= 42) & (intervals <= 49))
-    return 53 <= intervals[-1] <= 70 and np.all((intervals[:-1] >= 42) & (intervals[:-1] <= 49))
+    draw = DRAWS[(14-len(xs))//3]
+    return (abs(xs[-1] - draw) <= 5 and 55 <= intervals[-1] <= 65
+            and np.all((intervals[:-1] >= 42) & (intervals[:-1] <= 49)))
 
 
 def _levels(a, xs):
@@ -79,10 +158,25 @@ def hover_center(a, x):
     return None
 
 
+def _raised_tail(a, xs):
+    # 指针特效可能正好抹掉末张牌身的一侧，独立检查仍可见的上方两条侧边。
+    return any(hover_center(a, x) is not None for x in HAND + DRAWS if 35 < x-xs[-1] < 72)
+
+
 def layout(a: np.ndarray, *, packed=(), hover=None) -> list[int]:
     """默认要求独立摸牌。换牌、碰牌时可指定连续手牌的合法张数。"""
-    if a.shape != (562, 918, 3) or a.dtype != np.uint8:
+    if a is None or a.shape != (562, 918, 3) or a.dtype != np.uint8:
         return []
+    xs = _top_layout(a, packed, hover)
+    if xs:
+        # 末张悬停、或动画使部分牌顶消失时，不能把左侧几张直接当作余牌。
+        tail = [x for x in HAND + DRAWS if x > xs[-1]+35]
+        if not tail or (not _side_positions(a, tail)[0].any() and not _raised_tail(a, xs)):
+            return xs
+    return _side_layout(a, packed)
+
+
+def _top_layout(a, packed, hover):
     gray = cv2.cvtColor(a[461:476], cv2.COLOR_BGR2GRAY)
     delta = cv2.subtract(gray[2:], gray[:-2])
     xs = _without_decoration(a, _edge_layout(gray, delta), packed)

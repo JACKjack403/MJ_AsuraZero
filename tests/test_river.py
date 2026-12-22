@@ -173,6 +173,24 @@ class RiverHistory(unittest.TestCase):
         self.assertEqual(json.loads(data)["component"], "river")
         self.assertNotIn("private", data)
 
+    def test_observer_recovers_on_fresh_frame_after_backoff(self):
+        obs = Observer(self.folder, Mock())
+        self.addCleanup(obs.close)
+        obs.feed = Mock(valid_after=0, latest="old")
+        with patch.object(obs.reader, "read", side_effect=RuntimeError("temporary")):
+            obs._process(None, 1, 2.)
+        self.assertTrue(obs.failed)
+        self.assertIsNone(obs.feed.latest)
+        self.assertEqual(obs.feed.valid_after, 2.)
+        frame = np.zeros((562, 918, 3), np.uint8)
+        obs.offer(frame, 1, 2.2)
+        self.assertIsNone(obs.job)
+        obs.offer(frame, 1, 2.6)
+        obs.job.result(timeout=5)
+        self.assertFalse(obs.failed)
+        self.assertEqual(obs.failures, 0)
+        obs.feed.publish.assert_called_once()
+
     def test_history_dedup_and_reset(self):
         j = self.journal
         j.update(1, 0, rivers("1m"))

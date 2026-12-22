@@ -263,9 +263,9 @@ class Recovery(TestCase):
         stamp(a, "tag", XS[2]-15, 451)
         self.w.web_mode = True
         self.w.click.side_effect = lambda *args, verify=None, **kw: verify(a) if verify else False
-        with self.assertRaisesRegex(main.Halt, "连续三次"):
-            for dt in (.1, .5, .9, 1.2, 2.1):
-                self.s.swap(a, self.t+dt)
+        for dt in (.1, .5, .9, 1.2, 2.1, 3, 5, 9):
+            self.s.swap(a, self.t+dt)
+        self.assertIn("没有进展", self.s.exchange_issue)
         picked = [c.args[0] for c in self.w.click.call_args_list if c.args[1] == 503]
         self.assertEqual(picked, [XS[2]]*3)
         self.s.drop_actions()
@@ -393,12 +393,20 @@ class Recovery(TestCase):
         self.assertIsNone(self.s.pending_discard)
         self.assertIn("timing_ms", (self.s.folder / "events.csv").read_text(encoding="utf-8-sig"))
 
-    def test_unconfirmed_move_releases_restriction(self):
+    def test_unconfirmed_move_waits_for_opponent_before_releasing_restriction(self):
         self.s.tactics.blocked = (1, 4)
         self.s.tactics.after_pon = 11
         self.s.click_discard(XS, XS[4])
         for dt in (.2, .4, .6, .8):
             self.step(board(()), dt)
+        self.assertTrue(self.s.tactics.blocked)
+        other = board(HAND[:-1])
+        other[211:239, 398:411] = (10, 230, 244)
+        self.step(other, 2.5)
+        self.assertIsNotNone(self.s.sent_discard)
+        self.step(other, 2.7)
+        self.assertIsNone(self.s.sent_discard)
+        self.w.click.assert_called_once()
         self.assertFalse(self.s.tactics.blocked)
         self.assertFalse(self.s.tactics.after_pon)
         self.assertFalse(self.s.tactics.river)

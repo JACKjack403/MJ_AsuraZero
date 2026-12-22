@@ -50,7 +50,7 @@ class GameInput:
         self.rest()
         return accepted
 
-    def discard(self, plan, on_table, blocked):
+    def discard(self, plan, on_table, blocked, *, strict=False):
         started = perf_counter()
         checked = None
         reason = "未通过牌桌或回合复核"
@@ -59,7 +59,7 @@ class GameInput:
             nonlocal checked, reason
             checked = perf_counter()
             detail = {}
-            reason = plan.mismatch(frame, detail) if on_table(frame) else "牌桌标识变化"
+            reason = plan.mismatch(frame, detail, strict=strict) if on_table(frame) else "牌桌标识变化或已过复核期限"
             if reason:
                 blocked(frame, reason, detail)
             return reason is None

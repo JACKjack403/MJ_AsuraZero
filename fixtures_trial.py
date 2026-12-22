@@ -88,12 +88,12 @@ document.addEventListener('mousemove',e=>{
 </script>"""
 (folder/'title-loss.html').write_text(loss, encoding='utf-8')
 
-# 回合灯每周期熄灭多帧，整手无法读取，必须在一次等待期限内交还。
+# 回合灯每周期熄灭多帧，撤走遮挡前应无输入，撤走后同一任务能恢复。
 pulse = scene(SOUL) + """
-<div style="position:absolute;top:550px;left:0;width:100%;height:170px;background:#24242e"></div>
+<div id="obstruction" style="position:absolute;top:550px;left:0;width:100%;height:170px;background:#24242e"></div>
 <div id="lamp" style="position:absolute;top:336px;left:526px;width:100px;height:18px;
 background:#1e643c"></div>
-<script>setInterval(()=>lamp.hidden=!lamp.hidden,350)</script>"""
+<script>window.pulseTimer=setInterval(()=>lamp.hidden=!lamp.hidden,350)</script>"""
 (folder/'unread.html').write_text(pulse, encoding='utf-8')
 
 # 第一个悬停目标的牌面始终不可读。只有移动到其他牌位才应实际按下。
@@ -116,8 +116,8 @@ def missing_switch(frame):
 
 with patch("tools.check_web.screen", missing_switch):
     (folder/'missing.html').write_text(scene(SOUL), encoding='utf-8')
-blocked = scene(SOUL).replace("if(e.clientY>=615 && e.clientY<=660){", "if(false){")
-assert "if(false){" in blocked
+blocked = scene(SOUL).replace("if(e.clientY>=615 && e.clientY<=660){", "window.showRest=()=>{")
+assert "window.showRest" in blocked
 # 模拟同一手牌不变、回合灯每秒暗几帧。旧逻辑会在每次复亮后重新出牌。
 blocked += """<div id="pulse" style="display:none;position:absolute;background:#1e643c;
   top:336px;left:526px;width:100px;height:18px"></div>

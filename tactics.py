@@ -3,14 +3,14 @@
 from time import perf_counter
 
 from decision_core import engine_for
-from play_policy import TurnPolicy
+from play_policy import NoCandidate, TurnPolicy
 from play_state import CallPrompt, RoundState
 import strategy
 import tiles
 import play_read as view
 from buttons import safe_to_skip
 from discard_priority import _merge_reads
-from window import Halt
+from turn_guard import readable
 
 
 class Tactics(RoundState):
@@ -59,8 +59,12 @@ class Tactics(RoundState):
         if frame is not None and "skip" in opts and s.reserve_skip(frame, opts) is True:
             self.last_prompt = t
             return
-        if self.level not in strategy.CALL_LEVELS or status[2] is not False:
+        if self.level not in strategy.CALL_LEVELS:
             self.clear_prompt()
+            if (safe_to_skip(opts) and {"chi", "pon"}.intersection(opts)
+                    and s.skip(opts["skip"])):
+                self.last_prompt = t
+                s.log("skip", "保持门清")
             return
         if "skip" not in opts:
             self.clear_prompt()
@@ -82,7 +86,8 @@ class Tactics(RoundState):
             return
         if not {"chi", "pon", "kan"}.intersection(opts):
             return
-        self._respond_call(s, frame, t, opts)
+        if s.prompt_available("call"):
+            self._respond_call(s, frame, t, opts)
 
     def _pending(self, s, reason):
         if self.prompt.issue != reason:
@@ -249,13 +254,19 @@ class Tactics(RoundState):
                 abs(x - y) <= 3 for x, y in zip(xs, self.partial_xs)
             ):
                 hand = _merge_reads(self.partial, hand)
-            if not strategy.valid(hand):
+            if len(hand) != len(xs) or not strategy.valid(hand):
                 self.partial, self.partial_xs = hand, tuple(xs)
                 if t - s.turn < (0.24 if s.urgent is True else 0.65):
                     return True
-                if hand.count("?") > 2 or "?" not in hand or max(tiles._parse(hand)[1]) > 4:
-                    raise Halt("无法确认手牌，已停止以免误打")
+                if not readable(hand, len(xs), unknown=2) or "?" not in hand or opts:
+                    if not self.read_wait:
+                        s.log("hand_unread", (len(xs), hand.count("?")))
+                        self.read_wait = True
+                    return True
                 s.log("partial_read", hand)
+            if self.read_wait:
+                s.log("hand_recovered", len(xs))
+                self.read_wait = False
             self.partial = self.partial_xs = ()
             self.hand, self.xs = hand, tuple(xs)
             self.decision = None
@@ -265,6 +276,8 @@ class Tactics(RoundState):
                 self.riichi_offer = offer
                 self.decision = None
         if self.declined:
+            if safe_to_skip(opts) and ("kan" in opts or "riichi" in opts):
+                return self._pass(s, opts)
             opts.pop("kan", None)
             opts.pop("riichi", None)
             return False
@@ -305,14 +318,16 @@ class Tactics(RoundState):
 
     def choose(self, s, xs, bright=None):
         if not self.matches(xs):
-            raise Halt("手牌位置发生变化")
+            return None
         indices = None if bright is None else [i for i, x in enumerate(xs) if x in bright]
         deep = s.urgent is not True and perf_counter() - s.first < 1.0
         try:
             cached = self._decision(deep=deep)
             index, d = TurnPolicy.capture(self).choose(cached, indices, deep=deep)
-        except ValueError as exc:
-            raise Halt(str(exc)) from exc
+        except NoCandidate:
+            if not bright:
+                self.clear_read()
+            return None
         if d:
             if d.plan:
                 s.log("soul_defense", d.plan.summary())

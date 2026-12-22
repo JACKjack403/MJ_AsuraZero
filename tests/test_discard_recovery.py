@@ -14,7 +14,6 @@ from series import Match
 from strategy import SOUL
 from tests.test_turn_safety import HAND, XS, board
 from turn_guard import Discard, hover_lifts
-from window import Halt
 import tiles
 import web_window
 
@@ -114,10 +113,8 @@ class Recovery(TestCase):
         r = DiscardRecovery()
         r.failed(p, 0, True)
         self.assertEqual(r.alternate(p, self.s.tactics, None, [XS[5], XS[6]]), XS[6])
-        with self.assertRaises(Halt):
-            r.alternate(p, self.s.tactics, None, [XS[5]])
-        with self.assertRaises(Halt):
-            r.alternate(Discard(XS, HAND[:-1]+("1p",), XS[5]), self.s.tactics, None)
+        self.assertIsNone(r.alternate(p, self.s.tactics, None, [XS[5]]))
+        self.assertIsNone(r.alternate(Discard(XS, HAND[:-1]+("1p",), XS[5]), self.s.tactics, None))
         self.assertFalse(p.matches(board(HAND)))
 
     def test_preserves_red_and_normal_five(self):
@@ -154,11 +151,14 @@ class Recovery(TestCase):
         r.failed(p, 10, False)
         r.failed(p, 10.3, False)
         self.assertEqual(r.deadline, 11.8)
-        with self.assertRaises(Halt):
-            r.check(11.8)
+        self.assertTrue(r.check(11.79))
+        self.assertFalse(r.check(11.8))
         r.failed(Discard(XS, HAND, XS[1]), 10.4, True)
-        with self.assertRaises(Halt):
-            r.failed(Discard(XS, HAND, XS[2]), 10.5, True)
+        r.failed(Discard(XS, HAND, XS[2]), 10.5, True)
+        self.assertTrue(r.exhausted)
+        self.assertFalse(r.check(10.6))
+        self.assertFalse(r.observe(11, XS, HAND))
+        self.assertFalse(r.observe(11.4, XS, HAND))
 
     def test_unknown_only_can_try_neighboring_heights(self):
         frame = board(HAND, XS[2])

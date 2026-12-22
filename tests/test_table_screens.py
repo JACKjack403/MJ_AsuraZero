@@ -8,19 +8,21 @@ from unittest.mock import Mock, patch
 import cv2
 import river
 import strategy
+import vision
 from buttons import buttons
 from river import Reader, SEATS
 from river_log import Observer
 from series import Match
 from web_window import allowed
-from window import load
+from window import load, normalize_client
 
 
 OUT = Path(__file__).resolve().parents[1] / "out"
 CLOTH = OUT / "cloth_review"
 FAILURE = OUT / "failure-1330.png"
 
-# 逐张核对牌桌原图及放大的四向条带，依次为上家、对家、下家、自己。! 表示横置。
+# 外部牌谱截图。3-0 有 MAKA 评价与分支跳转，其余有巡目播放条。
+# 只核对牌河和拒绝入桌。依次为上家、对家、下家、自己。! 表示横置。
 TABLES = """
 0-3 1z9m9s2z5z3m5z2s4p 4z6z6z1p2z2s8s5z5z3z 9p6z4z4z5s7s!3p4p6z 9p1s7s3s1m1s3z6m1s
 0-4 2z3z7z6z1z2m2p6p4z5p 7p9s1s6p8m3s9p6m 2z4z2p5p6s9s4z4p!6m 1p2z7z3m5z1z9s6z4p
@@ -52,6 +54,15 @@ def describe(rows):
 
 
 class TableScreens(TestCase):
+    @skipUnless(CLOTH.is_dir(), "本机未安装多桌布截图")
+    def test_replay_images_are_not_live_tables(self):
+        for line in TABLES.strip().splitlines():
+            key = line.split()[0]
+            a = normalize_client(load(CLOTH / f"{key}.png"))
+            with self.subTest(key=key):
+                self.assertFalse(vision.controls(a))
+                self.assertFalse(vision.match_name(a))
+
     @skipUnless(CLOTH.is_dir(), "本机未安装多桌布截图")
     def test_public_tables(self):
         for line in TABLES.strip().splitlines():

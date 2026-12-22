@@ -91,7 +91,8 @@ class ClientReplay(TestCase):
     def test_confirm_after_lamp_pulse_and_briefly_obscured_tile(self):
         for start, x, tile, sequence in (
             (1320, 627, "2z", (1334, 1338, 1346, 1374, 1380)),
-            (9081, 536, "7z", (9121, 9125, 9129, 9133, 9141)),
+            (9081, 536, "7z", (9121,)),
+            (9081, 536, "7z", (9125, 9129, 9133, 9141)),
         ):
             with TemporaryDirectory() as tmp, patch("main.OUT", Path(tmp)):
                 w = Mock(web_mode=False)
@@ -101,13 +102,18 @@ class ClientReplay(TestCase):
                 s.first = s.turn = s.clicked = s.zero
                 a = play_read.drawn_frame(frame(start))
                 xs = tuple(play_read.layout(a))
-                s.pending_discard = Discard(xs, play_read.hand(a, xs), x)
+                s.sent_discard = s.pending_discard = Discard(xs, play_read.hand(a, xs), x)
+                s.discard_limit = s.zero + 2.05
+                s.discard_sends = 1
                 self.assertEqual(s.pending_discard.tile, tile)
                 for i in sequence:
                     s.step(frame(i), s.zero + (i - start) / 60, s.zero)
-                    if i != sequence[-1]:
+                    if i in (1334, 1338, 1346, 1374, 9125, 9129):
                         self.assertIsNotNone(s.pending_discard, i)
                         self.assertFalse(s.tactics.river)
+                    else:
+                        self.assertIsNone(s.pending_discard)
+                        self.assertEqual(s.tactics.river, [tile])
                 self.assertEqual(s.tactics.river, [tile])
                 w.click.assert_not_called()
 
@@ -224,7 +230,13 @@ class ClientReplay(TestCase):
                 plan = Discard(xs, play_read.hand(a, xs), xs[index])
                 self.assertEqual(plan.tile, tile)
                 self.assertEqual(plan.matches(frame(check)), check not in (1950, 10320))
-                self.assertEqual(plan.confirmed(frame(end)), end not in (1650, 8760))
+                remaining = frame(end)
+                if end == 8760:
+                    # 南已打出，第四张二筒的右下圆纹被宝牌闪光扫过。
+                    xs = play_read.layout(remaining, packed=(10,))
+                    self.assertEqual(play_read.hand(remaining, xs),
+                                     tuple("7m 8m 1p 2p 3p 4s 4s 6s 7s 7z".split()))
+                self.assertEqual(plan.confirmed(remaining), end != 1650)
 
     def test_lamp_pulse_keeps_wait_and_cannot_authorize_click(self):
         with TemporaryDirectory() as tmp, patch("main.OUT", Path(tmp)):

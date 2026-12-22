@@ -13,11 +13,11 @@ import idle_motion
 import rematch
 import vision as v
 from buttons import buttons, safe_to_skip
-from countdown import reserve_active
 from action_recovery import BACK
 from room import score
 from strategy import CALL_LEVELS
 from web_session import VIEW, decode_view, emergency
+from web_layout import TableLayout
 from window import SIZE, Halt, Interrupted, SceneChanged, _validate_point, click_plan
 
 # 用实测牌面上沿 y=593 对齐读牌模板 (约 y=468)，鼠标走相反映射。
@@ -150,7 +150,7 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     if "win" in opts:
         return not right and _near(target, opts["win"])
     if _near(target, opts.get("skip")):
-        return safe_to_skip(opts) or (verify is not None and not right and reserve_active(frame))
+        return safe_to_skip(opts)
     if "uncertain" in opts:
         return False
     if right:
@@ -179,6 +179,8 @@ class WebWindow:
         self.last = None
         self.changed = self.sampled = 0.0
         self.bad_frames = 0
+        self.lobby_since = None
+        self.layout = TableLayout()
         self.pointer = None
         self.urgent = False
         self.next_idle = None
@@ -211,10 +213,20 @@ class WebWindow:
             self.check()
             raise Interrupted("网页截图超时") from exc
         self.check()
-        a = normalize(raw, self.browser.page)
-        if self.match is not None and is_lobby(a):
-            raise Halt("当前在大厅，请先手动匹配修罗首局。网页不会点击大厅入口")
+        raw_view = normalize(raw, self.browser.page)
+        before = self.layout.mapping
+        a = self.layout.align(raw_view)
+        if before != self.layout.mapping and self.match is not None:
+            self.match.log("table_alignment", self.layout.mapping)
         now = monotonic()
+        if self.match is not None and (is_lobby(a) or (a is not raw_view and is_lobby(raw_view))):
+            # 大厅模板仅作否决。单帧命中同样禁止输入，连续命中才终止任务。
+            if self.lobby_since is None:
+                self.lobby_since = now
+            if now - self.lobby_since >= .5:
+                raise Halt("当前在大厅，请先手动匹配修罗首局。网页不会点击大厅入口")
+            raise SceneChanged("疑似大厅，等待复核")
+        self.lobby_since = None
         if now - self.sampled >= 0.7:
             self.sampled = now
             patch = a[::8, ::8]
@@ -242,6 +254,7 @@ class WebWindow:
         self.check()
         self.last = None
         self.bad_frames = 0
+        self.layout = TableLayout()
 
     @staticmethod
     def interval(match, now):
@@ -264,9 +277,16 @@ class WebWindow:
         if self.pointer:
             self.pointer.show(pt)
 
+    def destination(self, x, y):
+        _validate_point(x, y)
+        sx, sy = self.layout.mapping.source(x, y)
+        if not (0 < sx < SIZE[0]-.5 and 0 < sy < SIZE[1]-.5):
+            raise SceneChanged("目标不在当前可见牌桌内")
+        return point(sx, sy)
+
     def move(self, x, y, settle=0.025):
         self.next_idle = None
-        dest = point(x, y)
+        dest = self.destination(x, y)
         if self.random_mouse:
             deadline = monotonic()
             # 换牌与出牌的移动保留弧线，减少额外帧等待。
@@ -284,10 +304,12 @@ class WebWindow:
         self._wait(settle)
 
     def idle_motion(self, frame, t):
-        origin = (round(self.pos.x * SIZE[0] / VIEW[0]),
-                  round((self.pos.y - TOP) * SIZE[1] / HEIGHT))
+        if self.layout.uncertain:
+            return
+        origin = self.layout.mapping.inverse(self.pos.x * SIZE[0] / VIEW[0],
+                                             (self.pos.y - TOP) * SIZE[1] / HEIGHT)
         idle_motion.advance(self, self.match, frame, t, origin, buttons,
-                            lambda x, y: self._send(point(x, y)), web=True)
+                            lambda x, y: self._send(self.destination(x, y)), web=True)
 
     def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
         target = (int(x), int(y))
@@ -303,8 +325,13 @@ class WebWindow:
         if switch or exchange:
             px, py = target
             settle, hold, pause = .055, .085, .065
+        if self.layout.uncertain:
+            return False
+        mapping = self.layout.mapping
         self.move(px, py, settle)
         fresh = self.frame()
+        if self.layout.uncertain or self.layout.mapping != mapping:
+            return False
         if switch and verify is None:
             return False
         if exchange and (
@@ -334,8 +361,8 @@ class WebWindow:
                     and v.scene_moved(getattr(self.match, "scene", None), v.scene_sample(fresh))
                 ):
                     raise SceneChanged("画面切换，取消待执行操作")
-            if switch or (verify is not None and (self.match.on_table(fresh) or self.match.ended
-                                       or self.match.awaiting_next)):
+            # 移动期间标题、按钮或牌面消失只否决本次操作。下一轮从新帧重新决策。
+            if switch or exchange or verify is not None:
                 return False
             raise Halt("网页目标已变化，已取消本次点击并停止。请检查牌桌")
         self.check()

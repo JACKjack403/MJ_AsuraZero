@@ -7,6 +7,10 @@ import tiles
 from decision_core import Engine, Ready, Request, Table, engine_for
 
 
+class NoCandidate(ValueError):
+    """没有同时满足牌面、亮牌和食替限制的候选。"""
+
+
 @dataclass(frozen=True)
 class TurnPolicy:
     table: Table
@@ -80,7 +84,7 @@ class TurnPolicy:
             ]
         )
         if not allowed:
-            raise ValueError("没有可选的出牌位置")
+            raise NoCandidate("没有可选的出牌位置")
         d = cached
         if d and (d.index not in allowed or (bright is not None and d.plan and not d.plan.declare)):
             d = self.decide(deep=deep, allowed=allowed, locked=bright is not None)
@@ -88,7 +92,7 @@ class TurnPolicy:
             return d.index, d
         known = [i for i in allowed if self.hand[i] != "?"]
         if not known:
-            raise ValueError("无法确认可打的牌")
+            raise NoCandidate("无法确认可打的牌")
         dora = self.table.position.dora if self.table.position else ()
         ordinary = [
             i for i in known if self.hand[i][0] != "0" and tiles._IDS[self.hand[i]] not in dora

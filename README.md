@@ -92,6 +92,8 @@ Electron 为可选组件。若本机已有 `electron/runtime/electron.exe`，可
 
 ## 开发文档
 
+[识别和操作稳定性复盘](docs/STABILITY.md) 记录了操作栏校准、换肤读牌、出牌复核、超时恢复及实际录像与牌谱样本的适用范围。
+
 [架构与代码入口](docs/ARCHITECTURE.md)介绍识别、牌局状态、策略和执行四层如何协作。[开发环境](docs/DEVELOPMENT.md)与[验收清单](docs/TESTING.md)说明依赖安装、实战截图回归和离线浏览器测试。部分实战样本仅保存在本机，缺少样本时对应测试会跳过。
 
 [项目计划](ROADMAP.md) · [更新记录](CHANGELOG.md) · [发布流程](docs/RELEASE.md) · [工程来源](docs/HISTORY.md)

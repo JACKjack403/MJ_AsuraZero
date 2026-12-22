@@ -9,6 +9,10 @@
 3. [策略入口](../play_policy.py) 将牌局状态冻结为快照，交给[决策核心](../decision_core.py)计算出牌下标和鸣牌计划。浑天、混天使用 [strategy.py](../strategy.py) 和 [calls_ai.py](../calls_ai.py) 的算法。魂天通过 [soul_stage4.py](../soul_stage4.py) 接入简化模拟、流局收支与排名判断。昏天保留原有异步读牌和分组选择。
 4. [执行](../play_input.py) 接收动作和复核条件，调用对应的输入设备。出牌返回含复核结果和时间的 Receipt。客户端轨迹见 [pointer_profile.py](../pointer_profile.py)，浏览器事件调度见 [web_window.py](../web_window.py)。
 
+[网页校准](../web_layout.py) 在标准视口内核对左侧字形与计分盘，计算游戏画面到标准牌桌的变换。识别和输入使用互逆坐标。字形位置不变时复用校准，按下前校准变化就取消输入。浏览器视口和窗口保护独立执行。
+
+[出牌复核](../turn_guard.py) 检查牌位、目标、亮牌和余牌。[按下前恢复](../discard_recovery.py) 累计同巡失败，处理换位和限时重新读牌。已经发出的点击由 Session 单独保存，经过动画和断线后仍须检查余牌、对手回合或新摸牌。
+
 Session、Match 和 Tactics 负责调度。点击成功只表示发出操作，余牌确认后才计入本地牌河。
 
 ## 牌河更新

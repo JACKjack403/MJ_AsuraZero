@@ -56,6 +56,12 @@ module.exports=async function({engine,game,wc,ui,show,takeover,returned,activate
     save()
     return data
   }
+  async function awaitReminder(){
+    await until(()=>final||engine.run?.events.some(([kind])=>kind==='attention'))
+    assert(!final&&engine.run&&!game.isVisible(),'等待提示不应终止隐藏任务')
+    await wait(600)
+    assert.equal(engine.run.events.filter(([kind])=>kind==='attention').length,1)
+  }
   await until(()=>engine.ready)
   await wait(100)
   monitor(true)
@@ -74,6 +80,11 @@ module.exports=async function({engine,game,wc,ui,show,takeover,returned,activate
       const [b,g,r]=image.toBitmap().subarray((Math.round(image.getSize().height/2)*image.getSize().width+630)*4)
       assert(g>b&&g>r,'预览未绘制模拟牌桌')
       ui.hide()
+    }
+    if(name==='unanswered'){
+      await awaitReminder()
+      assert.equal(engine.run.presses,5)
+      takeover()
     }
     const data=await finish(name)
     if(name==='exchange'){
@@ -100,7 +111,7 @@ module.exports=async function({engine,game,wc,ui,show,takeover,returned,activate
       assert(data.actions.every(([x,y],i)=>Math.abs(x-targets[i][0])<=7&&Math.abs(y-targets[i][1])<=7))
       const confirmed=final.events.filter(([k,v])=>k==='log'&&v.includes('换牌已确认'))
       assert.equal(confirmed.length,name==='unanswered'?0:1)
-      if(name==='unanswered')assert(final.problem&&final.reason.includes('换牌确认'))
+      if(name==='unanswered')assert(!final.problem&&!final.completed)
       else assert(final.events.some(([k,v])=>k==='log'&&v.includes('识别到换牌等待画面')))
       assert(final.events.some(([k,v])=>k==='clock'&&v[0]==='exchange'&&v[1]===5&&v[2]===20&&!v[3]))
     }else{
@@ -116,14 +127,21 @@ module.exports=async function({engine,game,wc,ui,show,takeover,returned,activate
     }
   }
   await start('unread')
-  assert.equal((await finish('unread-pulse')).actions.length,0)
-  assert(final.problem&&final.reason.includes('2.5 秒')&&final.durationMs<5200,JSON.stringify(final))
+  await awaitReminder()
+  assert.equal(engine.run.presses,0)
+  await pageEval("clearInterval(pulseTimer);lamp.remove();obstruction.remove()")
+  assert.equal((await finish('unread-pulse')).actions.length,1)
+  assert(!final.problem&&final.completed&&final.events.some(([k])=>k==='recovered'))
   await start('blocked')
+  await awaitReminder()
+  assert.equal(engine.run.presses,2)
+  assert(!engine.run.events.some(([k])=>k==='latency'))
+  await pageEval('window.showRest()')
   const blocked=await finish('ignored-discard')
-  assert(final.problem&&final.reason.includes('出牌'),JSON.stringify(final))
+  assert(!final.problem&&final.completed&&final.events.some(([k])=>k==='recovered'))
   assert.equal(blocked.actions.length,2)
   assert(blocked.actions.every(([x,y])=>y>600&&Math.abs(x-blocked.actions[0][0])<=17))
-  assert(!final.events.some(([k])=>k==='latency'))
+  assert.equal(final.events.filter(([k])=>k==='latency').length,1)
   await start('normal')
   await until(()=>engine.run?.down||final)
   assert(engine.run?.down,'未在按下阶段截获')

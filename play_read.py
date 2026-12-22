@@ -8,7 +8,7 @@ from buttons import buttons
 from turn_guard import align_hover
 from discard_priority import reader
 from faces import crops
-from handlayout import hover_center, layout
+from handlayout import DRAWS, hover_center, layout
 from position_ai import same_discard
 from river import Reader
 
@@ -34,7 +34,7 @@ def drawn_layout(frame, *, packed=()):
         return frame, normal
     raised = []
     # 副露后独立摸牌位按每组缩短三格。
-    for x in (*vision.HAND, *(round(732 - 135.9*i) for i in range(5))):
+    for x in (*vision.HAND, *DRAWS):
         strip = frame[449:537, x-14:x+15]
         if (np.median(strip[3:8].min(axis=2)) > 165
                 and np.median(strip[60:64].min(axis=2)) > 165):

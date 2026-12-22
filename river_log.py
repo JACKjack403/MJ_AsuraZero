@@ -213,6 +213,7 @@ class Observer:
         self.job = None
         self.next_at = 0
         self.failed = False
+        self.failures = 0
         self.invalid_frames = 0
         self.last_effect = None
         self.feed = None
@@ -255,13 +256,27 @@ class Observer:
             if self.invalid_frames >= 3:
                 self.reader = TableReader(shura=True)
                 self.invalid_frames = 0
+            if self.failed:
+                self.failed = False
+                self.failures = 0
+                self.emit("log", "牌河观察已恢复，重新确认公开信息。")
         except Exception as exc:  # noqa: BLE001 观察任务故障不得终止主循环
             self.failed = True
+            self.failures += 1
+            self.next_at = elapsed + min(8, .5 * 2**min(self.failures-1, 4))
+            self.reader = TableReader(shura=True)
+            self.journal.previous.clear()
+            self.journal.repeats.clear()
+            self.journal.slot_repeats.clear()
+            if self.feed is not None:
+                self.feed.valid_after = max(self.feed.valid_after, elapsed)
+                self.feed.latest = None
             background_error(self.journal.folder, "river", exc)
-            self.emit("attention", f"牌河记录暂停，原任务继续运行。{exc}")
+            if self.failures == 1:
+                self.emit("log", "牌河记录暂时中断，将在后续画面重新定位。")
 
     def offer(self, frame, number, elapsed):
-        if self.failed or elapsed < self.next_at or (self.job and not self.job.done()):
+        if elapsed < self.next_at or (self.job and not self.job.done()):
             return
         self.next_at = elapsed + 0.25
         self.job = self.worker.submit(self._process, frame, number, elapsed, self.recheck)

@@ -20,7 +20,7 @@ import runner
 import strategy as ai
 import tiles
 from tactics import Tactics
-from window import BASE, Halt, load
+from window import BASE, load
 
 ORPHANS = "1m 5m 6m 9m 1p 9p 1s 9s 1z 2z 3z 4z 5z 6z".split()
 TWO = "1m 2m 3m 1p 2p 3p 1s 2s 3s 7s 8s 9s 5z 6z".split()
@@ -205,6 +205,7 @@ class Integration(TestCase):
             self.assertFalse(self.s.tactics.river)
 
     def test_switches_per_level(self):
+        self.own.return_value = False
         for level in ai.LEVELS:
             with patch.object(main, "OUT", main.OUT / level):
                 s = main.Session(self.w, level=level)
@@ -214,6 +215,8 @@ class Integration(TestCase):
             main.v.switches.return_value = [True, True, level in ai.CALL_LEVELS, False]
             self.w.reset_mock()
             s.step(None, 10, 9.9)
+            self.w.click.assert_not_called()
+            s.step(None, 10.2, 10)
             self.w.click.assert_called_once_with(19, 345, verify=ANY)
 
     def test_kan_commit_after_replacement_draw(self):
@@ -266,9 +269,11 @@ class Integration(TestCase):
         self.read.return_value = ("?",) * 14
         self.s.step(None, 10, 9.9)
         self.s.step(None, 10.4, 10.3)
-        with self.assertRaises(Halt):
-            self.s.step(None, 11.7, 11.6)
+        self.s.step(None, 11.7, 11.6)
         self.w.click.assert_not_called()
+        self.read.return_value = tuple(ORPHANS)
+        self.s.step(None, 12, 11.7)
+        self.w.click.assert_called_once()
 
     def test_template_pon_opt_in(self):
         frame = np.zeros((562, 918, 3), np.uint8)

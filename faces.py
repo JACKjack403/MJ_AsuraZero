@@ -64,7 +64,9 @@ def _extract(crop):
     ink[neighbors < 765] = 0
     n = cv2.countNonZero(ink)
     if n == 0:
-        if min(cv2.mean(face)[:3]) >= 200:
+        # 高亮袖口、特效或整片过曝也没有深色笔画。白板的牌心应基本中性、均匀。
+        means, deviations = cv2.meanStdDev(face)
+        if means.min() >= 200 and np.ptp(means) <= 10 and deviations.max() <= 9 and crop.min() < 245:
             return "5z"
         return None
     (x, y, w, h) = cv2.boundingRect(ink)
@@ -193,7 +195,7 @@ class FaceReader:
         center = cv2.blur(image, (3, 3))[9:-9, 6:-6].copy()
         self.patches.setdefault(name, []).append(center)
 
-    def _glare(self, crop, symbol):
+    def _glare(self, crop, symbol, label, best, runner_up):
         # 反光会抹掉深色笔画，但红色相对绿色的色差通常仍在。
         face = crop[5:-5, 3:-3]
         if np.count_nonzero(face.min(axis=2) >= 240) < 35:
@@ -206,18 +208,32 @@ class FaceReader:
                     and self.templates.choose(_vector(cv2.merge([ink, ink, np.zeros_like(ink)])),
                                               .93, .12) == "0s"):
                 return "0s"
-        # 无色反光只在轮廓已有明确候选时复核。掩掉过曝区，仍须彩色原图匹配。
-        label = self.templates.choose(_vector(symbol), .90, .05)
-        if label not in self.patches or label.startswith("0"):
+        # 必须由原彩色图、轮廓独立选出同一张牌。反光可能正好挡住赤五的标记，
+        # 不能靠掩掉过曝区后的相似度在普通五与赤五之间作选择。
+        margin = .05 if best - runner_up >= .14 else .08
+        if (best < .76 or best - runner_up < .075 or label not in self.patches
+                or self.templates.choose(_vector(symbol), .88, margin) != label):
             return "?"
         area = cv2.blur(crop, (3, 3))[6:-6, 3:-3]
-        mask = (cv2.dilate(crop.min(axis=2), np.ones((3, 3), np.uint8))[9:-9, 6:-6] < 240)
-        if mask.mean() < .75:
-            return "?"
+        # 先在完整图上定位，再将反光遮罩与该位置一起裁取，不能固定在原点。
+        light = cv2.dilate(crop.min(axis=2), np.ones((5, 5), np.uint8))[6:-6, 3:-3]
         for ref in self.patches[label]:
-            scores = cv2.matchTemplate(area, ref, cv2.TM_CCOEFF_NORMED, mask=mask.astype(np.uint8))
-            if np.any(np.isfinite(scores) & (scores >= .94)):
-                return label
+            scores = cv2.matchTemplate(area, ref, cv2.TM_CCOEFF_NORMED)
+            _, peak, _, (x, y) = cv2.minMaxLoc(scores)
+            if peak < best - .01:
+                continue
+            h, w = ref.shape[:2]
+            # 反光会把完整图的匹配峰移动一像素，只对同一牌面检查近邻。
+            for dy, dx in ((0, 0), (0, -1), (0, 1), (-1, 0), (1, 0)):
+                if not (0 <= y+dy <= area.shape[0]-h and 0 <= x+dx <= area.shape[1]-w):
+                    continue
+                region = np.s_[y+dy:y+dy+h, x+dx:x+dx+w]
+                mask = (light[region] < 240).astype(np.uint8)
+                if mask.mean() < .60:
+                    continue
+                score = cv2.matchTemplate(area[region], ref, cv2.TM_CCOEFF_NORMED, mask=mask)[0, 0]
+                if np.isfinite(score) and score >= .94:
+                    return label
         return "?"
 
     def _aligned(self, crop, symbol):
@@ -239,7 +255,7 @@ class FaceReader:
         if (label in ("1p", "4s", "6s") and best >= .90 and best - runner_up >= .25 and self.templates
                 and self.templates.choose(_vector(symbol), .92, .08) == label):
             return label
-        return self._glare(crop, symbol) if self.templates else "?"
+        return self._glare(crop, symbol, label, best, runner_up) if self.templates else "?"
 
     def read(self, crops: list[np.ndarray]) -> list[str]:
         result = []

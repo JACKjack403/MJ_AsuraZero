@@ -14,7 +14,6 @@ from discard_priority import Choices
 from series import Match
 from tools.check_web import stamp
 from turn_guard import Discard, align_hover
-from window import Halt
 
 
 HAND = tuple("1m 2m 3m 4m 5m 7m 7m 1p 2p 3p 6s 7s 9s 9s".split())
@@ -73,9 +72,14 @@ class Safety(TestCase):
         self.assertEqual(self.w.click.call_count, 2)
         self.assertEqual(self.s.discard_limit, limit)
         self.assertIsNotNone(self.s.pending_discard)
-        with self.assertRaisesRegex(Halt, "未确认余牌"):
-            self.s.step(dark, limit+.01, limit-.1)
+        for dt in (.01, .6, 1.2, 2.4):
+            self.s.step(dark if dt < 1 else board(), limit+dt, limit+dt-.1)
+        self.assertTrue(self.s.discard_expired)
+        self.assertEqual(self.w.click.call_count, 2)
         self.assertFalse(self.s.tactics.river)
+        self.s.step(board(HAND[:4]+HAND[5:]), limit+2.6, limit+2.4)
+        self.assertEqual(self.s.tactics.river, ["5m"])
+        self.assertIsNone(self.s.sent_discard)
 
     def test_web_animation_does_not_allow_fresh_discard_on_same_hand(self):
         self.w.web_mode = True
@@ -111,8 +115,11 @@ class Safety(TestCase):
         changed = board(HAND[:-1]+("4z",))
         self.s.step(changed, t+.7, t+.5)
         self.s.step(changed, t+1.1, t+.7)
-        with self.assertRaisesRegex(Halt, "未确认余牌"):
-            self.s.step(changed, t+1.5, t+1.1)
+        for dt in (1.5, 1.7, 2.3, 3):
+            self.s.step(changed, t+dt, t+dt-.1)
+        self.assertTrue(self.s.discard_expired)
+        self.assertIsNotNone(self.s.sent_discard)
+        self.assertFalse(self.s.tactics.river)
         self.assertEqual(self.w.click.call_count, 1)
 
     def test_web_two_confirmed_turns_have_independent_budgets(self):
@@ -204,6 +211,63 @@ class Safety(TestCase):
         self.w.click.side_effect = click
         for right in (False, True):
             self.assertFalse(self.s.skip((600, 414), right=right))
+
+    def test_sticky_win_has_one_retry_and_survives_a_missing_frame(self):
+        opts = {"win": (470, 414), "skip": (610, 414)}
+        self.w.click.return_value = True
+        a = board()
+        for n in range(8):
+            with patch("main.now", return_value=self.s.zero + n*.4):
+                self.s.report_options(opts, a)
+                self.s.win(opts["win"])
+        self.assertEqual(self.w.click.call_count, 2)
+        self.s.report_options({}, a)
+        self.s.report_options({"pon": (470, 414), "skip": (610, 414)}, a)
+        self.assertFalse(self.s.skip(opts["skip"]))
+        self.assertEqual(self.w.click.call_count, 2)
+        self.s.report_options({}, a)
+        self.s.report_options({}, a)
+        self.assertTrue(self.s.prompt_available("skip"))
+
+    def test_unknown_options_cannot_skip_even_in_reserve(self):
+        a = board()
+        skip = {"skip": (610, 414)}
+        with patch("main.reserve_active", return_value=True):
+            for opts in (skip, {**skip, "uncertain": (470, 414)}, {**skip, "win": (470, 414)}):
+                self.assertFalse(self.s.reserve_skip(a, opts))
+        self.w.click.assert_not_called()
+
+    def test_cancelled_button_probes_stop_and_sent_skip_blocks_a_call(self):
+        a = board()
+        self.w.click.return_value = False
+        for _ in range(12):
+            self.s.skip((600, 414))
+        self.assertEqual(self.w.click.call_count, 4)
+        self.s.report_options({}, a)
+        self.s.report_options({}, a)
+        self.w.click.return_value = True
+        self.assertTrue(self.s.skip((600, 414)))
+        self.assertFalse(self.s.prompt_available("call"))
+        self.assertFalse(self.s.prompt_available("riichi"))
+        self.assertTrue(self.s.prompt_available("win"))
+
+    def test_riichi_needs_two_equal_bright_selections_after_timeout(self):
+        s = self.s
+        s.declared = XS
+        s.riichi_choice = self.pick
+        s.recovery.shorten(s.zero+.1)
+        self.w.click.return_value = True
+        a = board()
+        choices = [self.pick, XS[3]]
+        with patch("vision.choosing_discard", return_value=True), \
+                patch("main.bright_tiles", side_effect=[[self.pick], choices, choices]), \
+                patch("turn_guard.bright_tiles", return_value=[self.pick]):
+            for dt in (.3, .5, .7):
+                with patch("main.now", return_value=s.zero + dt):
+                    s.declare(a, s.zero+dt, {})
+                    self.assertEqual(self.w.click.call_count, int(dt == .7))
+        self.assertTrue(s.sent_discard.riichi)
+        self.assertTrue(s.recovery.final_attempt)
 
     def test_skip_rejects_changed_offer_even_at_same_point(self):
         self.s.prompt_options = ("riichi", "skip")

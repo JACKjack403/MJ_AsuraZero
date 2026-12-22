@@ -44,7 +44,7 @@ def waiting(match, frame, t, detect):
     m = match
     if (not m or not m.seen or not m.playing or m.last_board != t or m.turn is not None
             or t < m.frozen_until or m.ended or m.awaiting_next or m.recovering is not None
-            or m.animation_since is not None or m.notice or m.wait_hint):
+            or m.animation_since is not None or m.notice or m.wait_hint or getattr(m, "sent_discard", None)):
         return False
     if m.tactics and (m.tactics.prompt or m.tactics.pending_call
                       or m.tactics.pending_pon or m.tactics.kan):

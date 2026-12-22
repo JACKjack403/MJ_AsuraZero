@@ -144,7 +144,7 @@ class Engine {
       if(p.kind==='completed')r.completed=p.value===r.settings.games
       if(this.offline)r.events.push([p.kind,p.value])
       this.emit(p.kind,p.value)
-      if(p.kind==='attention')this.stop(String(p.value),true)
+      // 识别等待由面板提示，后续帧仍可恢复。只有结束、接管或安全检查失败才撤销任务。
       return
     }
     if(op==='capture'){
