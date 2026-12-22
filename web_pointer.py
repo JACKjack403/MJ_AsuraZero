@@ -1,4 +1,4 @@
-"""只在专用页执行鼠标操作时显示指针，抓图前同步隐藏。"""
+"""专用页指针在待机时停在模拟位置，仅在抓图期间隐藏。"""
 
 from playwright.sync_api import Error
 
@@ -7,7 +7,7 @@ _INSTALL = """() => {
     const host = document.createElement('div');
     host.setAttribute('aria-hidden', 'true');
     host.style.cssText = 'all:initial;position:fixed;inset:0;overflow:hidden;' +
-        'pointer-events:none!important;z-index:2147483647;display:none';
+        'pointer-events:none!important;z-index:2147483647;visibility:hidden';
     const root = host.attachShadow({mode:'closed'});
     root.innerHTML = `
       <style>
@@ -27,10 +27,13 @@ _INSTALL = """() => {
     const cursor = root.querySelector('svg'), ring = root.getElementById('ring');
     document.documentElement.append(host);
     let active = false;
+    function show(x, y) {
+        cursor.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+        host.style.visibility = 'visible';
+    }
     function indicate(event) {
         if (!active || !event.isTrusted) return;
-        host.style.display = 'block';
-        cursor.style.transform = 'translate(' + event.clientX + 'px,' + event.clientY + 'px)';
+        show(event.clientX, event.clientY);
         if (event.type === 'mousedown') {
             ring.style.left = event.clientX + 'px';
             ring.style.top = event.clientY + 'px';
@@ -42,8 +45,9 @@ _INSTALL = """() => {
     window.addEventListener('mousemove', indicate, true);
     window.addEventListener('mousedown', indicate, true);
     return {
+        show,
         arm() { active = true; },
-        hide() { active = false; host.style.display = 'none'; },
+        hide() { active = false; host.style.visibility = 'hidden'; },
         remove() {
             window.removeEventListener('mousemove', indicate, true);
             window.removeEventListener('mousedown', indicate, true);
@@ -59,18 +63,25 @@ class Pointer:
         self.handle = None
         self.active = False
 
-    def arm(self):
-        if self.active:
-            return
+    def _ensure_handle(self):
         if self.handle is None:
             self.handle = self.page.evaluate_handle(_INSTALL)
-        self.handle.evaluate("p => p.arm()")
-        self.active = True
+        return self.handle
 
-    def hide(self):
-        if self.active:
+    def arm(self):
+        if not self.active:
+            self._ensure_handle().evaluate("p => p.arm()")
+            self.active = True
+
+    def capture(self, grab, pos):
+        if self.handle is not None:
             self.handle.evaluate("p => p.hide()")
             self.active = False
+        try:
+            return grab()
+        finally:
+            # 仅还原提示，不发送鼠标事件，也不在待机时跟随真实鼠标。
+            self._ensure_handle().evaluate("(p, [x, y]) => p.show(x, y)", [pos.x, pos.y])
 
     def close(self):
         if self.handle is not None:

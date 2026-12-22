@@ -150,9 +150,8 @@ class WebWindow:
 
         self.check()
         try:
-            if self.pointer:
-                self.pointer.hide()
-            raw = self.browser.capture()
+            grab = self.browser.capture
+            raw = self.pointer.capture(grab, self.pos) if self.pointer else grab()
         except CaptureTimeout as exc:
             self.check()
             raise Interrupted("网页截图超时") from exc

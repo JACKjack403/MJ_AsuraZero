@@ -181,13 +181,20 @@ def check_pointer(page, capture):
     page.evaluate("document.getElementById('table').decode()")
     web = SimpleNamespace(page=page, check=lambda: None, capture=capture)
     window = WebWindow(web, Event(), show_pointer=True)
-    clean = window.frame()
+    clean = normalize(capture())
     try:
+        assert np.array_equal(window.frame(), clean)
+        assert np.any(normalize(capture())[350:390, 785:825] != clean[350:390, 785:825])
+        assert page.evaluate("moves") == 0
         window.move(460, 320)
         visible = normalize(capture())
         assert np.any(visible[315:355, 455:495] != clean[315:355, 455:495])
         assert page.evaluate("document.elementFromPoint(580,410).id") == "table"
-        assert np.array_equal(window.frame(), clean)
+        moves = page.evaluate("moves")
+        for _ in range(5):
+            assert np.array_equal(window.frame(), clean)
+            assert np.array_equal(normalize(capture()), visible)
+        assert page.evaluate("[moves, actions.length]") == [moves, 0]
         window.pointer.arm()
         page.mouse.click(580, 410)
         assert page.evaluate("actions.length") == 1
@@ -195,6 +202,7 @@ def check_pointer(page, capture):
     finally:
         window.pointer.close()
     assert not page.locator("html > div[aria-hidden=true]").count()
+    assert np.array_equal(normalize(capture()), clean)
     print("网页指针可见，鼠标穿透，取图与原图逐像素相同。")
 
 
