@@ -44,20 +44,58 @@ def _levels(a, xs):
     return np.median(pixels, axis=(0, 2))
 
 
-def layout(a: np.ndarray, *, packed=()) -> list[int]:
+def _without_decoration(a, xs, packed):
+    # 桌布或右侧副露也可能形成一条牌宽的亮边。只排除与手牌明显分离、
+    # 且上下两端没有白色牌面的边缘，不按预期张数截取长手牌。
+    if len(xs) < 3:
+        return xs
+    gaps = np.flatnonzero(np.diff(xs) > 76)
+    if not len(gaps):
+        return xs
+    cut = gaps[0] + 1
+    group, extra = xs[:cut], xs[cut:]
+    if (len(group) >= 2 and abs(group[0]-128) <= 5 and _spacing(group, packed)
+            and _levels(a, extra).max() < 125):
+        return group
+    return xs
+
+
+def hover_center(a, x):
+    """从正常牌顶上方独立测量悬停牌的两条侧边。不能只靠预定间距补牌。"""
+    band = a[453:461, x-26:x+27].min(axis=2)
+    columns = np.median(band, axis=0)
+    if (columns[10:-10] > 165).sum() < 27:
+        return None
+    edges = []
+    for side in (columns, columns[::-1]):
+        steps = side[3:11] - side[1:9]
+        k = int(steps.argmax())
+        if steps[k] < 35 or side[k+3] < 155:
+            return None
+        edges.append(k+2)
+    left, right = edges
+    if 39 <= 52-left-right <= 46 and abs(left-right) <= 5:
+        return x + round((left-right)/2)
+    return None
+
+
+def layout(a: np.ndarray, *, packed=(), hover=None) -> list[int]:
     """默认要求独立摸牌。换牌、碰牌时可指定连续手牌的合法张数。"""
     if a.shape != (562, 918, 3) or a.dtype != np.uint8:
         return []
     gray = cv2.cvtColor(a[461:476], cv2.COLOR_BGR2GRAY)
     delta = cv2.subtract(gray[2:], gray[:-2])
-    xs = _edge_layout(gray, delta)
+    xs = _without_decoration(a, _edge_layout(gray, delta), packed)
+    if hover is not None and not np.any(abs(xs-hover) <= 10):
+        # 只允许加入已从原图测得的单张悬停牌，仍须满足整手间距及上下亮度要求。
+        xs = np.sort(np.append(xs, hover))
     if _spacing(xs, packed) and _levels(a, xs).min() >= 55:
         return xs.tolist()
     best = []
     rows = delta.sum(axis=1).argsort()[-4:][::-1]
     for contrast in (0.54, 0.8):
         for y in rows:
-            xs = _centers(delta[y], contrast)
+            xs = _without_decoration(a, _centers(delta[y], contrast), packed)
             if len(xs) > len(best) and _spacing(xs, packed) and (_levels(a, xs).min() >= 70):
                 best = xs.tolist()
                 if len(best) == 14:

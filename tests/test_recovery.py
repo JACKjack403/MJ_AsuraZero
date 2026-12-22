@@ -41,6 +41,67 @@ class RecoveryTests(unittest.TestCase):
         self.m.index = 3
         self.m.first_board = 1
 
+    @patch("main.buttons", return_value={})
+    def test_switch_never_blocks_turn_and_has_retry_limit(self, options):
+        self.w.web_mode = True
+        self.m.actions = Mock()
+        state = [True, False, False, False]
+        def adjust(t, own=False):
+            return self.m.optional_switch(None, state, [1], own, t)
+        self.assertFalse(adjust(1))
+        self.assertFalse(adjust(2, True))
+        options.return_value = {"pon": (512, 414)}
+        self.assertFalse(adjust(3))
+        options.return_value = {}
+        self.m.actions.press.assert_not_called()
+        self.assertTrue(adjust(4))
+        self.assertFalse(adjust(4.2))
+        self.assertTrue(adjust(6))
+        self.assertFalse(adjust(8))
+        self.assertFalse(adjust(10))
+        self.assertEqual(self.m.actions.press.call_count, 2)
+        self.assertTrue(self.m.playing)
+        self.emit.assert_any_call("log", "未确认「和」开关变化，本小局不再调整，继续打牌")
+
+    def test_exchange_title_disappearing_alone_is_not_confirmation(self):
+        self.m.begin_exchange(1)
+        self.m.pending_confirm = 1.5
+        self.m.resume_after = 2
+        self.m.advance(board(), 2.2, 2)
+        self.assertFalse(self.m.playing)
+        self.assertEqual(self.m.pending_confirm, 1.5)
+        self.m.advance(board(), 4, 2.2)
+        self.assertIsNotNone(self.m.pending_confirm)
+        self.w.click.assert_not_called()
+        with patch("series.layout", return_value=[1]*14):
+            self.m.advance(board(), 4.1, 4)
+        self.assertTrue(self.m.playing)
+        self.assertIsNone(self.m.pending_confirm)
+
+    def test_missing_confirmation_has_a_deadline_even_during_animation(self):
+        self.m.begin_exchange(1)
+        self.m.pending_confirm = 1.5
+        self.m.resume_after = 2
+        self.m.advance(board(), 4, 2)
+        with self.assertRaisesRegex(Halt, "换牌确认"):
+            self.m.advance(board(), 9.6, 4)
+        self.w.click.assert_not_called()
+
+    def test_waiting_without_title_or_controls_prevents_reclick(self):
+        self.m.begin_exchange(1)
+        self.m.pending_confirm = 1.5
+        a = board()
+        a[260:406, :60] = 0
+        mask = vision._web_strokes("waiting")[0]
+        a[357:357+mask.shape[0], 425:425+mask.shape[1], 2] = mask * 15
+        self.assertFalse(self.m.on_table(a))
+        self.assertFalse(vision.exchange(a))
+        for t in (2, 5, 11, 20):
+            self.m.advance(a, t, t-.1)
+        self.assertTrue(self.m.exchange_submitted)
+        self.assertFalse(self.m.playing)
+        self.w.click.assert_not_called()
+
     def test_traditional_title_wait_then_resume(self):
         frame = board()
         frame[77:140, :220] = 0

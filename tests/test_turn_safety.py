@@ -14,6 +14,7 @@ from discard_priority import Choices
 from series import Match
 from tools.check_web import stamp
 from turn_guard import Discard, align_hover
+from window import Halt
 
 
 HAND = tuple("1m 2m 3m 4m 5m 7m 7m 1p 2p 3p 6s 7s 9s 9s".split())
@@ -58,6 +59,74 @@ class Safety(TestCase):
             self.assertFalse(check.matches(board(red, hover)))
         self.assertFalse(check.matches(board((), None)))
         self.assertFalse(check.matches(board(HAND[:-1])))
+
+    def test_web_dark_lamp_does_not_reset_unanswered_discard(self):
+        self.w.web_mode = True
+        self.s.click_discard(XS, self.pick)
+        t = self.s.clicked
+        limit = self.s.discard_limit
+        dark = board()
+        dark[263:273] = 0
+        for dt in (.1, .23, .35, .47, .58, .7, .82, .95, 1.1, 1.2, 1.4, 1.8):
+            frame = dark if dt < .7 or 1.1 <= dt <= 1.4 else board()
+            self.s.step(frame, t+dt, t+dt-.1)
+        self.assertEqual(self.w.click.call_count, 2)
+        self.assertEqual(self.s.discard_limit, limit)
+        self.assertIsNotNone(self.s.pending_discard)
+        with self.assertRaisesRegex(Halt, "未确认余牌"):
+            self.s.step(dark, limit+.01, limit-.1)
+        self.assertFalse(self.s.tactics.river)
+
+    def test_web_animation_does_not_allow_fresh_discard_on_same_hand(self):
+        self.w.web_mode = True
+        self.s.click_discard(XS, self.pick)
+        limit = self.s.discard_limit
+        self.s.drop_actions()
+        self.s.step(board(), limit-.8, limit-1)
+        self.assertEqual(self.w.click.call_count, 1)
+        self.s.step(board(HAND[:4]+HAND[5:]), limit-.5, limit-.8)
+        self.assertIsNone(self.s.sent_discard)
+        self.assertIsNone(self.s.discard_limit)
+
+    def test_web_remaining_hand_after_lamp_pulse_records_once(self):
+        self.w.web_mode = True
+        self.s.click_discard(XS, self.pick)
+        t = self.s.clicked
+        dark = board()
+        dark[263:273] = 0
+        for dt in (.1, .2, .3, .4):
+            self.s.step(dark, t+dt, t+dt-.1)
+        self.s.step(board(), t+.5, t+.4)
+        self.s.step(board(HAND[:4]+HAND[5:]), t+.68, t+.5)
+        self.assertIsNone(self.s.sent_discard)
+        self.assertEqual(self.w.click.call_count, 1)
+        self.assertEqual(self.s.tactics.river, ['5m'])
+
+    def test_web_retry_refuses_a_changed_draw_and_expires_when_urgent(self):
+        self.w.web_mode = True
+        self.s.urgent = True
+        self.s.click_discard(XS, self.pick)
+        t = self.s.clicked
+        self.assertAlmostEqual(self.s.discard_limit-t, 1.45)
+        changed = board(HAND[:-1]+("4z",))
+        self.s.step(changed, t+.7, t+.5)
+        self.s.step(changed, t+1.1, t+.7)
+        with self.assertRaisesRegex(Halt, "未确认余牌"):
+            self.s.step(changed, t+1.5, t+1.1)
+        self.assertEqual(self.w.click.call_count, 1)
+
+    def test_web_two_confirmed_turns_have_independent_budgets(self):
+        self.w.web_mode = True
+        for i in range(2):
+            self.s.first = self.s.turn = self.s.zero
+            self.s.tactics.hand = HAND
+            self.s.tactics.xs = XS
+            self.assertTrue(self.s.click_discard(XS, self.pick))
+            self.assertEqual(self.s.discard_sends, 1)
+            t = self.s.clicked
+            self.s.step(board(HAND[:4]+HAND[5:]), t+.3, t+.1)
+            self.assertEqual(self.s.discard_sends, 0)
+            self.assertEqual(self.s.tactics.river, ['5m']*(i+1))
 
     def test_web_hover_uses_outer_edge_for_north(self):
         hand = HAND[:12] + ("4z", "1z")

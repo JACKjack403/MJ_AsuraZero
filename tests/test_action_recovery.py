@@ -263,10 +263,11 @@ class Recovery(TestCase):
         stamp(a, "tag", XS[2]-15, 451)
         self.w.web_mode = True
         self.w.click.side_effect = lambda *args, verify=None, **kw: verify(a) if verify else False
-        for dt in (.1, .5, .9, 1.2, 2.1):
-            self.s.swap(a, self.t+dt)
+        with self.assertRaisesRegex(main.Halt, "连续三次"):
+            for dt in (.1, .5, .9, 1.2, 2.1):
+                self.s.swap(a, self.t+dt)
         picked = [c.args[0] for c in self.w.click.call_args_list if c.args[1] == 503]
-        self.assertEqual(picked, [XS[2]]*4)
+        self.assertEqual(picked, [XS[2]]*3)
         self.s.drop_actions()
         self.assertEqual(self.s.tags, [XS[2]])
 
@@ -308,7 +309,9 @@ class Recovery(TestCase):
                     self.s.swap(frame(), self.t)
                     self.assertEqual(len(set(selected)), 3)
                     self.assertEqual(self.w.click.call_count, 4-count)
-                    self.assertTrue(self.s.playing)
+                    self.assertFalse(self.s.playing)
+                    self.assertIsNotNone(self.s.pending_confirm)
+                    self.assertEqual(self.s.confirm_attempts, 1)
                     self.s.emit.assert_any_call("log", "牌桌显示已选 3/3 张")
 
     def test_full_hand_can_exchange_without_tags_and_checks_progress(self):
@@ -336,7 +339,9 @@ class Recovery(TestCase):
         self.s.swap(frame(0), self.t)
         self.assertEqual(len(set(clicked)), 3)
         self.assertEqual(clicked, list(self.s.tactics.custom_swap))
-        self.assertTrue(self.s.playing)
+        self.assertFalse(self.s.playing)
+        self.assertIsNotNone(self.s.pending_confirm)
+        self.assertFalse(self.s.exchange_submitted)
 
     def test_exchange_ambiguous_counter_alerts_once_without_input(self):
         a = board()

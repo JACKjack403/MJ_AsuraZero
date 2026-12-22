@@ -51,12 +51,51 @@ def _matches_strokes(area, key):
     )
 
 
+@lru_cache(maxsize=4)
+def _title_evidence(raw):
+    """返回强度、左边界和行中心。弱证据必须另做跨帧和牌桌核验。"""
+    header = np.frombuffer(raw, np.uint8).reshape(76, 235, 3)
+    gray = cv2.cvtColor(header, cv2.COLOR_BGR2GRAY)
+    blue, green, red = cv2.split(header)
+    weak = (0, 0, 0)
+    # 简体来自客户端字样，繁体来自网页版笔画。分字时保持同一个位置和缩放。
+    for refs, channels, cuts, threshold, top, left, right in (
+        (_titles(), (gray, green, red, blue), (0, 16, 30, 46, 61), .71, 0, 0, 235),
+        (_web_strokes("strokes"), (green, red, blue, gray), (0, 12, 27, 42, 59), .76, 31, 6, 155),
+    ):
+        for ref in refs:
+            h, w = ref.shape
+            anchors = set()
+            for plane in channels:
+                area = plane[top:, left:right]
+                _, value, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(area, ref, cv2.TM_CCOEFF_NORMED))
+                x, y = x + left, y + top
+                center = 65 + y + (h+1)//2
+                if value < .48 or (value <= threshold and (
+                        (x, y) in anchors or not (5 <= x <= 35 or 65 <= x <= 105))):
+                    continue
+                anchors.add((x, y))
+                edges = [round(c*w/cuts[-1]) for c in cuts]
+                scores = [
+                    max(float(cv2.matchTemplate(p[y:y+h, x+i:x+j], ref[:, i:j],
+                                                cv2.TM_CCOEFF_NORMED)[0, 0]) for p in channels)
+                    for i, j in zip(edges, edges[1:])
+                ]
+                if ((value > threshold and min(scores) >= .32)
+                        or (min(scores) >= .66 and sum(scores) >= 3.12)):
+                    return 2, x, center
+                if sum(s >= .72 for s in scores) >= 3:
+                    weak = (1, x, center)
+    return weak
+
+
+def title_evidence(a):
+    return _title_evidence(a[65:141, :235].tobytes())
+
+
 def match_name(a):
     """只识别玩法名称，忽略入口前缀、头像和玩家昵称。"""
-    header = cv2.cvtColor(a[65:141, :235], cv2.COLOR_BGR2GRAY)
-    return any(cv2.matchTemplate(header, b, cv2.TM_CCOEFF_NORMED).max() > 0.71 for b in _titles()) or (
-        _matches_strokes(a[96:141, 6:155, 2], "strokes")
-    )
+    return title_evidence(a)[0] == 2
 
 
 FRIEND_ROOM = "友人场"
@@ -80,9 +119,12 @@ def room_kind(a):
             _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED))
             if score > threshold:
                 candidates.append((score, x, 65+y+(ref.shape[0]+1)//2))
-    if not candidates:
-        return None
-    _, x, center = max(candidates)
+    if candidates:
+        _, x, center = max(candidates)
+    else:
+        strength, x, center = title_evidence(a)
+        if strength != 2:
+            return None
     row = a[center-12:center+13]
     if 65 <= x <= 105:
         expected, kind = "友人场", FRIEND_ROOM

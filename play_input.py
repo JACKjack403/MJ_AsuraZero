@@ -58,10 +58,16 @@ class GameInput:
         def verify(frame):
             nonlocal checked, reason
             checked = perf_counter()
-            reason = plan.mismatch(frame) if on_table(frame) else "牌桌标识变化"
+            detail = {}
+            reason = plan.mismatch(frame, detail) if on_table(frame) else "牌桌标识变化"
             if reason:
-                blocked(frame)
+                blocked(frame, reason, detail)
             return reason is None
 
         accepted = self.press(plan.pick, 502, discard=True, verify=verify)
+        early = getattr(self.window, "discard_rejection", None)
+        if not accepted and checked is None and isinstance(early, tuple):
+            reason, frame = early
+            self.window.discard_rejection = None
+            blocked(frame, reason, {"gate": True})
         return Receipt(accepted, started, checked, perf_counter(), reason)

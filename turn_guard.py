@@ -9,35 +9,52 @@ import vision
 from buttons import buttons
 from discard_priority import reader
 from faces import crops
-from handlayout import bright_tiles, layout
+from handlayout import bright_tiles, hover_center, layout
 
 
-def align_hover(frame, x):
-    """只用新帧还原悬停列。网页牌顶有灰边和白面，最下方的亮边会多裁掉约 5 行。"""
+def hover_lifts(frame, x):
+    """优先使用可靠顶边。称号可能遮掉顶边，桌布亮度不能作为悬停条件。"""
     band = frame[433:474, x-16:x+17].min(axis=2).astype(np.int16)
     delta = band[2:] - band[:-2]
     valid = ((delta > 24).mean(axis=1) > .7) & (band[2:].mean(axis=1) > 135)
+    top = valid & (np.abs(np.arange(len(valid)) + 435 - 444) <= 2)
+    if top.any() and band[13:21].mean(axis=1).min() > 140:
+        lift = 32 - int(np.argmax(np.where(top, delta.mean(axis=1), 0)))
+        if lift == 23:
+            return (23, 22, 24)
+    # 正常牌面不会在 y=513 附近整行结束。用同列上下的落差抵消背景颜色，
+    # 同时要求上方确有白面，防止把牌内笔画、称号边框或桌布反光当成牌底。
+    if np.count_nonzero(band[19:24] > 165) >= 115:
+        bottom = frame[508:520, x-15:x+16].min(axis=2).astype(np.int16)
+        for offset in (0, -1, 1, -2, 2):
+            y = 5 + offset
+            above = np.median(bottom[y-3:y], axis=0)
+            below = np.median(bottom[y+1:y+5], axis=0)
+            if np.count_nonzero((above > 165) & (above - below > 30)) >= 25:
+                lift = 23 - offset
+                return tuple(dict.fromkeys((lift, 23, lift-1, lift+1)))
+        if hover_center(frame, x) is not None and np.median(frame[510:513, x-15:x+16].min(2)) > 165:
+            return (23, 22, 24)
     if not valid.any():
-        return frame
-    # 彩色牌背的顶边对比度较弱，西风等牌内的横笔会比顶边更亮。
-    # 标准上移 23 像素且下方确有连续亮牌面时，优先使用这条顶边。
-    raised = valid & (np.abs(np.arange(len(valid)) + 435 - 444) <= 2)
-    if raised.any() and band[13:21].mean(axis=1).min() > 140:
-        valid = raised
-    edge = int(np.argmax(np.where(valid, delta.mean(axis=1), 0)))
-    lift = 467 - (435 + edge)
-    # 深色牌背顶边与桌布接近时，检测到的可能是下方的白面边缘。
-    # 同时检查上方白面和下方牌底的落差，避免把字内横笔当成顶边。
-    if not raised.any() and 16 <= lift <= 18:
-        bottom = frame[510:518, x-15:x+16].min(axis=2)
-        if (band[19:24].mean() > 185 and np.median(bottom[:2]) > 170
-                and np.median(bottom[-3:]) < 105):
-            lift = 23
-    if not 5 <= lift <= 32:
+        return ()
+    lift = 32 - int(np.argmax(np.where(valid, delta.mean(axis=1), 0)))
+    if 16 <= lift <= 18 and np.median(band[19:24]) > 180:
+        # 亮桌布和牌底几乎等亮时仍可用白面边界提出候选，最终需要完整牌面复核。
+        return (23, 22, 24, lift)
+    return (lift,) if 5 <= lift <= 32 else ()
+
+
+def _aligned(frame, x, lift):
+    if not lift:
         return frame
     aligned = frame.copy()
     aligned[461:540, x-22:x+23] = frame[461-lift:540-lift, x-22:x+23]
     return aligned
+
+
+def align_hover(frame, x):
+    lifts = hover_lifts(frame, x)
+    return _aligned(frame, x, lifts[0]) if lifts else frame
 
 
 @dataclass(frozen=True)
@@ -54,7 +71,7 @@ class Discard:
     def matches(self, frame):
         return self.mismatch(frame) is None
 
-    def mismatch(self, frame):
+    def mismatch(self, frame, detail=None):
         if self.tile == "?" or not vision.own(frame) or vision.exchange(frame):
             return "目标未知或回合变化"
         if not self.riichi and vision.choosing_discard(frame):
@@ -62,19 +79,49 @@ class Discard:
         opts = buttons(frame, include_pon=True)
         if opts:
             return f"操作按钮待处理 {list(opts)}"
-        a = align_hover(frame, self.pick)
+        lifts = hover_lifts(frame, self.pick) or (0,)
+        if detail is not None:
+            detail["lifts"] = lifts
+        first_error = None
+        for lift in lifts:
+            error, retry = self._check_height(frame, lift, detail)
+            if not retry:
+                return error
+            first_error = first_error or error
+        if detail is not None:
+            # 只有在目标列看到了悬停，才把布局完全消失归入该位置的复核失败。
+            detail["target_unread"] = ("?" in detail["reads"].values()
+                                       or (lifts[0] != 0 and not detail.get("layout_seen")))
+        return first_error
+
+    def _check_height(self, frame, lift, detail):
+        a = _aligned(frame, self.pick, lift)
         xs = layout(a) or layout(a, packed=(len(self.xs),))
+        if not xs and 21 <= lift <= 25:
+            center = hover_center(frame, self.pick)
+            if center is not None:
+                xs = layout(a, hover=center) or layout(a, packed=(len(self.xs),), hover=center)
+                if detail is not None:
+                    detail["side_center"] = center
+        if detail is not None:
+            detail.setdefault("reads", {})[lift] = f"布局 {len(xs)} 张"
+            if xs:
+                detail["layout_seen"] = True
         if len(xs) != len(self.xs) or any(abs(x-y) > 3 for x, y in zip(xs, self.xs)):
-            return f"手牌布局不符 {len(self.xs)} → {len(xs)}，目标 x={self.pick}"
+            return f"手牌布局不符 {len(self.xs)} → {len(xs)}，目标 x={self.pick}", True
         if self.riichi and self.pick not in bright_tiles(a, list(self.xs)):
-            return "立直候选未亮起"
+            return "立直候选未亮起", False
         fresh = reader().read(crops(a, xs))
         current = fresh[self.xs.index(self.pick)]
+        if detail is not None:
+            detail["reads"][lift] = current
+        if any(old != "?" and new != "?" and old != new
+               for x, old, new in zip(self.xs, self.hand, fresh) if x != self.pick):
+            return "手牌发生变化", False
         if current != self.tile:
-            return f"目标 x={self.pick} 计划 {self.tile}，复读 {current}，悬停校正 {a is not frame}"
-        if any(old != "?" and new != "?" and old != new for old, new in zip(self.hand, fresh)):
-            return "手牌发生变化"
-        return None
+            # 只对读不清的牌尝试邻近高度，明确读到不同牌时禁止继续搜索。
+            return f"目标 x={self.pick} 计划 {self.tile}，复读 {current}，悬停校正 {a is not frame}", current == "?"
+        return None, False
 
     def confirmed(self, frame):
         if frame is None or vision.own(frame) or vision.exchange(frame):

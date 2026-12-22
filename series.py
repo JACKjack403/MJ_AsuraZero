@@ -8,11 +8,14 @@ import end_text
 import rematch
 import vision as v
 from buttons import buttons
+from discard_recovery import DiscardRecovery
 from handlayout import layout
 from main import Session
 from play_state import RoomState
 from river_log import Observer
 from strategy import ORIGINAL
+from table_identity import TableIdentity
+from play_read import lit_opponent
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
 
 
@@ -20,6 +23,8 @@ class Match(Session):
     def __init__(self, w, record, emit, level=ORIGINAL):
         super().__init__(w, record, emit, level)
         self.title_key = None
+        self.identity = TableIdentity()
+        self.unread_since = None
         self.room = RoomState()
         self.last_check = -10
         self.first_board = None
@@ -86,6 +91,10 @@ class Match(Session):
 
     def interrupt(self, t, reason):
         self.first_board = self.pending = self.notice = None
+        self.identity = TableIdentity()
+        self.title_key = self.unread_since = None
+        if self.tactics:
+            self.tactics.end_call_turn()
         if not self.ended:
             self.ending_since = None
         if self.recovering is not None:
@@ -113,8 +122,11 @@ class Match(Session):
         self.frozen_until = -1
         if self.tactics:
             self.tactics.clear_prompt()
-            self.tactics.pending_call = self.tactics.pending_claim = self.tactics.kan = None
-            self.tactics.pending_pon.clear()
+            self.tactics.kan = self.tactics.call_read = None
+            # 已经发出的吃碰只保留预期余牌及期限，不能重发按钮。
+            if self.tactics.call_sent_at is None:
+                self.tactics.pending_call = self.tactics.pending_claim = None
+                self.tactics.pending_pon.clear()
             self.tactics.position = None
 
     def start_animation(self, t):
@@ -258,11 +270,17 @@ class Match(Session):
         return True
 
     def on_table(self, a):
-        if not v.controls(a):
+        if not v.controls(a) or end_text.dialog_bounds(a):
             return False
+        if (self.seen and self.first_board is not None and not self.round_closed and not self.finished
+                and not self.ended and not self.awaiting_next and self.recovering is None
+                and self.identity.continues(a, self)):
+            return True
         if v.match_name(a):
             return True
-        patch = cv2.cvtColor(a[89:114, 6:151], cv2.COLOR_BGR2GRAY)
+        if (not self.seen or self.round_closed or self.recovering is not None) and self.identity.consensus(a):
+            return True
+        patch = cv2.cvtColor(a[85:141, 6:155], cv2.COLOR_BGR2GRAY)
         if self.title_key is not None:
             return cv2.matchTemplate(patch, self.title_key, cv2.TM_CCOEFF_NORMED)[0, 0] > 0.73
         if not self.seen and perf_counter() - self.last_check > 1.25:
@@ -276,6 +294,10 @@ class Match(Session):
         return self.first_board is not None and self.on_table(a)
 
     def ready_to_resume(self, frame, t):
+        if self.pending_confirm is not None:
+            # 短暂遮住换牌提示、手牌仍在飞入时不能据此认定成功。
+            return bool(layout(frame) or layout(frame, packed=(13, 14))
+                        or buttons(frame, include_pon=True))
         # 发牌、两次结算确认之间也会显示桌面。先等换牌、摸牌灯或行动提示。
         # 中途接入且暂时无操作时，给发牌动画留出时间，再接管公开信息。
         # 换牌提示消失后，庄家灯会在三张牌飞回前亮起。此时手中仅有 11 张连牌。
@@ -288,7 +310,15 @@ class Match(Session):
                 or (t - self.first_board >= 4.5 and not self.round_closed))
 
     def finish_turn(self, frame=None, *, verified=None):
+        recovery = self.recovery
+        # 灯暗而且尚未按下时，保留同一手牌的失败记录。对手亮灯才解除。
+        keep = (recovery.deadline is not None and self.clicked is None and not verified
+                and frame is not None and not lit_opponent(frame))
+        if self.clicked is not None or verified:
+            self.unread_since = None
         super().finish_turn(frame, verified=verified)
+        if keep:
+            self.recovery = recovery
         self.own_at = None
         self.missing_light = 0
 
@@ -330,6 +360,51 @@ class Match(Session):
         else:
             self.clear_help(t)
 
+    def action_overdue(self, a, t):
+        """不借用会在暗帧、动画、识别重试时重置的计时器。"""
+        if getattr(self.w, "web_mode", False) is not True:
+            return False
+        joining = (self.seen and self.first_board is not None and not self.exchange_active
+                   and self.resume_after is not None and t >= self.resume_after)
+        if (not (self.playing or joining) or self.round_closed or self.finished
+                or self.sent_discard or self.clicked is not None or t < self.frozen_until):
+            self.unread_since = None
+            return False
+        sent = self.tactics.call_sent_at if self.tactics else None
+        if sent is None and self.recovery.deadline is not None and lit_opponent(a):
+            self.recovery = DiscardRecovery()
+            self.unread_since = None
+            return False
+        if (self.recovery.deadline is not None and t >= self.recovery.deadline
+                and not (v.round_ok(a) or v.final_ok(a) or v.exchange(a) or lit_opponent(a))):
+            self.need_help("出牌复核已到安全时限，停止尝试，请手动接管。")
+            return True
+        if sent is not None:
+            if t - sent < 2.5:
+                return False
+            reason = "吃碰后已等待 2.5 秒，仍未出牌，请手动接管。"
+        else:
+            if (self.riichi_active or lit_opponent(a)
+                    or (self.tactics and self.tactics.position and "self" in self.tactics.position.retired)):
+                self.unread_since = None
+                return False
+            if self.unread_since is None:
+                if v.own(a) and v.controls(a) and not v.exchange(a):
+                    self.unread_since = t
+                return False
+            if t - self.unread_since < (4 if self.turn is not None else 2.5):
+                return False
+            reason = ("轮到自己已等待 4 秒，仍未完成出牌，请检查牌桌。" if self.turn is not None
+                      else "轮到自己已等待 2.5 秒，仍未识别可操作手牌，请检查牌桌。")
+        if v.round_ok(a) or v.final_ok(a) or v.exchange(a):
+            self.unread_since = None
+            return False
+        if not self.wait_hint and sent is not None:
+            self.log("post_call_timeout", (self.tactics.packed_size(), bool(self.tactics.call_read),
+                                           bool(self.tactics.after_pon), round(t-sent, 3)))
+        self.need_help(reason)
+        return True
+
     def advance(self, a, t, prev):
         if self.requeued:
             return
@@ -337,6 +412,8 @@ class Match(Session):
             return
         if self.handle_notice(a, t):
             return
+        if not self.seen or self.round_closed or self.recovering is not None:
+            self.identity.observe_title(a, t)
         if self.recovering is not None:
             if v.result_page(a) or v.round_ok(a):
                 self.resumed(t)
@@ -379,6 +456,8 @@ class Match(Session):
                 return
             self.pending = None
         if result:
+            self.identity = TableIdentity()
+            self.title_key = self.unread_since = None
             self.animation_since = self.returning_at = None
             if self.seen:
                 if self.ending_since is None:
@@ -393,7 +472,19 @@ class Match(Session):
                     self.log("completed")
             return
         self.ending_since = None
+        if self.action_overdue(a, t):
+            return
         on_table = self.on_table(a)
+        # 确认后标题和左栏可能比「等待中」先消失。此时只允许读反馈。
+        if (self.exchange_active and (self.pending_confirm is not None or self.exchange_submitted)
+                and v.exchange_waiting(a)):
+            if not self.exchange_submitted:
+                self.confirm_response("等待中")
+                self.emit("status", "已提交换牌，等待其他玩家。")
+                self.emit("log", "识别到换牌等待画面，不再点击。")
+            self.resume_after = t + .25
+            self.clear_help(t)
+            return
         if self.seen and self.playing:
             if (not on_table or self.animation_since is not None) and (
                 v.round_ok(a) or v.final_ok(a)
@@ -402,6 +493,7 @@ class Match(Session):
             elif self.animation_wait(a, t, on_table):
                 return
         if on_table:
+            self.identity.remember(a)
             if not self.room.kind and t >= self.room.next_check:
                 if self.room.observe(v.room_kind(a), t):
                     self.log("room_kind", self.room.kind)
@@ -422,12 +514,15 @@ class Match(Session):
                 if not self.playing:
                     self.resume_after = t + 0.45
                 if v.exchange_waiting(a) and not self.exchange_submitted:
-                    self.exchange_submitted = True
+                    self.confirm_response("等待中")
                     self.emit("status", "已提交换牌，等待其他玩家。")
                     self.emit("log", "识别到换牌等待画面，不再点击。")
-            elif (self.resume_after is not None and t >= self.resume_after
+            elif ((self.resume_after is not None and t >= self.resume_after
+                   or self.resume_after is None and self.pending_confirm is not None)
                   and self.ready_to_resume(a, t)):
                 self.resume_after = None
+                if self.pending_confirm is not None:
+                    self.confirm_response("已进入打牌阶段")
                 if not self.playing:
                     self.playing = True
                     self.index = max(1, self.index + int(self.round_closed))
@@ -440,11 +535,18 @@ class Match(Session):
         elif not self.seen:
             self.first_board = None
             return
+        if self.pending_confirm is not None and not (on_table and exchanging):
+            self.check_confirm_timeout(t, transitioning=not v.exchange(a))
+            return
+        if self.sent_discard and not on_table and not (v.round_ok(a) or v.final_ok(a)):
+            self.check_discard_timeout(t)
         was_closed = self.round_closed
         super().step(a, t, prev)
         if on_table:
             self.update_help(a, t, exchanging)
         if self.round_closed and not was_closed:
+            self.identity = TableIdentity()
+            self.title_key = None
             self.first_board = None
             self.resume_after = None
         if self.seen and self.awaiting_next:

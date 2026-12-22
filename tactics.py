@@ -53,6 +53,9 @@ class Tactics(RoundState):
             self.clear_prompt()
             s.win(opts["win"])
             return
+        if self.call_sent_at is not None:
+            # 已发出吃碰后，旧按钮可能在动画中残留，不能再碰或跳过。
+            return
         if frame is not None and "skip" in opts and s.reserve_skip(frame, opts) is True:
             self.last_prompt = t
             return
@@ -130,6 +133,8 @@ class Tactics(RoundState):
                 return s.on_table(current) and offer.verify(current, None)
 
             if s.act(*opts["pon"], verify=verify_pon):
+                self.call_sent_at = perf_counter()
+                self.call_read = None
                 s.log("pon", list(possible.values()))
             else:
                 self.pending_pon.clear()
@@ -161,31 +166,60 @@ class Tactics(RoundState):
             return
         row = next(r.river for r in p.rivals if r.seat == p.last[0])
         self.pending_claim = p.last[0], row, p.last
+        if plan.kind in ("chi", "pon"):
+            self.call_sent_at = perf_counter()
+            self.call_read = None
         self.last_prompt = t
         self.clear_prompt()
         s.log("call", (plan.kind, p.last[:2], plan.meld))
 
-    def layout(self, frame):
+    def _confirm_rest(self, frame, xs, call):
+        # 两帧只互补缺字。不能用计划里的牌替换识别结果，也不能跨鸣牌、跨位置拼接。
+        fresh = view.hand(frame, xs)
+        labels = fresh
+        if self.call_read:
+            previous, centers, old = self.call_read
+            if previous is call and len(xs) == len(centers) and all(
+                    abs(x-y) <= 3 for x, y in zip(xs, centers)):
+                labels = _merge_reads(old, fresh)
+        accepted = self.accept_call(labels) if self.pending_call else self.accept_pon(labels)
+        if not accepted:
+            self.call_read = call, tuple(xs), fresh
+            return []
+        self.call_read = None
+        self.hand, self.xs = labels, tuple(xs)
+        return xs
+
+    def layout(self, frame, *, restored=None):
         if self.pending_call:
             call = self.pending_call
             replacement = call.kind == "kan"
             size = len(call.rest) + int(replacement)
-            xs = view.layout(frame) if replacement else view.layout(frame, packed=(size,)) or view.layout(frame)
+            xs = restored or (view.layout(frame) if replacement else
+                              view.layout(frame, packed=(size,)) or view.layout(frame))
             if len(xs) != size:
+                self.call_read = None
                 if len(xs) == size + 3:
                     # 鸣牌未成立，已正常摸入下一张。
                     self.pending_call = self.pending_claim = None
+                    self.call_sent_at = None
                     return xs
                 return []
+            if not replacement:
+                return self._confirm_rest(frame, xs, call)
             return xs if self.accept_call(view.hand(frame, xs)) else []
         if self.pending_pon:
             size = len(next(iter(self.pending_pon)))
-            xs = view.layout(frame, packed=(size,)) or view.layout(frame)
+            xs = restored or view.layout(frame, packed=(size,)) or view.layout(frame)
             if len(xs) == size:
-                return xs if self.accept_pon(view.hand(frame, xs)) else []
+                return self._confirm_rest(frame, xs, self.pending_pon)
+            self.call_read = None
             if xs:
                 self.pending_pon = {}
+                self.call_sent_at = None
             return xs
+        if restored:
+            return restored
         if self.after_pon:
             return view.layout(frame, packed=(self.after_pon,)) or view.layout(frame)
         return view.layout(frame)

@@ -1,0 +1,113 @@
+"""Electron 专用识别进程。只读写继承的匿名管道，不连接浏览器调试端口。"""
+import json
+import sys
+import threading
+import traceback
+
+wire = sys.stdout.buffer
+sys.stdout = sys.stderr
+channel = sys.stdin.buffer
+lock = threading.Lock()
+
+import cv2
+import numpy as np
+
+import runner
+from buttons import warmup
+from strategy import LEVELS
+from web_session import VIEW, light_worker
+from window import Halt, ManualStop
+
+
+def send(op, **data):
+    packet = (json.dumps(dict(op=op, **data), ensure_ascii=False) + "\n").encode("utf-8")
+    with lock:
+        wire.write(packet)
+        wire.flush()
+
+
+def read_reply():
+    line = channel.readline(1024)
+    if not line or line.strip() == b"STOP":
+        raise ManualStop("已交还手动操作")
+    return line
+
+
+def rpc(op, **data):
+    send(op, **data)
+    reply = read_reply()
+    if op == "capture" and reply == b"BGRA\n":
+        size = VIEW[0]*VIEW[1]*4
+        block = channel.read(size)
+        if len(block) != size:
+            raise ManualStop("截图管道关闭")
+        return cv2.cvtColor(np.frombuffer(block, np.uint8).reshape(VIEW[1], VIEW[0], 4),
+                            cv2.COLOR_BGRA2BGR)
+    if reply != b"OK\n":
+        raise Halt("Electron 窗口或坐标已变化，停止操作")
+
+
+class Input:
+    def move(self, x, y):
+        rpc("move", x=int(x), y=int(y))
+
+    def down(self, button):
+        if button != "left":
+            raise Halt("测试版只允许左键")
+        rpc("down")
+
+    def up(self, button):
+        rpc("up")
+
+
+class Bridge:
+    input_locked = True
+    last_position = None
+    mouse = Input()
+
+    def __init__(self):
+        self.page = self
+
+    def check(self):
+        if stop.is_set():
+            raise ManualStop("已停止操作")
+
+    def capture(self):
+        return rpc("capture")
+
+    def reload(self, **_kwargs):
+        raise Halt("连接没有恢复，请手动检查后重新启动")
+
+
+stop = threading.Event()
+
+
+def emit(kind, value):
+    if kind in {"status", "log", "room", "completed", "attention", "latency", "clock"}:
+        send("event", kind=kind, value=value)
+
+
+def main():
+    with light_worker():
+        warmup()
+        # 提前装载倒计时识别所需的本地模型，避免第一次换牌时冷启动。
+        import end_text
+        list(end_text._read([np.zeros((40, 128, 3), dtype=np.uint8)]))
+        send("ready", levels=LEVELS)
+        level = json.loads(read_reply())["level"]
+        if level not in LEVELS:
+            raise Halt("策略不可用")
+        runner.run(1, False, stop, emit, level=level, web=Bridge(), random_mouse=True)
+        send("end", success=True, reason="本局结束")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (BrokenPipeError, ManualStop):
+        pass
+    except Halt as exc:
+        send("end", success=False, reason=str(exc))
+    except Exception as exc:
+        traceback.print_exc()
+        send("end", success=False, reason="识别进程异常 " + type(exc).__name__)

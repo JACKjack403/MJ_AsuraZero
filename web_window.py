@@ -55,7 +55,13 @@ def point(x, y):
 
 
 def normalize(raw, page=None):
-    img = decode_view(raw, page)
+    # Electron 从专用窗口传来未经压缩的 BGR 图像。
+    if isinstance(raw, np.ndarray) and raw.ndim == 3:
+        if raw.shape != (VIEW[1], VIEW[0], 3) or raw.dtype != np.uint8:
+            raise Halt("Electron 截图尺寸异常")
+        img = raw
+    else:
+        img = decode_view(raw, page)
     return cv2.resize(img[TOP : TOP + HEIGHT], SIZE, interpolation=cv2.INTER_LINEAR)
 
 
@@ -68,8 +74,28 @@ def is_lobby(frame):
     return score(frame, "friend", 566, 353, 16) > 0.54
 
 
+def discard_gate(match, frame, target, right):
+    if match is None or not match.seen or match.ended or match.awaiting_next:
+        return "未核验当前对局"
+    if is_lobby(frame):
+        return "检测到大厅"
+    if right or target[1] != 502 or not 55 <= target[0] <= 860:
+        return "出牌坐标或鼠标按键无效"
+    if not match.on_table(frame):
+        if end_text.dialog_bounds(frame):
+            return "检测到前景弹窗"
+        return "牌桌连续性未通过" if v.controls(frame) else "未检测到操作栏"
+    if v.exchange(frame):
+        return "仍在换牌阶段"
+    if not v.own(frame):
+        return "移动后自家回合灯未亮"
+    return None
+
+
 def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     """移动后在新帧确认目标。大厅、断线页和无法辨认的遮罩默认无操作。"""
+    if discard:
+        return verify is not None and not discard_gate(match, frame, target, right) and verify(frame)
     if match is None or is_lobby(frame):
         return False
     x, y = target
@@ -105,9 +131,6 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
         return True
     if not match.on_table(frame):
         return False
-    if discard:
-        return (y == 502 and 55 <= x <= 860 and v.own(frame) and not v.exchange(frame)
-                and verify is not None and verify(frame))
     if y == 503:
         return x in match.tags and v.exchange(frame) and not v.exchange_waiting(frame)
     if target == BACK:
@@ -158,6 +181,7 @@ class WebWindow:
         self.pointer = None
         self.urgent = False
         self.next_idle = None
+        self.discard_rejection = None
         if show_pointer and getattr(browser, "hwnd", None):
             from web_pointer import Pointer
 
@@ -270,18 +294,35 @@ class WebWindow:
             raise Halt("未确认修罗对局，禁止点击")
         px, py, settle, hold, pause = click_plan(*target, discard, self.random_mouse,
                                                  urgent=self.urgent, web=True)
+        switch = x == 19 and y in (284, 315, 345)
+        if discard:
+            self.discard_rejection = None
+            # 紧急出牌也要给游戏留出识别悬停和按住状态的时间。
+            settle, hold, pause = max(.035, settle), max(.070, hold), max(.035, pause)
+        if switch or exchange:
+            px, py = target
+            settle, hold, pause = .055, .085, .065
         self.move(px, py, settle)
         fresh = self.frame()
+        if switch and verify is None:
+            return False
         if exchange and (
             target != (618, 414) or not v.selected(fresh) or v.exchange_waiting(fresh)
         ):
             return False
+        accepted = True
         if notice is not None:
             if right or discard or end_text.notice(fresh) != (notice, target):
                 return False
-        elif not allowed(self.match, fresh, target, discard, right, verify=verify) or (
-            verify is not None and not discard and not verify(fresh)
-        ):
+        elif discard:
+            reason = discard_gate(self.match, fresh, target, right)
+            if reason:
+                self.discard_rejection = reason, fresh
+            accepted = not reason and verify is not None and verify(fresh)
+        else:
+            accepted = allowed(self.match, fresh, target, right=right, verify=verify) and (
+                verify is None or verify(fresh))
+        if not accepted:
             if fresh[::8, ::8].max() < 15:
                 raise Interrupted("操作时网页黑屏，已取消本次点击")
             if end_text.notice(fresh):
@@ -292,8 +333,8 @@ class WebWindow:
                     and v.scene_moved(getattr(self.match, "scene", None), v.scene_sample(fresh))
                 ):
                     raise SceneChanged("画面切换，取消待执行操作")
-            if verify is not None and (self.match.on_table(fresh) or self.match.ended
-                                       or self.match.awaiting_next):
+            if switch or (verify is not None and (self.match.on_table(fresh) or self.match.ended
+                                       or self.match.awaiting_next)):
                 return False
             raise Halt("网页目标已变化，已取消本次点击并停止。请检查牌桌")
         self.check()

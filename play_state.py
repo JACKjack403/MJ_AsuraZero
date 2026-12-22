@@ -29,6 +29,8 @@ class RoundState:
         self.opened = False
         self.blocked = ()
         self.pending_call = None
+        self.call_read = None
+        self.call_sent_at = None
         self.claimed = None
         self.pending_claim = None
         self.last_prompt = -10
@@ -70,6 +72,14 @@ class RoundState:
         # 食替限制仅适用于鸣牌后的第一次出牌，与是否成功读取余牌无关。
         self.after_pon = 0
         self.blocked = ()
+        self.call_sent_at = self.call_read = None
+
+    def packed_size(self):
+        if self.pending_call and self.pending_call.kind in ("chi", "pon"):
+            return len(self.pending_call.rest)
+        if self.pending_pon:
+            return len(next(iter(self.pending_pon)))
+        return self.after_pon
 
     def clear_prompt(self):
         self.prompt = None

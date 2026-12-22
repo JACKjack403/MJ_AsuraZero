@@ -8,7 +8,7 @@ from buttons import buttons
 from turn_guard import align_hover
 from discard_priority import reader
 from faces import crops
-from handlayout import layout
+from handlayout import hover_center, layout
 from position_ai import same_discard
 from river import Reader
 
@@ -17,26 +17,37 @@ def hand(frame, xs):
     return tuple(reader().read(crops(frame, xs)))
 
 
-def drawn_frame(frame):
-    """接手时指针可能已在手牌上。只允许复原一张抬牌，且须恢复完整摸牌布局。"""
-    if frame is None or layout(frame):
-        return frame
+def drawn_frame(frame, *, packed=()):
+    return drawn_layout(frame, packed=packed)[0]
+
+
+def drawn_layout(frame, *, packed=()):
+    """只复原一张悬停牌。吃碰后没有独立摸牌，必须恢复预期张数的连牌。"""
+    if frame is None:
+        return frame, []
+    normal = layout(frame)
+    if normal:
+        return frame, normal
+    # 允许多种张数时，末张悬停会让前缀也恰好形成另一种合法张数。
+    normal = layout(frame, packed=packed) if packed else []
+    if len(packed) == 1 and normal:
+        return frame, normal
     raised = []
     # 副露后独立摸牌位按每组缩短三格。
     for x in (*vision.HAND, *(round(732 - 135.9*i) for i in range(5))):
         strip = frame[449:537, x-14:x+15]
-        if (np.median(strip[:6].min(axis=2)) > 175
-                and np.median(strip[-6:].min(axis=2)) < 135
-                and np.median(strip[58:64].min(axis=2)) > 165):
+        if (np.median(strip[3:8].min(axis=2)) > 165
+                and np.median(strip[60:64].min(axis=2)) > 165):
             raised.append(x)
     for x in raised:
         adjusted = align_hover(frame, x)
         if adjusted is frame:
             continue
-        xs = layout(adjusted)
+        center = hover_center(frame, x)
+        xs = layout(adjusted, hover=center) or (packed and layout(adjusted, packed=packed, hover=center))
         if xs and any(abs(x-center) <= 3 for center in xs):
-            return adjusted
-    return frame
+            return adjusted, xs
+    return frame, normal
 
 
 def offer_layout(frame):
@@ -52,7 +63,7 @@ def offer_layout(frame):
             lifted.append((x, adjusted))
     if len(lifted) == 1:
         x, adjusted = lifted[0]
-        centers = layout(adjusted, packed=packed)
+        centers = layout(adjusted, packed=packed, hover=hover_center(frame, x))
         if (centers and len(centers) >= len(xs) and abs(centers[0] - vision.HAND[0]) <= 5
                 and any(abs(x - center) <= 3 for center in centers)):
             return adjusted, tuple(centers)

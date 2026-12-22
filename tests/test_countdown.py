@@ -20,6 +20,22 @@ def draw_timer(sec, reserve=None, color="white"):
 
 
 class TimerTests(TestCase):
+    def test_enter_reserve_without_extending_deadline(self):
+        clock = Countdown()
+        clock.update(draw_timer(1, 20), 4, "exchange")
+        self.assertIsNone(clock.update(draw_timer(20), 4.4, "exchange"))
+        self.assertIsNone(clock.update(draw_timer(21, color="#ffd43b"), 4.8, "exchange"))
+        for t, sec in [(5, 20), (6, 19)]:
+            self.assertEqual(clock.update(draw_timer(sec, color="#ffd43b"), t+.1, "exchange"),
+                             Reading(sec, None))
+            self.assertTrue(clock.in_reserve)
+            self.assertTrue(clock.urgent(t))
+            self.assertEqual(clock.deadline, 5)
+        self.assertIsNone(clock.update(draw_timer(20, color="#ffd43b"), 7, "exchange"))
+        clock.update(draw_timer(5, 20), 8, "discard")
+        self.assertFalse(clock.in_reserve)
+        self.assertFalse(clock.urgent(8))
+
     def test_recognizes_clock(self):
         for sec, extra in [(5, 20), (1, 20), (10, None), (0, None)]:
             with self.subTest(sec=sec, extra=extra):
