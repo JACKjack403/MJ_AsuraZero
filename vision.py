@@ -129,11 +129,39 @@ def ending(a):
     return False
 
 
+@lru_cache(maxsize=1)
+def _end_ok():
+    return cv2.GaussianBlur(sample("end_ok"), (3, 3), .85)
+
+
+def _bright_confirm(a):
+    """3.4 的过曝确认补判。字形和本帧两侧底色必须吻合。"""
+    region = cv2.cvtColor(a[458:536, 752:914], cv2.COLOR_BGR2GRAY)
+    ref = _end_ok()
+    scores = cv2.matchTemplate(cv2.GaussianBlur(region, (3, 3), .85), ref, cv2.TM_CCOEFF_NORMED)
+    _, best, _, (left, top) = cv2.minMaxLoc(scores)
+    if best < .82:
+        return False
+    x = 752 + left + ref.shape[1] // 2
+    y = 458 + top + ref.shape[0] // 2
+    if abs(x - 834) > 32 or abs(y - 496) > 24:
+        return False
+    blue, green, red = cv2.split(a[y-11:y+12, x-48:x+49].astype(np.int16))
+    bright = (red >= 185) & (green >= 145) & (red + 8 >= green) & (green + 8 >= blue)
+    if min(bright[:, :22].mean(), bright[:, -22:].mean()) < .75:
+        return False
+    fill = min(np.median(green[:, :22]), np.median(green[:, -22:]))
+    ink = (green < fill * .86) & (red > green + 18)
+    return cv2.countNonZero(ink[:, 27:70].astype(np.uint8)) >= 55
+
+
 def yellow_confirm(a):
     area = a[483:510, 781:888]
     if cv2.countNonZero(cv2.inRange(area, (0, 156, 193), (186, 255, 255))) <= 1250:
-        return False
-    if score(a, "end_ok", 811, 484, 16) > .74:
+        # 先排除普通暗色牌桌，避免每帧都做模板匹配。
+        return (cv2.countNonZero(cv2.inRange(a[459:533, 753:915], (0, 145, 185), (255, 255, 255)))
+                >= 720 and _bright_confirm(a))
+    if score(a, "end_ok", 811, 484, 16) > .74 or _bright_confirm(a):
         return True
     from end_text import _button_word, _read
 
@@ -141,20 +169,27 @@ def yellow_confirm(a):
     return _button_word(crop, next(iter(_read([crop])))) in ("确定", "确认")
 
 
+def _pt_badge(a, x, y):
+    """过曝可能让绿色通道饱和，用色差、圆形和内部白字共同核实 PT。"""
+    patch = a[y-29:y+30, x-32:x+33]
+    blue, green, red = cv2.split(patch.astype(np.int16))
+    cyan = (blue >= 145) & (green >= 72) & (green - red > 39) & (blue - red > 98)
+    for left, top, w, h, area in cv2.connectedComponentsWithStats(cyan.astype(np.uint8))[2][1:]:
+        if not (14 <= w <= 27 and 14 <= h <= 27 and abs(w - h) <= 4 and .43*w*h < area < .85*w*h):
+            continue
+        # 亮青色底本身也能通过亮度门槛，不能再把底色算作白字。
+        core = np.s_[top+h//4:top+h-h//4, left+w//4:left+w-w//4]
+        bright = cv2.inRange(patch[core], (145, 135, 120), (255, 255, 255))
+        if np.count_nonzero((bright != 0) & ~cyan[core]) >= 5:
+            return True
+    return False
+
+
 def _standings(a):
     if not yellow_confirm(a):
         return False
     badges = ((710, 169), (708, 264), (755, 353), (799, 436))
-    return (
-        sum(
-            cv2.countNonZero(
-                cv2.inRange(a[y - 15 : y + 16, x - 20 : x + 21], (191, 102, 0), (255, 217, 122))
-            )
-            > 115
-            for (x, y) in badges
-        )
-        >= 3
-    )
+    return sum(_pt_badge(a, x, y) for x, y in badges) >= 3
 
 
 def result_page(a):

@@ -106,7 +106,7 @@ def labels(region, wide=False):
                 yield (text, conf, ((x + r) // 2, (y + t) // 2))
 
 
-def _button_boxes(frame, top=390):
+def _button_boxes(frame, top=390, *, include_wide=False):
     """从轮廓独立找按钮。即使文字检测漏框，也能单读确认旁边的按钮。"""
     band = frame[top:560]
     edges = cv2.Canny(cv2.cvtColor(band, cv2.COLOR_BGR2GRAY), 38, 110)
@@ -120,7 +120,9 @@ def _button_boxes(frame, top=390):
         (contours, _) = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             (x, y, w, h) = cv2.boundingRect(contour)
-            if not (76 <= w <= 216 and 23 <= h <= 62 and (2.15 <= w / h <= 5.9)):
+            # 宽按钮只用于否决奖励页点击，不放宽其他页面的可点击目标。
+            wide = include_wide and 216 < w <= 400 and 2.15 <= w / h <= 10
+            if not (23 <= h <= 62 and (wide or (76 <= w <= 216 and 2.15 <= w / h <= 5.9))):
                 continue
             if cv2.contourArea(contour) < 0.83 * w * h:
                 continue
@@ -138,7 +140,7 @@ def lit(frame, pos):
     return bool(patch.size and (patch.max(axis=2) > 152).mean() > 0.12)
 
 
-def dialog_bounds(frame):
+def _dialog_outline(frame):
     """按前景框定位，正文、按钮数量和左右次序均可变化。"""
     gold = cv2.inRange(frame, (55, 120, 175), (174, 215, 255))
     gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
@@ -154,6 +156,12 @@ def dialog_bounds(frame):
             continue
         if cv2.contourArea(contour) > 0.79 * w * h:
             return (x, y, w, h)
+
+
+def dialog_bounds(frame):
+    bounds = _dialog_outline(frame)
+    if bounds:
+        return bounds
     middle = frame[189:360, 306:612]
     if cv2.inRange(middle, (46, 25, 15), (118, 85, 72)).mean() > 212:
         return (170, 96, 578, 372)
@@ -331,9 +339,41 @@ _TAP = re.compile(
 )
 
 
+@lru_cache(maxsize=1)
+def _reward_titles():
+    # 3.4 的标题模板只保留蓝通道，金色字的红绿通道更容易饱和。
+    ref = room.sample("reward_title")
+    return tuple(cv2.GaussianBlur(cv2.resize(ref, None, fx=k, fy=k), (5, 5), 1)
+                 for k in (1., .98, 1.02, .96, 1.04))
+
+
+def _reward_border(frame, center):
+    # 只在提示区与浮层的交界附近找线，排除更下方大块高亮区域的上沿。
+    radius = 16
+    band = frame[center-radius-3:center+radius+4, 28:-28]
+    band = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    contrast = band[3:-3] - np.minimum(band[:-6], band[6:])
+    fraction = (contrast > 25).mean(axis=1)
+    row = int(fraction.argmax())
+    if fraction[row] > .46:
+        return center - radius + row
+
+
+def _reward_title(frame, top):
+    area = frame[top-78:top-3, 354:572]
+    blue = cv2.GaussianBlur(area[:, :, 0], (5, 5), 1)
+    if any(cv2.matchTemplate(blue, ref, cv2.TM_CCOEFF_NORMED).max() > .70
+           for ref in _reward_titles()):
+        return True
+    label = area[18:66, 28:190]
+    titles = ("获得奖励", "获得物品", "获得道具", "获得礼物", "獲得獎勵")
+    return any(conf >= .88 and word in titles
+               for word, conf in _read([label, cv2.cvtColor(label[:, :, 0], cv2.COLOR_GRAY2BGR)]))
+
+
 def reward(frame):
     """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
-    if any(lit(frame, p) for p, _ in _button_boxes(frame, 325)):
+    if any(lit(frame, p) for p, _ in _button_boxes(frame, 325, include_wide=True)):
         return None
     rows = labels(frame[36:550, 130:788], wide=True)
     heading = hint = False
@@ -342,7 +382,7 @@ def reward(frame):
             continue
         if (
             re.search(
-                "选择|自选|赠送|购买|消耗|使用|支付|充值|兑换|领取|登录|登入|匹配|返回大厅|再来一局|取消|网[络路]|连[接线]",
+                "选择|自选|赠送|购买|消耗|使用|支付|充值|兑换|领取|前往|登录|登入|匹配|返回大厅|再来一局|取消|网[络路]|连[接线]",
                 word,
             )
             or word in NEXT
@@ -353,6 +393,15 @@ def reward(frame):
         word = word.strip("！!~。·-【】<>《》")
         heading |= y < 260 and bool(_GIFT.fullmatch(word))
         hint |= y > 280 and bool(_TAP.fullmatch(word))
+    # 全宽奖励浮层可能完全没有平整的暗区。核对标题、两条横线及前景按钮后，
+    # 使用底部提示区的共同中心，避免边缘亮度造成一像素抖动而复核失败。
+    top = _reward_border(frame, 180)
+    if top is not None:
+        bottom = _reward_border(frame, 373)
+        if bottom is not None and 165 <= bottom - top <= 225 and _reward_title(frame, top):
+            if _dialog_outline(frame) or any(lit(frame, p) for p, _ in _button_boxes(frame, top + 12, include_wide=True)):
+                return None
+            return (REWARD, (459, 426))
     if not (heading or hint):
         return None
     # 避开手牌、物品图标、右下角的结算按钮以及两侧的开关。

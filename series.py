@@ -718,7 +718,8 @@ class Match(Session):
                         self.snapshot(a, "waiting_next")
                         raise Halt("等待续局确认或新牌桌超时，请检查当前画面。")
                     raise Halt("等待修罗之战牌桌超时，请先手动匹配")
-            elif t - self.last_board > 90 or t - start > 2400:
+            # 排名页第一帧恰好到达超时线时，让下一帧完成终局复核。
+            elif (t - self.last_board > 90 and self.ending_since is None) or t - start > 2400:
                 self.snapshot(a, "unknown")
                 raise Halt("牌桌状态长时间没有更新，已停止")
             if self.record and self.seen and t - self.shot_at > 1:
