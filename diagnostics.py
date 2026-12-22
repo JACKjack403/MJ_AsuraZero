@@ -69,11 +69,11 @@ def submit_job(folder, component, pool, function, *args):
 
 
 @contextmanager
-def task_log(folder, games, level, web, stop):
+def task_log(folder, games, level, mode, stop):
     start = perf_counter()
     file = folder / "tasks.jsonl"
     task = {"task": datetime.now().strftime("%Y%m%d_%H%M%S_%f"),
-            "mode": "web" if web else "desktop", "level": level, "target": games}
+            "mode": mode, "level": level, "target": games}
     _append(file, dict(task, event="started"))
     state = {"position": 0, "stage": "startup"}
     final = {"event": "completed"}

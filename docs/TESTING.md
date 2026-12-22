@@ -10,6 +10,16 @@
 | 防误触 | ` .\.venv\Scripts\python.exe tools\check_web.py --guard ` 用独立离线 Chrome 验证窗口禁用、页面点击、抓图及正常和异常解锁 |
 | 发布前 | 在获准的测试环境分别验证客户端和网页的启动、停止、异常恢复及连续运行。记录时长和异常次数 |
 
+### Electron
+
+需要先安装[可选运行环境](../README.md#安装与启动)。以下命令依次运行，避免多个任务争用互斥锁。
+
+- ` .\.venv\Scripts\python.exe electron_session.py --preflight ` 加载真实官网并检查隐藏取图、视口、模型和快捷键。无登录或自动点击，结果见 `out/preflight.json`。
+- ` .\.venv\Scripts\python.exe tools\replay_call.py "录像路径.mp4" ` 读取下述客户端录像第 8295 至 8500 帧，核对碰牌、倒计时和余牌。此项只覆盖一个片段。
+- ` .\.venv\Scripts\python.exe tools\replay_hover.py "历史截图目录" "historical-hover.csv" "接管截图.png" ` 读取本机诊断清单中的 67 个牌位，变更内存中的背景亮度、称号框和牌背边缘。源文件保持不变。
+- ` .\.venv\Scripts\python.exe electron_session.py --self-test ` 使用断网本地牌桌验证窗口校准、隐藏输入、预览、超时和接管，结果见 `out/electron/selftest.json`。
+- ` .\.venv\Scripts\python.exe tools\check_electron.py ` 在原面板与本地 Electron 之间验证启动、两局续局、接管和返回客户端模式。结果不可替代在线匹配。
+
 ### 真实截图回归
 
 两类结算回归见 [test_settlement34.py](../tests/test_settlement34.py)。合成用例仅使用仓库内模板，覆盖纯色圆点误判以及奖励页宽按钮和「前往」文字的点击保护。另可将本机留存的 3.4 局部样本放到 `out/settlement34/`，或用环境变量 `ASURA34_TESTDATA` 指定目录。所需文件为 `standings_bright.png`、`standings_regions.png`、`reward_regions.png`、`replay_buttons.png` 和 `rematch_dialog.png`。目录缺失时只跳过这组实图用例。请勿提交个人截图。

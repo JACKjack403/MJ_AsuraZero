@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from tools.check_web import scene, check_exchange, screen, SOUL, VIEW, HEIGHT, TOP, SIZE
 
-folder = Path(__file__).resolve().parents[1] / 'state' / 'fixtures'
+folder = Path(__file__).resolve().parent / 'out' / 'electron' / 'fixtures'
 folder.mkdir(parents=True, exist_ok=True)
 
 
@@ -75,6 +75,7 @@ except Collected:
     ]),encoding='utf-8')
 for label, urgent in [('normal', False), ('urgent', True)]:
     (folder/(label+'.html')).write_text(scene(SOUL, urgent=urgent), encoding='utf-8')
+(folder/'series.html').write_text(scene(SOUL, rematch=True), encoding='utf-8')
 
 # 只在移动到手牌时遮住标题。移动后的复核和点击后的余牌确认都必须依靠牌局记录。
 loss = scene(SOUL) + """

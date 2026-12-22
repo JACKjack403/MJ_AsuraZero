@@ -91,6 +91,8 @@ class Panel:
         self.show_pointer = tk.BooleanVar(value=True)
         self.level = tk.StringVar(value=ORIGINAL)
         self.mode = tk.StringVar(value="desktop")
+        self.electron = None
+        self.preview_board = tk.BooleanVar(value=False)
         self.web = None
         self.account = None
         self.remember = False
@@ -206,12 +208,13 @@ class Panel:
         row.pack(fill="x")
         self._label(row, "操作方式", 14, NAVY, True).pack(side="left", padx=(0, p(14)))
         self.mode_buttons = []
-        for value, title in (("desktop", "客户端前台"), ("web", "网页版后台")):
+        for value, title in (("desktop", "客户端前台"), ("web", "网页版后台"),
+                             ("electron", "Electron 隐藏")):
             item = tk.Radiobutton(
                 row, text=title, value=value, variable=self.mode, command=self._mode_changed,
                 indicatoron=False, bd=0, bg=BG, fg=NAVY, selectcolor="#a9d6ff",
                 activebackground=LIGHT, font=self.font(14, True), cursor="hand2",
-                highlightthickness=0, padx=p(15), pady=p(7),
+                highlightthickness=0, padx=p(10), pady=p(7),
             )
             item.pack(side="left")
             self.mode_buttons.append(item)
@@ -229,6 +232,23 @@ class Panel:
 
     def _mode_changed(self):
         web = self.mode.get() == "web"
+        hidden = self.mode.get() == "electron"
+        self.pointer_option.configure(
+            text=" 牌桌预览" if hidden else " 网页指针",
+            variable=self.preview_board if hidden else self.show_pointer,
+        )
+        self.go.configure(text="隐藏并开始" if hidden else "开始")
+        self.halt.configure(text="接管" if hidden else "停止")
+        self.clock.configure(text="")
+        if hidden:
+            self.account_button.pack_forget()
+            self.key.configure(text="Ctrl + Alt + F9")
+            self.key_hint.configure(text="停止并接管    ·    入桌后按 F8 隐藏并开始")
+            self.status.configure(text="打开 Electron 后手动登录、匹配。看到修罗牌桌后按 F8。")
+            self._refresh_web()
+            return
+        if not self.account_button.winfo_manager():
+            self.account_button.pack(side="right")
         self.key.configure(text="防误触" if web else "F12")
         self.key_hint.configure(text="运行中锁定专用网页    ·    点击「停止」接管" if web
                                 else "立即停止    ·    切换到其他窗口也会停止")
@@ -240,7 +260,25 @@ class Panel:
         self._refresh_web()
 
     def _refresh_web(self):
+        if self.mode.get() == "electron":
+            client = self.electron
+            ready = bool(client and client.ready and not client.closing)
+            enabled = ready and not self.busy
+            self.pointer_option.configure(state="normal")
+            self.go.configure(state="normal" if enabled else "disabled", bg=BLUE if enabled else BG)
+            self.web_button.configure(
+                text="关闭 Electron" if client else "打开 Electron",
+                state="disabled" if self.busy or (client and client.closing) else "normal")
+            self.web_status.configure(
+                text="● 隐藏运行" if self.busy else "● 已就绪" if ready else
+                     "准备中…" if client else "未连接",
+                fg=GREEN if ready or self.busy else MUTED)
+            for button in self.mode_buttons:
+                button.configure(state="disabled" if client or self.busy else "normal")
+            return
         web = self.mode.get() == "web"
+        self.mode_buttons[2].configure(
+            state="disabled" if self.busy or self.connection != "off" else "normal")
         self.pointer_option.configure(state="normal" if web and not self.busy else "disabled")
         linked = self.connection == "ready"
         filling = self.connection == "filling"
@@ -355,6 +393,19 @@ class Panel:
         if self.busy or self.connection == "pending":
             return
         self._dismiss()
+        if self.mode.get() == "electron":
+            if self.electron:
+                self.electron.close()
+            else:
+                from electron_session import ElectronSession
+                try:
+                    self.electron = ElectronSession(self.events)
+                except OSError as exc:
+                    self._write(str(exc), "error")
+                    return
+                self._write("正在加载 Electron，请手动登录并进入首局。关闭游戏窗口后可切换模式。")
+            self._refresh_web()
+            return
         if self.connection == "filling":
             self.web.skip_fill.set()
             self.web_button.configure(state="disabled", text="正在取消…")
@@ -474,7 +525,7 @@ class Panel:
         )
         self.mouse.pack(side="left")
         self.pointer_option = tk.Checkbutton(
-            mouse_row, text=" 网页指针", variable=self.show_pointer, **options
+            mouse_row, text=" 网页指针", variable=self.show_pointer, command=self._monitor, **options
         )
         self.pointer_option.pack(side="right", padx=(p(8), 0))
         self._label(box, "随机落点、点击时间和待机轨迹", 12, MUTED).pack(
@@ -525,6 +576,8 @@ class Panel:
         line = tk.Frame(box, bg=WHITE)
         line.pack(fill="x")
         self._label(line, "运行日志", 16, NAVY, True).pack(side="left")
+        self.clock = self._label(line, "", 13, BLUE, True)
+        self.clock.pack(side="left", padx=p(10))
         self.open_logs = self._button(line, "打开日志目录", self._open, BLUE, WHITE, 13)
         self.open_logs.pack(side="right")
         area = tk.Frame(box, bg=WHITE)
@@ -670,6 +723,10 @@ class Panel:
     def start(self):
         if self.busy or self.closing:
             return
+        hidden = self.mode.get() == "electron"
+        if hidden and not (self.electron and self.electron.ready and not self.electron.closing):
+            self._write("请先打开 Electron，等待页面和模型就绪。", "hint")
+            return
         web = self.mode.get() == "web"
         if self.connection in ("pending", "filling") or (web and self.connection != "ready"):
             self._write("请先连接独立网页。", "hint")
@@ -688,12 +745,20 @@ class Panel:
         for label in (self.latest, self.peak):
             label.configure(text="—", fg=NAVY)
         self.badge.configure(text="●  运行中", fg=GREEN, bg="#e2f6ef")
-        mode = "网页版后台" if web else "客户端前台"
+        mode = "Electron 隐藏" if hidden else "网页版后台" if web else "客户端前台"
+        self.clock.configure(text="")
         self.status.configure(text=f"正在检查{mode}…")
         self._write(f"{mode} · 目标 {games} 局，策略「{self.level.get()}」。", "ok")
         self.stop = threading.Event()
         args = (games, self.record.get(), self.stop, self.events, self.random_mouse.get(), self.level.get())
-        if web:
+        if hidden:
+            self._monitor()
+            self.electron.ready = False
+            if not self.electron.send("start", games=games, record=self.record.get(),
+                                      randomMouse=self.random_mouse.get(), level=self.level.get()):
+                self._handle("error", "Electron 连接中断，未能启动。")
+                self._handle("finished", None)
+        elif web:
             self.web.submit(partial(_worker, show_pointer=self.show_pointer.get()), *args)
         else:
             threading.Thread(target=_worker, args=args, name="task-worker", daemon=False).start()
@@ -702,6 +767,8 @@ class Panel:
         self._dismiss()
         if self.busy and (not self.stop.is_set()):
             self.stop.set()
+            if self.electron:
+                self.electron.send("manual")
             self.halt.configure(state="disabled")
             self.status.configure(text="正在停止…")
             self._write("已请求停止。")
@@ -713,10 +780,63 @@ class Panel:
             return
         if self.web:
             self.web.shutdown()
+        # 面板退出时管道关闭，Electron 撤销输入并恢复游戏，允许继续手动操作。
         self.root.destroy()
 
+    def _monitor(self):
+        if self.electron:
+            self.electron.send("preview", enabled=self.preview_board.get())
+
+    def _electron_event(self, client, kind, value):
+        if client is not self.electron:
+            return
+        if kind == "state":
+            client.epoch = value["epoch"]
+            client.ready = value["ready"]
+            if not value["hotkey"]:
+                self.status.configure(text="Ctrl + Alt + F9 被占用，请释放快捷键并重新打开 Electron。")
+            elif client.ready and not self.busy and not self.completed:
+                self.status.configure(text="手动进入修罗牌桌后按 F8，或点击「隐藏并开始」。")
+            self._refresh_web()
+        elif kind == "requestStart":
+            if value == client.epoch and not client.closing:
+                self.start()
+        elif kind == "previewClosed":
+            self.preview_board.set(False)
+        elif kind == "closed":
+            self.electron = None
+            if self.busy:
+                self.failed = True
+                self._handle("finished", None)
+            self._refresh_web()
+            self._write(value, "hint")
+            self.status.configure(text=value)
+        elif kind in ("returned", "refused"):
+            problem = kind == "refused" or value["problem"]
+            message = value if kind == "refused" else value["reason"]
+            client.ready = False
+            self.failed = problem
+            self._handle("finished", None)
+            self._write(message, "error" if problem else "ok")
+            self.status.configure(text=message)
+            if problem:
+                self._attention(message, running=False)
+        elif kind == "error":
+            client.ready = False
+            self._refresh_web()
+            self._handle("error", value)
+        elif kind in ("room", "log", "completed", "status", "latency", "clock"):
+            self._handle(kind, value)
+
     def _handle(self, kind, value):
-        if kind == "web":
+        if kind == "electron":
+            self._electron_event(*value)
+        elif kind == "clock":
+            _, seconds, reserve, urgent, in_reserve = value
+            suffix = "" if reserve is None else f" + {reserve}"
+            self.clock.configure(text=f"{'长考' if in_reserve else '倒计时'} {seconds}{suffix} 秒",
+                                 fg=RED if urgent else BLUE)
+        elif kind == "web":
             self.connection, message = value
             if self.connection == "error":
                 self.connection = "off"
@@ -798,8 +918,8 @@ def main():
     if checking:
         root.withdraw()
     ui = Panel(root)
-    if "--web" in sys.argv and not checking:
-        ui.mode.set("web")
+    if ("--web" in sys.argv or "--electron" in sys.argv) and not checking:
+        ui.mode.set("electron" if "--electron" in sys.argv else "web")
         ui._mode_changed()
     if checking:
         try:
@@ -837,8 +957,16 @@ def main():
             assert ui.web_button.cget("state") == "normal"
             ui._handle("web", ("ready", "测试"))
             assert ui.go.cget("state") == "normal"
+            assert ui.mode_buttons[2].cget("state") == "disabled"
             ui._handle("web", ("off", "测试"))
+            ui.mode_buttons[2].invoke()
+            assert ui.mode.get() == "electron" and ui.go.cget("state") == "disabled"
+            assert ui.pointer_option.cget("text").strip() == "牌桌预览"
+            assert ui.web_button.cget("text") == "打开 Electron"
+            assert ui.halt.cget("text") == "接管"
+            assert not ui.account_button.winfo_manager()
             ui.mode_buttons[0].invoke()
+            assert ui.account_button.winfo_manager() == "pack"
             assert ui.mode.get() == "desktop" and ui.go.cget("state") == "normal"
             assert len(ui.level_buttons) == len(LEVELS) == 4
             for button, name in zip(ui.level_buttons, LEVELS):

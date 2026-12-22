@@ -1,0 +1,7 @@
+{
+  "name": "asurazero-electron",
+  "version": "1.0.0",
+  "private": true,
+  "main": "app.cjs",
+  "dependencies": {"electron": "45.8.2"}
+}

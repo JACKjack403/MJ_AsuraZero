@@ -22,8 +22,11 @@ from window import Halt, ManualStop
 def send(op, **data):
     packet = (json.dumps(dict(op=op, **data), ensure_ascii=False) + "\n").encode("utf-8")
     with lock:
-        wire.write(packet)
-        wire.flush()
+        try:
+            wire.write(packet)
+            wire.flush()
+        except OSError as exc:
+            raise ManualStop("Electron 已关闭输入管道") from exc
 
 
 def read_reply():
@@ -53,7 +56,7 @@ class Input:
 
     def down(self, button):
         if button != "left":
-            raise Halt("测试版只允许左键")
+            raise Halt("Electron 模式只允许左键")
         rpc("down")
 
     def up(self, button):
@@ -61,6 +64,7 @@ class Input:
 
 
 class Bridge:
+    electron = True
     input_locked = True
     last_position = None
     mouse = Input()
@@ -94,11 +98,13 @@ def main():
         import end_text
         list(end_text._read([np.zeros((40, 128, 3), dtype=np.uint8)]))
         send("ready", levels=LEVELS)
-        level = json.loads(read_reply())["level"]
+        settings = json.loads(read_reply())
+        level = settings["level"]
         if level not in LEVELS:
             raise Halt("策略不可用")
-        runner.run(1, False, stop, emit, level=level, web=Bridge(), random_mouse=True)
-        send("end", success=True, reason="本局结束")
+        runner.run(settings["games"], settings["record"], stop, emit, level=level,
+                   web=Bridge(), random_mouse=settings["randomMouse"])
+        send("end", success=True, reason="已完成目标局数")
 
 
 if __name__ == "__main__":

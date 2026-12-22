@@ -53,7 +53,7 @@ def notification(title, hint="", button=""):
     return np.asarray(im)[:, :, ::-1].copy()
 
 
-def scene(level, interruptions=False, partial=False, urgent=False):
+def scene(level, interruptions=False, partial=False, urgent=False, *, rematch=False):
     table = np.full((SIZE[1], SIZE[0], 3), (60, 100, 30), np.uint8)
     stamp(table, "table", 17, 92)
     stamp(table, "toggle", 7, 271)
@@ -85,6 +85,8 @@ def scene(level, interruptions=False, partial=False, urgent=False):
         table[482:530, x - 15 : x + 15] = (45, 60, 80)
     finish = np.zeros_like(table)
     stamp(finish, "view_record", 840, 76)
+    if rematch:
+        finish[380:450, 300:620] = notification("", button="再来一局")[380:450, 300:620]
     if interruptions:
         # 在已接管的模拟牌桌上断线，重连出牌后插入无按键的礼物通知。
         prompt = screen(notification("网络连接已断开", button="重试"))
@@ -112,6 +114,7 @@ def scene(level, interruptions=False, partial=False, urgent=False):
     window.moves=0; window.actions=[];
     // 模拟网页悬停抬牌，包含灰边到白面的第二道亮边。
     const img = document.getElementById('table');
+    const initial=img.src;
     const lift = document.createElement('canvas');
     lift.width=56; lift.height=130;
     lift.style.cssText='position:absolute;top:560px;display:none;pointer-events:none';
@@ -133,6 +136,11 @@ def scene(level, interruptions=False, partial=False, urgent=False):
     }};
     document.onclick=e=>{{
       lift.style.display='none';
+      if({json.dumps(rematch)} && actions.length===1 && Math.abs(e.clientX-576)<15 && Math.abs(e.clientY-520)<15){{
+        actions.length=0;
+        img.src=initial;
+        return;
+      }}
       window.clickedAt = performance.now();
       actions.push([e.clientX,e.clientY]);
       if(e.clientY>=615 && e.clientY<=660){{

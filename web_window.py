@@ -171,6 +171,7 @@ class WebWindow:
 
     def __init__(self, browser, stop, *, random_mouse=True, show_pointer=False):
         self.browser = browser
+        self.electron = getattr(browser, "electron", False) is True
         self.stop = stop
         self.random_mouse = random_mouse
         self.match = None

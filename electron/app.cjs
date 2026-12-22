@@ -1,0 +1,235 @@
+'use strict'
+const {app,BrowserWindow,globalShortcut,ipcMain,shell,dialog}=require('electron')
+const net=require('node:net')
+const readline=require('node:readline')
+const fs=require('node:fs'),path=require('node:path')
+const {Engine,out}=require('./engine.cjs')
+const panelTest=process.argv.includes('--panel-test')
+const offline=panelTest||process.argv.includes('--self-test')
+const preview=!offline&&process.argv.includes('--preflight')
+const base=path.join(__dirname,'state',panelTest?'panel-test':offline?'test':preview?'preflight':'live')
+fs.mkdirSync(base,{recursive:true})
+app.setPath('userData',base)
+app.commandLine.appendSwitch('force-device-scale-factor','1')
+const entry='https://game.maj-soul.com/1/'
+const allowed=url=>/^https:\/\/game\.maj-soul\.(com|net)\/1\/?([?#].*)?$/.test(url)
+let ui,game,engine,hotkey=false,closing=false,loaded=false
+let panel,epoch=0,detached=false
+function state(){
+  send('state',{ready:!!(hotkey&&loaded&&engine?.ready),loaded,hotkey,epoch})
+}
+const send=(kind,value)=>{
+  if(ui&&!ui.isDestroyed()&&['preview','pointer','active','returned','clock','clear'].includes(kind))
+    ui.webContents.send('update',{kind,value})
+  if(panel?.writable&&kind!=='pointer'&&kind!=='preview')
+    panel.write(JSON.stringify([kind,value])+'\n')
+  if(kind==='ready'||kind==='loaded')state()
+}
+function monitor(enabled){
+  engine.preview=enabled
+  if(enabled&&engine.run)ui.showInactive()
+  else{ui.hide();send('clear')}
+}
+function connect(){
+  const filename=process.env.ASURAZERO_PIPE
+  if(!filename)throw Error('请从修罗助手面板打开 Electron')
+  const timeout=setTimeout(()=>{if(!panel)quit()},12000)
+  // Windows 的同步 ReadFile 和 WriteFile 不能在同一文件句柄上相互等待。
+  const server=net.createServer(commands=>{
+    server.close()
+    const disconnect=()=>{
+      if(detached||closing)return
+      panel?.destroy()
+      commands.destroy()
+      panel=null
+      detached=true
+      takeover()
+      globalShortcut.unregisterAll()
+      engine.close()
+      ui.hide()
+      game.setTitle('雀魂 · 已交还手动操作，关闭此窗口后可重新连接')
+    }
+    commands.on('error',disconnect)
+    commands.on('close',disconnect)
+    const events=net.createServer(socket=>{
+      events.close()
+      clearTimeout(timeout)
+      panel=socket
+      socket.on('error',disconnect)
+      socket.on('close',disconnect)
+      state()
+    })
+    events.listen(filename+'-events')
+    readline.createInterface({input:commands}).on('line',line=>{
+      const cmd=JSON.parse(line)
+      if(cmd.action==='manual')takeover()
+      else if(cmd.action==='close'){
+        if(engine.run)takeover()
+        else quit()
+      }else if(cmd.action==='preview')monitor(cmd.enabled===true)
+      else if(cmd.action==='start'){
+        if(cmd.epoch!==epoch||!begin(cmd)){
+          send('refused','启动条件已改变，请确认游戏已加载，重新开始。')
+          state()
+        }
+      }
+    })
+  })
+  server.listen(filename)
+}
+function fail(err){
+  if(closing)return
+  engine?.close()
+  if(offline||preview){
+    console.error(String(err.stack||err))
+    app.exit(1)
+  }else{
+    show()
+    dialog.showErrorBox('Electron 已停止',String(err.message||err))
+    app.quit()
+  }
+}
+function show(){
+  if(!game||game.isDestroyed()||closing)return
+  game.setSkipTaskbar(false)
+  if(game.isMinimized())game.restore()
+  if(offline)game.showInactive()
+  else{game.show();game.focus();game.webContents.focus()}
+}
+function returned(reason,problem,r){
+  show()
+  ui.hide()
+  epoch++
+  send('returned',{reason,problem,presses:r.presses})
+  if(problem&&!offline)shell.beep()
+  if(panelTest&&!detached){
+    // 本地面板联测每项从新牌桌开始。正式接管时必须保留现有页面。
+    loaded=false
+    game.webContents.loadFile(path.join(out,'electron','fixtures','series.html')).then(()=>{
+      loaded=true
+      engine.prepare()
+      state()
+    })
+  }else if(!offline&&!detached)engine.prepare()
+}
+function takeover(){
+  epoch++
+  if(engine?.run)engine.stop('已停止自动操作，交还手动控制')
+  else show()
+  state()
+}
+function begin(settings={level:'魂天'}){
+  if(detached||engine.run||(!hotkey&&!offline)||!loaded||!engine.ready)return false
+  if(!engine.start(settings.level,settings))return false
+  if(engine.preview)ui.showInactive()
+  return true
+}
+function quit(){
+  if(closing)return
+  closing=true
+  engine?.close()
+  app.quit()
+}
+if(!app.requestSingleInstanceLock())app.quit()
+else{
+  app.on('second-instance',()=>{if(game&&!engine?.run)show()})
+  app.on('will-quit',()=>globalShortcut.unregisterAll())
+  app.on('before-quit',()=>{closing=true;engine?.close()})
+  process.on('uncaughtException',fail)
+  process.on('unhandledRejection',fail)
+  app.whenReady().then(boot).catch(fail)
+}
+async function boot(){
+  const prefs={nodeIntegration:false,contextIsolation:true,sandbox:true,devTools:false}
+  game=new BrowserWindow({width:1152,height:720,useContentSize:true,show:false,resizable:false,
+    backgroundColor:'#101623',title:'雀魂 · 登录后手动匹配修罗之战',autoHideMenuBar:true,
+    webPreferences:{...prefs,partition:'asurazero',backgroundThrottling:false,
+      preload:path.join(__dirname,'guard.cjs')}})
+  game.setMenu(null)
+  game.setContentSize(1152,720)
+  const wc=game.webContents
+  wc.setAudioMuted(true)
+  wc.setWindowOpenHandler(()=>({action:'deny'}))
+  wc.session.setPermissionCheckHandler(()=>false)
+  wc.session.setPermissionRequestHandler((_wc,_p,cb)=>cb(false))
+  wc.session.on('will-download',e=>e.preventDefault())
+  if(offline)wc.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>cb({cancel:true}))
+  wc.on('will-navigate',(e,url)=>{if(offline||!allowed(url))e.preventDefault()})
+  wc.on('will-redirect',(e,url,_same,main)=>{if(main&&(offline||!allowed(url)))e.preventDefault()})
+  wc.on('did-start-navigation',(_e,_url,inPlace,main)=>{
+    if(main&&!inPlace){loaded=false;epoch++;state();if(engine?.run)engine.stop('页面重新加载，已交还控制',true)}
+  })
+  if(!offline)wc.on('did-finish-load',()=>{loaded=allowed(wc.getURL());send('loaded',loaded)})
+  wc.on('render-process-gone',()=>{loaded=false;engine?.stop('游戏页面意外退出',true);send('error','游戏页面意外退出，请重新打开 Electron。')})
+  wc.on('page-title-updated',e=>{
+    e.preventDefault()
+    if(!detached)game.setTitle('雀魂 · 入桌后按 F8 隐藏并开始    Ctrl + Alt + F9 手动接管')
+  })
+  game.on('show',()=>{
+    if(engine?.run&&!engine.run.preparing)engine.stop('游戏窗口已显示，自动操作停止')
+  })
+  game.on('closed',quit)
+  ui=new BrowserWindow({width:768,height:570,useContentSize:true,minWidth:570,minHeight:405,
+    show:false,title:'修罗助手 · 牌桌预览',backgroundColor:'#101725',autoHideMenuBar:true,
+    webPreferences:{...prefs,preload:path.join(__dirname,'ui-bridge.cjs')}})
+  ui.setMenu(null)
+  ui.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+  ui.webContents.on('will-navigate',e=>e.preventDefault())
+  ui.on('close',e=>{
+    if(!closing){e.preventDefault();monitor(false);send('previewClosed',true)}
+  })
+  engine=new Engine({game,offline,returned,emit:send,valid:()=>{
+    if(!loaded||game.isDestroyed()||wc.isDestroyed()||wc.isCrashed())return false
+    return offline?wc.getURL().startsWith('file:///'):allowed(wc.getURL())
+  }})
+  ipcMain.on('command',(e,command)=>{
+    if(e.sender!==ui.webContents||e.senderFrame!==ui.webContents.mainFrame)return
+    if(command==='manual')takeover()
+  })
+  wc.on('before-input-event',(e,input)=>{
+    if(input.key==='F8'&&!detached){
+      e.preventDefault()
+      if(input.type==='keyDown'&&!input.isAutoRepeat&&!engine.run&&(offline||game.isFocused())){
+        if(offline&&!panelTest)begin()
+        else send('requestStart',epoch)
+      }
+    }
+  })
+  await ui.loadFile('panel.html')
+  if(!offline){
+    hotkey=globalShortcut.register('Control+Alt+F9',takeover)
+    globalShortcut.register('Control+Alt+F12',()=>{if(engine.run)takeover()})
+    if(!preview)connect()
+  }
+  engine.prepare()
+  if(panelTest){
+    hotkey=true
+    await wc.loadFile(path.join(out,'electron','fixtures','series.html'))
+    loaded=true
+    connect()
+    return
+  }
+  if(offline){
+    await require('./selftest.cjs')({engine,game,wc,ui,show,takeover,begin,returned,monitor,
+      activate:()=>{loaded=true;send('loaded',true)}})
+    engine.close()
+    app.exit(0)
+    return
+  }
+  if(!preview)show()
+  try{await wc.loadURL(entry)}
+  catch(err){
+    if(closing)return
+    if(preview)throw err
+    send('error','官网加载失败，请检查网络后重新打开 Electron。')
+    return
+  }
+  loaded=allowed(wc.getURL())
+  send('loaded',loaded)
+  if(preview){
+    try{
+      await require('./preflight.cjs')({game,ui,engine,hotkey,loaded})
+    }finally{engine.close()}
+    app.exit(0)
+  }
+}

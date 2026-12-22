@@ -40,6 +40,11 @@ Session、Match 和 Tactics 负责调度。点击成功只表示发出操作，�
 | 窗口检查、截图、鼠标操作 | [window.py](../window.py) 中的 Window |
 | 网页连接和后台工作线程 | [web_session.py](../web_session.py) 中的 Browser 和 WebWorker |
 | 网页截图、坐标映射和点击复核 | [web_window.py](../web_window.py) 中的 WebWindow 和 allowed |
+| Electron 启动、主面板控制与接管 | [electron_session.py](../electron_session.py)、[app.cjs](../electron/app.cjs) |
+| Electron 取图、按键回执与预览 | [engine.cjs](../electron/engine.cjs)、[surface.cjs](../electron/surface.cjs)、[electron_worker.py](../electron_worker.py) |
+| 标题遮挡时的牌桌核验与目标改选 | [table_identity.py](../table_identity.py)、[turn_guard.py](../turn_guard.py)、[discard_recovery.py](../discard_recovery.py) |
+
+Electron 按需启动。原面板与主进程分别通过两条随机命名的本地管道传递命令和状态。主进程通过子进程标准流传递截图和动作，Python 复用 runner、WebWindow 和决策核心。游戏使用隔离的临时会话。预览单独绘制，原面板只接收状态。接管或控制管道断开时立即撤销当前任务，丢弃迟到的截图和命令，恢复原游戏。
 
 日常运行从 panel.py 进入。main.py 的独立命令行用于房间测试。不要把 rematch.py 当作启动入口，它的独立命令行需要发行包未附带的 testdata/rematch_dialog.png，并会重建 models/rematch.npz。正常运行直接加载随包提供的模型。
 

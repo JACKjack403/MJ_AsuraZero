@@ -6,3 +6,6 @@ out/
 self-check-error.log
 build/
 dist/
+electron/runtime/
+electron/node_modules/
+electron/state/

@@ -516,7 +516,8 @@ class Session:
 
     def record_rejection(self, plan, frame, reason, detail):
         key = (plan.xs.index(plan.pick), "gate" if detail.get("gate") else "read")
-        if (getattr(self.w, "web_mode", False) is True and key not in self.recovery.saved
+        if ((self.record or getattr(self.w, "electron", False) is True)
+                and getattr(self.w, "web_mode", False) is True and key not in self.recovery.saved
                 and self.probe_count < (4 if detail.get("gate") else 12) and self.seen and v.controls(frame)
                 and not v.exchange(frame)):
             from end_text import dialog_bounds

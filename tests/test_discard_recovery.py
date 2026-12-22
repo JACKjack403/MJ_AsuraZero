@@ -23,7 +23,7 @@ class Recovery(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.w = Mock(web_mode=True, random_mouse=False)
+        self.w = Mock(web_mode=True, electron=True, random_mouse=False)
         with patch("main.OUT", Path(tmp.name)):
             self.s = Match(self.w, False, Mock(), SOUL)
         self.s.seen = self.s.playing = True
@@ -188,3 +188,16 @@ class Recovery(TestCase):
             self.assertFalse(self.attempt(XS[2]))
         self.assertFalse(self.pressed)
         self.assertIn("save_error", (self.s.folder/"events.csv").read_text("utf-8-sig"))
+
+    def test_chrome_keeps_debug_images_opt_in_and_uses_same_search_deadline(self):
+        self.w.electron = False
+        self.w.click.side_effect = self.click
+        self.failed_x = XS[2]
+        self.s.urgent = True
+        deadline = self.s.tactics.search_deadline = self.s.zero + .1
+        self.assertFalse(self.attempt(self.failed_x))
+        self.assertEqual(self.s.tactics.search_deadline, deadline)
+        self.assertTrue(self.attempt(self.failed_x))
+        self.assertEqual(self.s.tactics.search_deadline, deadline)
+        self.assertNotEqual(self.pressed, [self.failed_x])
+        self.assertFalse(list(self.s.folder.glob("*reject*.png")))

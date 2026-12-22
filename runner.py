@@ -35,7 +35,8 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
         raise ValueError("局数须为 1 到 99")
     from web_session import Browser
     protect = web.protect_input if isinstance(web, Browser) else nullcontext
-    with task_log(OUT, games, level, web is not None, stop) as state, exclusive(), protect():
+    mode = "electron" if getattr(web, "electron", False) is True else "web" if web is not None else "desktop"
+    with task_log(OUT, games, level, mode, stop) as state, exclusive(), protect():
         if stop.is_set():
             return
         if web is None:

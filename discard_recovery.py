@@ -57,7 +57,9 @@ class DiscardRecovery:
             return plan.pick
         if tactics:
             policy = TurnPolicy.capture(tactics)
-            candidates = policy._allowed(allowed)
+            candidates = policy.table.allowed(allowed)
+            if not candidates:
+                raise Halt("没有可核验的合法备选牌，请手动接管")
             decision = policy.decide(deep=False, allowed=candidates, locked=plan.riichi)
             index = decision.index if decision else tiles.choose_discard(list(plan.hand), candidates)
         else:

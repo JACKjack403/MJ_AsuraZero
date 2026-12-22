@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>AsuraZero · 牌桌预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101725;color:#edf4ff;font:14px "Microsoft YaHei UI",sans-serif}
+header,footer{display:flex;align-items:center;justify-content:space-between;padding:0 16px;height:52px}
+footer{color:#a7bad1;font-size:13px;height:38px}
+#time{font:600 18px Consolas;color:#ffd190}
+#manual{border:none;border-radius:6px;background:#86ffe1;color:#0f2e31;font:inherit;padding:7px 15px;cursor:pointer}
+#surface{position:relative;width:100%;height:calc(100vh - 90px);background:#0b111d;display:grid;place-items:center;pointer-events:none}
+#surface img,#surface svg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#surface img:not([src]){display:none}
+#cursor{filter:drop-shadow(0 1px 3px #000)}
+#tail{stroke:#80ffe3;stroke-width:5;stroke-linecap:round;stroke-linejoin:round;fill:none;opacity:.8}
+</style>
+<header><b>修罗助手 · 牌桌预览</b><span id="time">—</span><button id="manual">停止并接管</button></header>
+<div id="surface">
+  <span>隐藏并核验牌桌后显示画面</span>
+  <img id="board" alt="牌桌截图">
+  <svg viewBox="0 0 1152 720" aria-hidden="true">
+    <polyline id="tail"/>
+    <g id="cursor" visibility="hidden">
+      <circle id="ring" r="16" fill="#101725" fill-opacity=".4" stroke="#86ffe1" stroke-width="4"/>
+      <circle r="5" fill="white"/>
+    </g>
+  </svg>
+</div>
+<footer><span id="frameState">等待核验牌桌</span><span>绿线表示指针轨迹，橙圈表示按下　·　Ctrl + Alt + F9 接管</span></footer>
+<script src="panel.js"></script>
+</html>
