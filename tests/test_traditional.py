@@ -53,6 +53,17 @@ def result(progress=True, confirm="確認", replay=True):
     return scaled(a)
 
 
+def rematch_over_result(mode):
+    a = np.uint8(result() * .6)
+    a[96:468, 170:748] = (54, 40, 25)
+    put(a, "再來一場", 459, 128, 23)
+    put(a, mode, 449, 265, 23)
+    put(a, "的匹配對局嗎？", 461, 301, 18)
+    put(a, "確認", 366, 413, 22, fg="#b34d10", bg=(250, 213, 91), box=(132, 42))
+    put(a, "取消", 550, 413, 22, bg=(62, 115, 185), box=(132, 42))
+    return scaled(a)
+
+
 class Traditional(TestCase):
     def test_action_fonts_and_mixed_scripts(self):
         labels = {
@@ -128,14 +139,7 @@ class Traditional(TestCase):
 
     def test_traditional_rematch_requires_correct_mode(self):
         for mode in ("修羅之戰·四人東", "修羅之戰·四人南", "修羅之戰·三人東"):
-            a = blank()
-            a[96:468, 170:748] = (54, 40, 25)
-            put(a, "再來一場", 459, 128, 23)
-            put(a, mode, 449, 265, 23)
-            put(a, "的匹配對局嗎？", 461, 301, 18)
-            put(a, "確認", 366, 413, 22, fg="#b34d10", bg=(250, 213, 91), box=(132, 42))
-            put(a, "取消", 550, 413, 22, bg=(62, 115, 185), box=(132, 42))
-            frame = scaled(a)
+            frame = rematch_over_result(mode)
             expected = (366, 413) if mode.endswith("四人東") else None
             self.assertEqual(rematch.confirm(frame), expected)
             if expected is None:
@@ -335,6 +339,58 @@ class Progress(TestCase):
         self.page.mouse.down.assert_called_once()
         self.assertLess(self.page.mouse.move.call_args_list[0].args[0], 930)
         self.assertTrue(self.m.requeued)
+
+    def test_queued_can_confirm_daily_but_not_exit_result(self):
+        self.m.awaiting_next = self.m.replay_seen = True
+        self.m.seen = False
+        for stage, page in enumerate((result(False, replay=False), result(replay=False))):
+            self.w.frame = Mock(return_value=page)
+            self.m.settle(page, 1 + stage)
+            self.m.settle(page, 1.5 + stage)
+        self.page.mouse.down.assert_called_once()
+        self.assertEqual(self.m.result_clicks, {end_text.PROGRESS_OK: 1})
+        self.assertTrue(self.m.awaiting_next)
+
+    def test_foreground_prompt_replaces_replay_during_motion(self):
+        page = result()
+        popup = rematch_over_result("修羅之戰·四人東")
+        self.m.ended = True
+        self.w.frame = Mock(side_effect=[page, popup])
+        self.m.settle(page, 1)
+        self.m.settle(page, 1.5)
+        self.page.mouse.down.assert_not_called()
+        self.assertFalse(self.m.replay_seen)
+        self.w.frame = Mock(return_value=popup)
+        self.m.advance(popup, 2, 1.5)
+        self.page.mouse.down.assert_called_once()
+        self.assertEqual(self.m.rematch_clicks, 1)
+        self.assertFalse(self.m.requeued)
+
+    def test_stable_blank_progress_only_once_and_never_on_unknown_page(self):
+        page = result(replay=False)
+        page[430:] = 40
+        self.m.ended = True
+        self.w.frame = Mock(return_value=page)
+        for t in (1, 2, 4.9):
+            self.m.settle(page, t)
+        self.page.mouse.down.assert_not_called()
+        for t in (5.1, 8, 13):
+            self.m.settle(page, t)
+        self.page.mouse.down.assert_called_once()
+        self.assertEqual(self.m.result_clicks[end_text.PROGRESS_BLANK], 1)
+        page[445:466, 528:573] = 210
+        self.assertIsNone(end_text.button(page, allow_progress=True))
+        self.assertIsNone(end_text.button(blank(), allow_progress=True))
+        self.assertIsNone(end_text.button(result(confirm="取消", replay=False), allow_progress=True))
+
+    def test_button_appearing_during_blank_move_cancels_press(self):
+        page = result(replay=False)
+        page[430:] = 40
+        self.m.ended = True
+        self.w.frame = Mock(side_effect=[page, page, result()])
+        self.m.settle(page, 1)
+        self.m.settle(page, 5.1)
+        self.page.mouse.down.assert_not_called()
 
     def test_no_replay_does_not_exit_and_changed_progress_cancels(self):
         self.m.ended = True

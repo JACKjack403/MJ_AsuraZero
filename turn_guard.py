@@ -143,7 +143,8 @@ class Discard:
                 detail["layout_seen"] = True
         if len(xs) != len(self.xs) or any(abs(x-y) > 3 for x, y in zip(xs, self.xs)):
             return f"手牌布局不符 {len(self.xs)} → {len(xs)}，目标 x={self.pick}", True
-        if self.riichi and self.pick not in bright_tiles(a, list(self.xs)):
+        hover = self.pick if 21 <= lift <= 25 else None
+        if self.riichi and self.pick not in bright_tiles(a, list(self.xs), hover=hover):
             return "立直候选未亮起", False
         fresh = reader().read(crops(a, xs))
         if len(fresh) != len(xs):

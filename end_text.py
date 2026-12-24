@@ -15,6 +15,8 @@ REPLAY = "再来一局"
 POPUP_OK = "弹窗确认"
 RECONNECT = "恢复对局"
 REWARD = "对局礼物"
+PROGRESS_OK = "任务进度确认"
+PROGRESS_BLANK = "任务进度空白"
 NEXT = {"确认", "继续", "下一步", "确定"}
 _REPLAY_TEXT = re.compile("再[来來][一1][局场場](?:[（(]?\\d{1,3}[秒sS]?[）)]?)?")
 
@@ -214,8 +216,10 @@ def progress_panel(frame):
 
 
 def progress_confirm(frame):
-    if not progress_panel(frame):
-        return None
+    return _progress_ok(frame) if progress_panel(frame) else None
+
+
+def _progress_ok(frame):
     targets = []
     for (x, y), crop in _button_boxes(frame, 452):
         if abs(x-838) > 28 or abs(y-497) > 20:
@@ -305,7 +309,7 @@ def dialog_button(frame, bounds, *, rematch_only=False):
             return (RECONNECT, targets[0])
         return None
     replay = [pos for (word, pos) in actions if _REPLAY_TEXT.fullmatch(word)]
-    if replay and not rematch_only:
+    if replay and not (rematch_only or rematch):
         if len(replay) == 1:
             return (REPLAY, replay[0])
         return None
@@ -426,7 +430,30 @@ def notice(frame):
         return reward(frame)
 
 
-def button(frame):
+def _progress_target(frame, rows):
+    # 续局文字已优先检查过。按钮缺字、变暗或出现其他选择时，不能当作空白页。
+    if room.score(frame, "friend", 566, 353, 16) > .54:
+        return None
+    point = _progress_ok(frame)
+    for (x, y), _ in _button_boxes(frame, 390, include_wide=True):
+        if point and abs(x-point[0]) < 15 and abs(y-point[1]) < 12:
+            continue
+        if lit(frame, (x, y)):
+            return None
+    for word, conf, (x, y) in rows:
+        if point and abs(x-point[0]) < 55 and abs(y-point[1]) < 20:
+            continue
+        if y >= 450 and (conf >= .75 or word in NEXT or word in ("确", "取消", "返回")):
+            return None
+    if point:
+        return PROGRESS_OK, point
+    # 任务条下方、右下按钮左上方。即使按钮此时才淡入也不会落在按钮上。
+    patch = frame[445:466, 528:573]
+    if patch.max() < 110 and patch.std(axis=(0, 1)).max() < 12:
+        return PROGRESS_BLANK, (550, 455)
+
+
+def button(frame, *, allow_progress=False):
     """结算只选唯一的续局目标。旁边还有未读清的按钮时不能点确认。"""
     bounds = dialog_bounds(frame)
     if bounds:
@@ -476,7 +503,11 @@ def button(frame):
             return None
         if not advance and len(local_next) == 1:
             target = local_next[0]
-    if hints or not target or (not lit(frame, target[1])) or progress_panel(frame):
+    if hints:
+        return None
+    if (target or allow_progress) and progress_panel(frame):
+        return _progress_target(frame, rows) if allow_progress else None
+    if not target or not lit(frame, target[1]):
         return None
     (x, y) = target[1]
     if any(abs(cy - y) < 28 and 46 <= abs(cx - x) < 360 for ((cx, cy), _) in extra):

@@ -207,7 +207,7 @@ def _top_layout(a, packed, hover):
     return best
 
 
-def bright_tiles(a: np.ndarray, xs: list[int]) -> list[int]:
+def bright_tiles(a: np.ndarray, xs: list[int], *, hover=None) -> list[int]:
     """仅在立直候选有明确明暗分组时，返回高亮牌的横坐标。"""
     if (
         a.shape != (562, 918, 3)
@@ -222,6 +222,11 @@ def bright_tiles(a: np.ndarray, xs: list[int]) -> list[int]:
     if score(a, "bright_return", 663, 405) > 0.73:
         cols = np.asarray(xs)[:, None] + np.arange(-14, 15)
         light = np.median(a[470:474, cols].min(axis=-1), axis=(0, 2))
+        if hover in xs:
+            # 悬停还原后牌顶可能落在暗边。只改目标列，上下白边须同时明亮。
+            face = a[:, hover-15:hover+16].min(axis=-1)
+            light[xs.index(hover)] = min(np.median(face[474:477]), np.median(face[533:536]))
+            return _bright_group(xs, light)
         valid = _bright_group(xs, light)
         if valid:
             return valid

@@ -3,7 +3,7 @@
 from ctypes.wintypes import POINT
 import random
 from math import hypot
-from time import monotonic
+from time import monotonic, perf_counter
 
 import cv2
 import numpy as np
@@ -14,6 +14,7 @@ import rematch
 import vision as v
 from buttons import buttons, safe_to_skip
 from action_recovery import BACK
+from play_read import lit_opponent
 from room import score
 from strategy import CALL_LEVELS
 from web_session import VIEW, decode_view, emergency
@@ -74,6 +75,9 @@ def is_lobby(frame):
     return score(frame, "friend", 566, 353, 16) > 0.54
 
 
+_DARK_LAMP = "移动后自家回合灯未亮"
+
+
 def discard_gate(match, frame, target, right):
     if match is None or not match.seen or match.ended or match.awaiting_next:
         return "未核验当前对局"
@@ -88,7 +92,7 @@ def discard_gate(match, frame, target, right):
     if v.exchange(frame):
         return "仍在换牌阶段"
     if not v.own(frame):
-        return "移动后自家回合灯未亮"
+        return _DARK_LAMP
     return None
 
 
@@ -110,10 +114,12 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
         # 续局入口只允许出现在已核实的结算流程中，禁用大厅区域的点击。
         if v.controls(frame) and not v.result_page(frame):
             return False
-        result = end_text.button(frame)
+        result = end_text.button(frame, allow_progress=True)
         if not result or not _near(target, result[1]):
             return False
         word = result[0]
+        if word in (end_text.PROGRESS_OK, end_text.PROGRESS_BLANK):
+            return verify is not None and (word == end_text.PROGRESS_OK or not match.replay_seen)
         if word == end_text.POPUP_OK:
             return bool(end_text.dialog_bounds(frame) and end_text.lit(frame, target))
         if word == end_text.REPLAY:
@@ -311,6 +317,33 @@ class WebWindow:
         idle_motion.advance(self, self.match, frame, t, origin, buttons,
                             lambda x, y: self._send(self.destination(x, y)), web=True)
 
+    def _wait_for_light(self, frame, target, mapping):
+        """只在本巡首次按下前原位等灯。每次都重新核实牌桌，不延长选牌期限。"""
+        match = self.match
+        if (match.turn is None or match.sent_discard is not None or match.clicked is not None
+                or match.last_light is None or match.last_light < match.turn):
+            return frame, _DARK_LAMP
+        until = perf_counter() + (.16 if self.urgent else .36)
+        for deadline in (match.timer.deadline, match.recovery.deadline):
+            if deadline is not None:
+                until = min(until, deadline - .12)
+        if match.short_turn.after_meld:
+            until = min(until, match.turn + 2.5)
+        for _ in range(6):
+            if (lit_opponent(frame) or buttons(frame, include_pon=True)
+                    or perf_counter() + .04 >= until):
+                break
+            self._wait(.04)
+            frame = self.frame()
+            if self.layout.uncertain or self.layout.mapping != mapping:
+                return frame, "等待亮灯时牌桌位置变化"
+            reason = discard_gate(match, frame, target, False)
+            if perf_counter() >= until:
+                return frame, "等待亮灯超过复核期限"
+            if reason != _DARK_LAMP:
+                return frame, reason
+        return frame, _DARK_LAMP
+
     def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
         target = (int(x), int(y))
         if not self.match or not (self.match.seen or self.match.awaiting_next):
@@ -344,6 +377,8 @@ class WebWindow:
                 return False
         elif discard:
             reason = discard_gate(self.match, fresh, target, right)
+            if reason == _DARK_LAMP and verify is not None:
+                fresh, reason = self._wait_for_light(fresh, target, mapping)
             if reason:
                 self.discard_rejection = reason, fresh
             accepted = not reason and verify is not None and verify(fresh)
