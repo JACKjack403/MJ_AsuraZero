@@ -817,11 +817,10 @@ class Match(Session):
         if cv2.absdiff(a[target_area], fresh[target_area]).mean() > 16:
             return
         self.snapshot(fresh, "result_button")
-        def still_result(frame):
+        def still_result(frame, current):
             # 移动途中可能弹出四人东询问，此时背景仍能读到“再来一局”。
             if rematch.inspect(frame).foreground:
                 return False
-            current = end_text.button(frame, allow_progress=True)
             if (not current or current[0] != text
                     or max(abs(x-current[1][0]), abs(y-current[1][1])) > 6):
                 return False
@@ -833,7 +832,7 @@ class Match(Session):
 
         self.next_click = t + 1.35
         self.move_attempts[stage] += 1
-        if not self.actions.act(x, y, verify=still_result):
+        if not self.actions.act(x, y, verify=end_text.ResultCheck(still_result)):
             self.log("result_changed", text)
             return
         self.result_clicks[stage] += 1

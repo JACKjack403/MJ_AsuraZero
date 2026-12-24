@@ -1,0 +1,50 @@
+'use strict'
+// node --test tests/electron_settlement.cjs    不启动浏览器或接触真实输入。
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const Module=require('node:module')
+const load=Module._load
+Module._load=function(name,...args){
+  return name==='electron'?{}:load.call(this,name,...args)
+}
+const {Surface}=require('../electron/surface.cjs')
+const {Engine}=require('../electron/engine.cjs')
+Module._load=load
+
+function scene(){
+  const messages=[],calls=[],logs=[]
+  const s=Object.create(Surface.prototype)
+  const r={verified:true,surface:s,down:false,position:{x:1048,y:634},
+    child:{stdin:{write:text=>messages.push(text)}}}
+  const viewport=[1152,720,1,1,1152,720,0,0,true,'visible']
+  Object.assign(s,{run:r,check(){},win:{getContentSize:()=>[1152,720]},lastSize:'1152x720',
+    lastFrame:performance.now()-1050,measure:async()=>viewport,
+    command:async(...args)=>{calls.push(args)},log:(...args)=>logs.push(args)})
+  const down=settlement=>Engine.prototype.handle.call({guard:()=>true},r,{op:'down',settlement})
+  return {down,messages,calls,logs,r,s,viewport}
+}
+
+test('过期结算帧只退回，绝不发按键或成功回执',async()=>{
+  const {down,messages,calls,logs,r}=scene()
+  await down(true)
+  assert.deepEqual(messages,['RECHECK\n'])
+  assert.deepEqual(logs[0][1].reasons,['stale'])
+  assert.equal(r.down,false)
+  assert.equal(calls.length,0)
+})
+test('尺寸事件后撤回，不能使用旧坐标',async()=>{
+  const {s,down,messages,calls}=scene()
+  s.lastFrame=performance.now()
+  s.dirty=true
+  await down(true)
+  assert.deepEqual(messages,['RECHECK\n'])
+  assert.equal(calls.length,0)
+})
+test('失焦、视口改变和局内过期帧依旧硬停止',async()=>{
+  for(const field of [8,0,null]){
+    const {viewport,down,messages,calls}=scene()
+    if(field!==null)viewport[field]=0
+    await assert.rejects(down(field!==null),/失效/)
+    assert.equal(messages.length+calls.length,0)
+  }
+})

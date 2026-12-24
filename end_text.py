@@ -453,6 +453,23 @@ def _progress_target(frame, rows):
         return PROGRESS_BLANK, (550, 455)
 
 
+class ResultCheck:
+    """只在一次点击的两道复核之间共用同一帧的结算识字结果。"""
+
+    def __init__(self, verify):
+        self.verify = verify
+        self.frame = None
+
+    def read(self, frame):
+        if frame is not self.frame:
+            self.result = button(frame, allow_progress=True)
+            self.frame = frame
+        return self.result
+
+    def __call__(self, frame):
+        return self.verify(frame, self.read(frame))
+
+
 def button(frame, *, allow_progress=False):
     """结算只选唯一的续局目标。旁边还有未读清的按钮时不能点确认。"""
     bounds = dialog_bounds(frame)

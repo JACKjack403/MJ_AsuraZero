@@ -156,16 +156,28 @@ class Surface{
     this.moved=true
     if(this.engine.preview)this.engine.emit('pointer',position)
   }
-  async button(down){
+  async button(down,settlement=false){
     this.check()
     const start=performance.now()
     const r=this.run,p=r.position
     if(!p||r.down===down)throw Error('鼠标按键或坐标已失效')
     if(down){
       const viewport=await this.measure()
-      if(!exact(viewport)||this.dirty||this.moved||this.win.getContentSize().join('x')!==this.lastSize||
-          !this.lastFrame||performance.now()-this.lastFrame>950){
-        this.log('blocked_input',{viewport,position:p})
+      const content=this.win.getContentSize()
+      const age=this.lastFrame?performance.now()-this.lastFrame:Infinity
+      const reasons=[]
+      if(!exact(viewport))reasons.push('viewport')
+      if(this.dirty||content.join('x')!==this.lastSize)reasons.push('resize')
+      if(this.moved)reasons.push('move')
+      if(age>950)reasons.push('stale')
+      if(reasons.length){
+        // 只允许未按下的结算操作撤回。视口或焦点异常仍立即停止。
+        const retry=settlement&&exact(viewport)
+        this.log('blocked_input',{viewport,position:p,content,ageMs:Math.round(age),reasons,retry})
+        if(retry){
+          this.lastFrame=0
+          return false
+        }
         throw Error('点击前视口或画面已失效，取消本次操作')
       }
       this.ack=[]
