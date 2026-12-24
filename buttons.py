@@ -258,10 +258,10 @@ class AvatarCheck:
     def __init__(self):
         self.reference = self.candidate = None
 
-    def observe(self, frame):
-        # 仅从已核实的牌桌学习。亮度只用于快速排除，暗色提示也要按原规则复核。
+    def observe(self, frame, *, exchanging=False):
+        # 已有参照只允许在换牌阶段更新，避免把先于「跳过」出现的按钮学成头像。
         previous, self.candidate = self.candidate, None
-        if self.unchanged(frame):
+        if self.reference is not None and (not exchanging or self.unchanged(frame)):
             return
         if cv2.countNonZero(cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
             return
@@ -271,7 +271,15 @@ class AvatarCheck:
                 return
         if buttons(frame, include_pon=True):
             return
-        # 防止第三格先淡入一帧，连续两次无提示且相符才更新。
+        # 中途接入时只接受空白或零碎亮点。第三格单独出现时 buttons 可能返回空。
+        if not exchanging:
+            slot = frame[389:439, 159:259]
+            if _warm_button(slot):
+                return
+            for cutoff in (121, 178):
+                stats = cv2.connectedComponentsWithStats(_ink(slot, cutoff))[2][1:]
+                if len(stats) > 4 or any(h > 8 for h in stats[:, cv2.CC_STAT_HEIGHT]):
+                    return
         self.candidate = self._gray(frame)
         if previous is not None and self._same(previous, self.candidate):
             self.reference = self.candidate

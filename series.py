@@ -383,7 +383,7 @@ class Match(Session):
         # 在处理本帧后判断，避免刚完成动作时仍弹出旧提醒。
         if self.auto_win_at is not None:
             self.own_at = self.unread_since = None
-            if t - self.auto_win_at >= 6:
+            if self.open_win_until is None and t - self.auto_win_at >= 6:
                 self.need_help("已识别门清自摸，等待自动和牌超过 6 秒，请检查牌桌。")
             else:
                 self.clear_help(t)
@@ -588,9 +588,6 @@ class Match(Session):
         on_table = self.on_table(a)
         if on_table:
             self.dimmed_at = None
-            check = avatar_check.get()
-            if check is not None:
-                check.observe(a)
         # 确认后标题和左栏可能比「等待中」先消失。此时只允许读反馈。
         if (self.exchange_active and (self.pending_confirm is not None or self.exchange_submitted)
                 and v.exchange_waiting(a)):
@@ -628,6 +625,9 @@ class Match(Session):
                 # 只有标题，先保留当前小局。下一帧仍在换牌再清空牌河和操作回执。
                 self.exchange_candidate = t
                 return
+            check = avatar_check.get()
+            if check is not None:
+                check.observe(a, exchanging=exchanging)
             self.identity.remember(a)
             if not self.room.kind and t >= self.room.next_check:
                 if self.room.observe(v.room_kind(a), t):

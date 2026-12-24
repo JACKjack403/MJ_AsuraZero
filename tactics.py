@@ -324,6 +324,11 @@ class Tactics(RoundState):
         self.clear_prompt()
         s.log("call", (plan.kind, p.last[:2], plan.meld))
 
+    @property
+    def discard_forbidden(self):
+        """只在魂天和大果已确认吃碰后的本巡复读暗牌。"""
+        return self.blocked if self.level in strategy.SOUL_LEVELS and self.after_pon else ()
+
     def _meld_hand(self, frame, xs):
         labels = view.hand(frame, xs, verify=True)
         if "?" in labels and self.position is not None:
@@ -429,7 +434,8 @@ class Tactics(RoundState):
                 self.partial, self.partial_xs = self.hand, self.xs
                 self.hand = self.xs = ()
                 self.decision = None
-            hand = view.hand(frame, xs, indicators=self.position.indicators if self.position else ())
+            hand = view.hand(frame, xs, indicators=self.position.indicators if self.position else (),
+                             forbidden=self.discard_forbidden)
             if self.rest_image:
                 if self.rest_image.aligned(xs, hand, draw=True):
                     hand = self.rest_image.restore(frame, xs, hand, draw=True)

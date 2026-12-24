@@ -31,6 +31,7 @@ from diagnostics import background_error
 # 从上次观察起预留移动、网页复核、按键和网络时间，不依赖长考时间。
 _DISCARD_BUDGET = 1.15
 _EARLIEST_CLICK = 0.50
+_OPEN_WIN_WAIT = 2.25
 _ACTIONS = {"chi": "吃", "pon": "碰", "kan": "杠", "riichi": "立直", "win": "和牌",
             "skip": "跳过", "uncertain": "未识别按钮"}
 
@@ -99,6 +100,7 @@ class Session:
         self.recovery = DiscardRecovery()
         self.short_turn = ShortTurn(after_meld=after_meld)
         self.auto_win_at = None
+        self.open_win_until = None
         self.timer = Countdown()
         self.urgent = self.w.urgent = False
         self.special_started = self.ordinary_layout = None
@@ -152,6 +154,8 @@ class Session:
         # 正常运行时 t 是抓图前的单调时钟，预算也要扣掉本帧 OCR、布局和复读用时。
         elapsed = max(self.grab, current-t) if t >= self.zero else self.grab
         self.short_turn.observe(t, current, self.timer, started=self.turn, grab=elapsed)
+        if self.open_win_until is not None and self.short_turn.clock_seen:
+            self._clear_open_win()
         if (not self.decision_seconds or self.recovery.misses
                 or self.timer.deadline is not None and self.timer.deadline - t < 3):
             self.urgent = self.w.urgent = True
@@ -702,7 +706,8 @@ class Session:
             self.recovery.reported = True
         if self.recovery.exhausted or self.recovery.final_attempt or not xs:
             return False
-        labels = read_hand(a, xs)
+        forbidden = self.tactics.discard_forbidden if self.tactics else ()
+        labels = read_hand(a, xs, forbidden=forbidden)
         if not self.recovery.observe(t, xs, labels):
             return False
         self.pick = self.discard_plan = self.retry_plan = None
@@ -775,7 +780,7 @@ class Session:
             self.pick = None
             self.discard_plan = self.retry_plan = None
             return False
-        forbidden = self.tactics.blocked if self.level in SOUL_LEVELS and self.tactics.after_pon else ()
+        forbidden = self.tactics.discard_forbidden if self.tactics else ()
         plan = Discard(tuple(xs), tuple(hand), pick, bool(self.declared), forbidden)
         web = getattr(self.w, "web_mode", False) is True
         if self.sent_discard is None and self.clicked is None:
@@ -1064,8 +1069,15 @@ class Session:
         self.actions.rest()
         return True
 
+    def _clear_open_win(self):
+        self.open_win_until = self.auto_win_at = self.pick = None
+        self.tactics.clear_read()
+
     def step(self, a, t, prev):
         self.last_step = t
+        # 无布局或按钮不明也会提前返回，先让副露等待到期。门清自摸单独处理。
+        if self.open_win_until is not None and t >= self.open_win_until:
+            self._clear_open_win()
         if self.seen:
             if v.final_ok(a):
                 if t - self.settled_at > 1.1:
@@ -1299,7 +1311,7 @@ class Session:
         # 短暂等候。吃碰后的连牌不等，读秒出现立即放行，漏读也不能一直等。
         if (self.level in SOUL_LEVELS and not opts and len(xs) in (11, 8, 5, 2)
                 and 55 <= xs[-1] - xs[-2] <= 65 and status[1] is True
-                and not self.short_turn.clock_seen and t - self.turn < 2.25):
+                and not self.short_turn.clock_seen and t < self.turn + _OPEN_WIN_WAIT):
             current = self.tactics.hand if self.tactics.matches(xs) else ()
             if self.auto_win_at is not None or not readable(current, len(xs)):
                 current = read_hand(a, xs, verify=True)
@@ -1309,11 +1321,13 @@ class Session:
             elif tiles._complete(tiles._parse(current)[1], (len(xs) - 2) // 3):
                 if self.auto_win_at is None:
                     self.auto_win_at = t
+                    self.open_win_until = self.turn + _OPEN_WIN_WAIT
                     self.log("auto_win", "副露后摸入和牌形，暂候自动和牌或出牌读秒")
                 return
-        if self.level in SOUL_LEVELS and self.auto_win_at is not None and len(xs) < 14:
-            self.auto_win_at = self.pick = None
-            self.tactics.clear_read()
+        # 摸牌布局从门清变成副露（或反向变化）时，丢弃旧巡候选再读一帧。
+        if self.open_win_until is not None or (
+                self.level in SOUL_LEVELS and self.auto_win_at is not None and len(xs) < 14):
+            self._clear_open_win()
             return
         # 门清自摸时仍可能亮灯、显示整手牌数秒。沿用本巡已读的牌，等待时再读新图。
         if not opts and len(xs) == 14 and a is not None and (
