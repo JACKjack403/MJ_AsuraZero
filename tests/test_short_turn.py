@@ -47,6 +47,25 @@ class ShortTurns(TestCase):
                 self.assertIsNone(s.sent_discard)
                 s.w.click.assert_not_called()
 
+    def test_revealed_hand_after_win_effect_does_not_raise_a_false_turn_alert(self):
+        for level in strategy.SOUL_LEVELS:
+            s = self.session(level)
+            s.auto_win_at = s.zero
+            s.start_animation(s.zero+1.5)
+            s.turn = s.zero+1.7
+            a = board(())
+            a[263:273, 439:478] = (10, 230, 244)
+            for dt, frame, clock, warning in ((5.9, a, False, False), (6, board(), False, True),
+                                               (6.2, a, True, True), (7.1, a, False, True)):
+                with self.subTest(level=level, dt=dt):
+                    s.wait_hint = False
+                    s.own_at = s.unread_since = s.turn
+                    s.short_turn.clock_seen = clock
+                    if not s.action_overdue(frame, s.zero+dt):
+                        s.update_help(frame, s.zero+dt, False)
+                    self.assertEqual(s.wait_hint, warning)
+            s.w.click.assert_not_called()
+
     def test_open_complete_shape_with_real_clock_still_discards(self):
         # 同一组牌普通巡无役，最后一巡可以海底自摸。不能只看牌形。
         frame = self.meld_draw("4m 5m 4p 0p 6p 8p 8p 2z 2z 2z 6m")
