@@ -41,6 +41,7 @@ class Match(Session):
         self.last_board = None
         self.last_read = -10
         self.pending = None
+        self.blank_since = None
         self.next_click = 0
         self.next_rematch_click = 0
         self.rematch_clicks = 0
@@ -379,6 +380,12 @@ class Match(Session):
         self.own_at = None
         self.missing_light = 0
 
+    @property
+    def passive_hand(self):
+        return self.riichi_active or bool(
+            self.tactics and self.tactics.position and "self" in self.tactics.position.retired
+        )
+
     def update_help(self, a, t, exchanging):
         # 在处理本帧后判断，避免刚完成动作时仍弹出旧提醒。
         if self.auto_win_at is not None:
@@ -390,6 +397,14 @@ class Match(Session):
             return
         own = (self.playing and not exchanging and t >= self.frozen_until
                and (self.holding_riichi or self.holding_light or v.own(a)))
+        # 已立直或退场时，立直棒也可能被看成回合灯。有实际操作或回执时照常计时。
+        if (own and self.passive_hand and self.turn is None and self.clicked is None
+                and not (self.sent_discard or self.declared or self.meld_pending or self.kan_size)
+                and not self.short_turn.clock_seen and self.timer.deadline is None
+                and not layout(a) and not buttons(a, include_pon=True)):
+            self.own_at = self.unread_since = None
+            self.missing_light = 0
+            own = False
         if own:
             self.missing_light = 0
             if self.own_at is None:
@@ -486,8 +501,7 @@ class Match(Session):
                 return False
             reason = "鸣牌后已等待 2.5 秒，正在复核手牌和可出牌位。"
         else:
-            if (self.riichi_active or opponent
-                    or (self.tactics and self.tactics.position and "self" in self.tactics.position.retired)):
+            if self.passive_hand or opponent:
                 self.unread_since = None
                 return False
             if self.unread_since is None:
@@ -679,7 +693,12 @@ class Match(Session):
         if self.sent_discard and not on_table and not (v.round_ok(a) or v.final_ok(a)):
             self.check_discard_timeout(t)
         was_closed = self.round_closed
+        special = self.special_started is not None
         super().step(a, t, prev)
+        if special and self.special_started is None and self.turn is None:
+            # 取消立直或杠后重新读普通手牌，不能沿用选牌阶段的等待时间。
+            self.own_at = self.unread_since = None
+            self.missing_light = 0
         if not self.action_overdue(a, t) and on_table:
             self.update_help(a, t, exchanging)
         if self.round_closed and not was_closed:
@@ -709,7 +728,7 @@ class Match(Session):
         if not v.result_page(a) and v.controls(a) and (not end_text.dialog_bounds(a)):
             self.pending = None
             return
-        target = end_text.button(a)
+        target = end_text.button(a, allow_progress=True)
         if not target or target[0] == end_text.RECONNECT:
             self.pending = None
             return
@@ -718,18 +737,29 @@ class Match(Session):
             if self.awaiting_next and t < self.retry_replay_after:
                 self.pending = None
                 return
-        elif text != end_text.POPUP_OK and (
+        elif text == end_text.PROGRESS_BLANK:
+            if self.replay_seen or self.result_clicks[text]:
+                self.pending = None
+                return
+        # 已选择续局也可能遇到任务确认。仍禁止点击普通结算的退出按钮。
+        elif text not in (end_text.POPUP_OK, end_text.PROGRESS_OK) and (
             self.replay_seen or text not in end_text.NEXT or (not self.can_confirm(a)) or (y < 400)
         ):
             self.pending = None
             return
         # “确认/确定/继续”在同一页可能交替识别，不能靠文字或坐标抖动刷新次数。
-        stage = text if text in (end_text.REPLAY, end_text.POPUP_OK) else "next"
+        stage = "next" if text in end_text.NEXT else text
         if not self.button_available(stage, self.result_clicks[stage]):
             self.pending = None
             return
         previous = self.pending
         self.pending = target
+        if text == end_text.PROGRESS_BLANK:
+            # 等任务动画和迟到的确认按钮。插入其他页面后从头计时。
+            if previous != target or self.blank_since is None:
+                self.blank_since = t
+            if t - self.blank_since < 4:
+                return
         tolerance = 18 if text == end_text.REPLAY else 6
         if (
             not previous
@@ -741,7 +771,7 @@ class Match(Session):
         self.pending = None
         fresh = self.w.frame()
         if text != end_text.REPLAY:
-            current = end_text.button(fresh)
+            current = end_text.button(fresh, allow_progress=True)
             if current and current[0] == end_text.REPLAY:
                 self.pending = current
                 return
@@ -787,7 +817,10 @@ class Match(Session):
             return
         self.snapshot(fresh, "result_button")
         def still_result(frame):
-            current = end_text.button(frame)
+            # 移动途中可能弹出四人东询问，此时背景仍能读到“再来一局”。
+            if rematch.inspect(frame).foreground:
+                return False
+            current = end_text.button(frame, allow_progress=True)
             if (not current or current[0] != text
                     or max(abs(x-current[1][0]), abs(y-current[1][1])) > 6):
                 return False
@@ -797,8 +830,6 @@ class Match(Session):
                 return end_text.lit(frame, (x, y)) and (not v.controls(frame) or v.result_page(frame))
             return self.can_confirm(frame) and not end_text.dialog_bounds(frame)
 
-        if text == end_text.REPLAY:
-            self.replay_seen = True
         self.next_click = t + 1.35
         self.move_attempts[stage] += 1
         if not self.actions.act(x, y, verify=still_result):
@@ -807,6 +838,7 @@ class Match(Session):
         self.result_clicks[stage] += 1
         self.clear_help(t)
         if text == end_text.REPLAY:
+            self.replay_seen = True
             if self.awaiting_next:
                 self.retry_replay_after = t + 5
                 self.log("replay_retry")
@@ -820,6 +852,10 @@ class Match(Session):
             self.retry_replay_after = t + 5
             self.log("popup_ok", (x, y))
             self.emit("log", "已确认局间弹窗。")
+            return
+        if text in (end_text.PROGRESS_OK, end_text.PROGRESS_BLANK):
+            self.log("progress_confirm" if text == end_text.PROGRESS_OK else "progress_blank", (x, y))
+            self.emit("log", f"已点击{text}，继续查找续局按钮。")
             return
         self.log("final_ok", text)
 
