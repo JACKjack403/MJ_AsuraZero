@@ -14,6 +14,7 @@ from handlayout import layout, bright_tiles
 from buttons import avatar_check, buttons, safe_to_skip, warmup
 from action_recovery import recover_special, remaining_tags
 import discard_priority
+import reserve_guard
 import tiles
 from strategy import LEVELS, ORIGINAL, CALL_LEVELS, SOUL_LEVELS
 from tactics import Tactics
@@ -240,6 +241,8 @@ class Session:
         self.switch_attempts = [0, 0, 0]
         self.switch_seen = None
         self.prompt_probes = {}
+        self.reserve_watch = reserve_guard.ReserveWatch()
+        self.reserve_due = None
         self.prompt_empty = 0
         self.prompt_win = False
 
@@ -448,6 +451,12 @@ class Session:
             if not self.declared:
                 self.prompt_probes.clear()
             self.prompt_win = False
+        self.reserve_due = None
+        if self.prompt_empty == 2:
+            self.reserve_watch = reserve_guard.ReserveWatch()
+        elif ("skip" in opts and not self.prompt_win and self.level in SOUL_LEVELS
+              and getattr(self.w, "electron", False) is True and not self.declared):
+            self.reserve_due = self.reserve_watch.due(frame, now(), reserve=self.timer.reserve_limit)
         if keys == self.prompt_options:
             return
         self.prompt_options = keys
@@ -589,6 +598,8 @@ class Session:
 
     def reserve_skip(self, frame, opts):
         """消耗长考时允许舍弃未能复核的鸣牌。仍需新帧确认读秒、跳过和无和牌。"""
+        if self.reserve_due and reserve_guard.respond(self, frame, opts, now()):
+            return True
         if self.prompt_win or not safe_to_skip(opts) or not reserve_active(frame):
             return False
         if self.skip(opts["skip"], reserve=True):
@@ -1296,6 +1307,8 @@ class Session:
                 return
             confirmed = self.kan_size or self.tactics.hand and self.tactics.matches(xs)
             self.observe_discard(a, t, after_meld=bool(confirmed))
+        if self.reserve_due and reserve_guard.respond(self, a, opts, t, xs):
+            return
         if not self.decision_seconds and self.short_skip(opts):
             return
         if (not self.declared and not self.prompt_sent("skip") and t - self.last_skip > .4
@@ -1314,6 +1327,8 @@ class Session:
             self.snapshot(a, "draw")
         if self.declared:
             if self.prompt_win:
+                return
+            if self.prompt_sent("reserve") and "skip" in opts:
                 return
             if recover_special(self, a, t, "riichi", opts):
                 return

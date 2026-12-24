@@ -10,6 +10,7 @@ import numpy as np
 
 import end_text
 import idle_motion
+from reserve_guard import ReserveCheck
 import rematch
 import vision as v
 from buttons import buttons, safe_to_skip
@@ -155,6 +156,10 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     opts = buttons(frame, include_pon=True)
     if "win" in opts:
         return not right and _near(target, opts["win"])
+    if isinstance(verify, ReserveCheck):
+        # 只有这个调用仍会复核金色读秒及实际动作，普通输入不放宽。
+        return (not right and verify.session is match and target == verify.target
+                and verify.matches(opts))
     if _near(target, opts.get("skip")):
         return safe_to_skip(opts)
     if "uncertain" in opts:
