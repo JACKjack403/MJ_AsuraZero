@@ -266,6 +266,8 @@ class AvatarCheck:
         last_exchange, self.candidate_exchange = self.candidate_exchange, False
         if self.reference is not None and (not exchanging or self.unchanged(frame)):
             return
+        if exchanging and self._covered_by_exchange(frame):
+            return
         # 真实动作（包括无跳过的和牌）不参与背景学习。只看绝对颜色
         # 会把红头像当和牌、把偏亮的桌布纹理当成文字。
         if buttons(frame, include_pon=True):
@@ -286,6 +288,24 @@ class AvatarCheck:
         self.candidate, self.candidate_exchange = current, exchanging
         if same:
             self.reference = current
+
+    @staticmethod
+    def _covered_by_exchange(frame):
+        # 头像取自 x=159..258。悬停和选牌都会把推荐标签抬到 y≈428，
+        # 即便连续多帧一致也不能当成头像。优先看牌的高度，不依赖标签颜色。
+        from handlayout import HAND, tile_height
+        from room import score
+
+        for x in HAND:
+            if x + 15 <= 159 or x - 15 >= 259:
+                continue
+            height = tile_height(frame, x)
+            if height == 23:
+                return True
+            # 过渡帧的牌缝可能还看不清，单独核对高位标签。
+            if height is None and any(score(frame, key, x-15, 428, 4) > .51 for key in ("tag", "tag2")):
+                return True
+        return False
 
     @staticmethod
     def _needs_turn_change(frame):

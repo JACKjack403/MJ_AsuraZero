@@ -192,6 +192,59 @@ class Progress(TestCase):
                     self.m.run_game(1, 1, self.stop)
                     self.assertIsNone(buttons.avatar_check.get())
 
+    def test_raised_exchange_tiles_cannot_replace_avatar(self):
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        base = board()
+        put(base, "未知", 209, 425, 16)
+        for _ in range(2):
+            check.observe(base.copy(), exchanging=True)
+        self.assertTrue(check.unchanged(base))
+        for x in vision.HAND[1:4]:
+            for tag in ("tag", "tag2", None):
+                with self.subTest(x=x, tag=tag):
+                    raised = board(hover=x)
+                    put(raised, "未知", 209, 425, 16)
+                    if tag:
+                        stamp(raised, tag, x-15, 428)
+                    else:
+                        # 标签样式改变时仍可从牌的位置排除。
+                        raised[425:439, x-15:x+15] = 215
+                    for _ in range(2):
+                        check.observe(raised.copy(), exchanging=True)
+                    self.assertTrue(check.unchanged(base))
+        for word, key in (("碰", "pon"), ("吃", "chi"), ("槓", "kan"), ("立直", "riichi")):
+            prompt = base.copy()
+            put(prompt, "跳過", 620, 414, 28)
+            put(prompt, word, 483, 414, 28)
+            self.assertEqual(set(buttons.buttons(prompt, include_pon=True)), {"skip", key})
+            put(prompt, "榮和", 209, 414, 28)
+            self.assertIn("win", buttons.buttons(prompt, include_pon=True))
+
+    def test_covered_avatar_cannot_seed_a_reference(self):
+        for x in vision.HAND[1:4]:
+            with self.subTest(x=x):
+                check = buttons.AvatarCheck()
+                raised = board(hover=x)
+                stamp(raised, "tag2", x-15, 428)
+                for _ in range(3):
+                    check.observe(raised.copy(), exchanging=True)
+                self.assertIsNone(check.reference)
+                clean = board(hover=vision.HAND[5])
+                stamp(clean, "tag", x-15, 451)
+                check.observe(clean, exchanging=True)
+                self.assertIsNone(check.reference)
+                check.observe(clean.copy(), exchanging=True)
+                self.assertTrue(check.unchanged(clean))
+
+    def test_raised_tag_during_transition_does_not_seed_avatar(self):
+        check = buttons.AvatarCheck()
+        partial = blank()
+        stamp(partial, "tag", 159, 428)
+        for _ in range(2):
+            check.observe(partial.copy(), exchanging=True)
+        self.assertIsNone(check.reference)
+
     def test_exchange_confirm_does_not_prevent_learning_the_avatar(self):
         check = buttons.AvatarCheck()
         base = blank()
