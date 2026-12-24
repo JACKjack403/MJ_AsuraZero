@@ -8,13 +8,13 @@ import cv2
 import end_text
 import rematch
 import vision as v
-from buttons import buttons
+from buttons import AvatarCheck, avatar_check, buttons
 from discard_recovery import DiscardRecovery
 from handlayout import layout
 from main import Session
 from play_state import RoomState
 from river_log import Observer
-from strategy import ORIGINAL
+from strategy import ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
 from play_read import lit_opponent
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
@@ -577,6 +577,9 @@ class Match(Session):
         on_table = self.on_table(a)
         if on_table:
             self.dimmed_at = None
+            check = avatar_check.get()
+            if check is not None:
+                check.observe(a)
         # 确认后标题和左栏可能比「等待中」先消失。此时只允许读反馈。
         if (self.exchange_active and (self.pending_confirm is not None or self.exchange_submitted)
                 and v.exchange_waiting(a)):
@@ -836,9 +839,11 @@ class Match(Session):
     def run_game(self, position, target, stop):
         observer = Observer(self.folder, self.emit)
         observer.connect(self.tactics)
+        token = avatar_check.set(AvatarCheck() if self.level in SOUL_LEVELS else None)
         try:
             return self._run_game(position, target, stop, observer)
         finally:
+            avatar_check.reset(token)
             observer.close()
 
     def _run_game(self, position, target, stop, observer):

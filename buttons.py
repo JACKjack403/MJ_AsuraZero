@@ -4,6 +4,7 @@
 实拍文字模板优先。未采到模板时，尝试以系统字体识别，低置信度不返回。
 """
 
+from contextvars import ContextVar
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -247,6 +248,46 @@ def safe_to_skip(opts):
             and bool({"chi", "pon", "kan", "riichi"}.intersection(opts)))
 
 
+# 初读、策略复核及按下前复核均经过 buttons。参考图只在本桌的执行上下文中共享。
+avatar_check = ContextVar("avatar_check", default=None)
+
+
+class AvatarCheck:
+    def __init__(self):
+        self.reference = self.candidate = None
+
+    def observe(self, frame):
+        # 仅从已核实的牌桌学习。亮度只用于快速排除，暗色提示也要按原规则复核。
+        previous, self.candidate = self.candidate, None
+        if self.unchanged(frame):
+            return
+        if cv2.countNonZero(cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
+            return
+        for x in (483, 346):
+            slot = frame[389:439, x-50:x+50]
+            if _glyphs(slot, 121) or _glyphs(slot):
+                return
+        if buttons(frame, include_pon=True):
+            return
+        # 防止第三格先淡入一帧，连续两次无提示且相符才更新。
+        self.candidate = self._gray(frame)
+        if previous is not None and self._same(previous, self.candidate):
+            self.reference = self.candidate
+
+    @staticmethod
+    def _gray(frame):
+        return cv2.cvtColor(frame[389:439, 159:259], cv2.COLOR_BGR2GRAY)
+
+    def unchanged(self, frame):
+        return self.reference is not None and self._same(self.reference, self._gray(frame))
+
+    @staticmethod
+    def _same(before, current):
+        diff = cv2.absdiff(before, current)
+        # 允许压缩噪声，局部新增笔画也必须否决，避免吞掉淡入的和牌按钮。
+        return cv2.mean(diff)[0] <= 3 and cv2.norm(diff, cv2.NORM_INF) <= 16
+
+
 def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
     if not isinstance(a, np.ndarray) or a.shape != (562, 918, 3) or a.dtype != np.uint8:
         return {}
@@ -304,6 +345,12 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
             if brush:
                 crop = a[389:439, cx-50:cx+50]
             name = _word(crop) or "uncertain"
+            if (include_pon and index == 3 and name == "uncertain"
+                    and abs(cx-209) <= 5 and abs(y-414) <= 5
+                    and len(result) > 1 and result.keys() <= {"skip", "chi", "pon", "kan"}):
+                check = avatar_check.get()
+                if check is not None and check.unchanged(a):
+                    continue
             # 最左格与头像重叠。中间格为空、两种阈值下都只有昵称的小碎笔时排除。
             if (index == 3 and name == "uncertain" and not _glyphs(crop, 121)
                     and not any(abs(px - (cx + 137)) <= 6 for px, _ in result.values())):
