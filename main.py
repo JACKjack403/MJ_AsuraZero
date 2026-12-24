@@ -814,17 +814,22 @@ class Session:
                     or self.discard_sends >= 2 or plan != self.sent_discard):
                 return False
             self.retry_checked = True
-        unread = False
+        unread = glare = False
+        reread_until = None
 
         def blocked(frame, reason, detail):
-            nonlocal unread
+            nonlocal unread, glare
             unread = detail.get("target_unread", False)
+            glare = (unread and detail.get("layout_seen") and detail["lifts"][0] != 0
+                     and set(detail["reads"].values()) == {"?"})
             if web:
                 self.record_rejection(plan, frame, reason, detail)
             elif now() - self.shot_at > 1:
                 self.snapshot(frame, "discard_blocked")
 
         def still_current(frame):
+            if reread_until is not None and now() >= reread_until:
+                return False
             if plan.riichi and (self.riichi_cancelled or
                                 plan.xs.index(plan.pick) not in tiles.riichi_discards(plan.hand)):
                 return False
@@ -842,7 +847,22 @@ class Session:
         receipt = self.actions.discard(plan, still_current, blocked,
                                        strict=self.sent_discard is not None or (
                                            self.recovery.final_attempt and not plan.riichi))
-        started, checked = receipt.started, receipt.checked
+        started = receipt.started
+        # 跳过本巡立直/杠后，悬停闪光可能盖住唯一保听牌。未按下才允许同位严格复读一次。
+        if (not receipt.accepted and glare and web and self.level in SOUL_LEVELS
+                and self.tactics and self.tactics.declined and not plan.riichi
+                and self.sent_discard is None and self.clicked is None and not self.recovery.rejections
+                and not self.short_turn.after_meld and len(hand) == 14 and "?" not in hand
+                and self.timer.phase == "discard" and self.timer.deadline is not None):
+            t = now()
+            if self.timer.deadline > t + .5 and self.recovery.check(t + .5):
+                # 计入尝试上限。先不排除这个牌位，第二帧仍读不清再走原有恢复流程。
+                self.recovery.failed(plan, t, self.urgent, unread=False)
+                self.log("discard_recheck", "可选动作跳过后目标牌反光，原位核对整手")
+                unread = False
+                reread_until = min(t + .5, self.timer.deadline - .12)
+                receipt = self.actions.discard(plan, still_current, blocked, strict=True)
+        checked = receipt.checked
         if not receipt.accepted:
             self.actions.rest(after=pick)
             reason = receipt.reason
