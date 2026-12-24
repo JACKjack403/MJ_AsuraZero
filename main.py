@@ -239,6 +239,7 @@ class Session:
         self.confirm_visible = 0
         self.confirm_expired = False
         self.switch_attempts = [0, 0, 0]
+        self.switch_probes = [0, 0, 0]
         self.switch_seen = None
         self.prompt_probes = {}
         self.reserve_watch = reserve_guard.ReserveWatch()
@@ -1073,7 +1074,7 @@ class Session:
         return True
 
     def optional_switch(self, frame, status, missing, own, t):
-        """每个开关最多尝试两次。仅在没有回合或鸣牌任务的稳定空档操作。"""
+        """每个开关最多复核四次、实际发送两次。只在没有行动的稳定空档操作。"""
         previous, self.switch_seen = self.switch_seen, tuple(status)
         if not missing:
             if not self.switched:
@@ -1082,15 +1083,15 @@ class Session:
             return False
         self.switched = False
         if (own or self.turn is not None or self.pending_discard or self.declared
-                or not self.playing or self.frozen_until > t or self.prompt_options
+                or not self.playing or self.frozen_until > t or self.prompt_options or t < self.win_wait_until
                 or previous != tuple(status) or None in status or t - self.last_switch < 1.1):
             return False
         for i in missing:
-            if self.switch_attempts[i] == 2:
-                self.switch_attempts[i] = 3
+            if self.switch_probes[i] <= 4 and (self.switch_attempts[i] >= 2 or self.switch_probes[i] == 4):
+                self.switch_probes[i] = 5
                 self.log("switch_skipped", i)
                 self.emit("log", "未确认「" + "理和鸣"[i] + "」开关变化，本小局不再调整，继续打牌")
-        index = next((i for i in missing if self.switch_attempts[i] < 2), None)
+        index = next((i for i in missing if self.switch_probes[i] < 4), None)
         if index is None or buttons(frame, include_pon=True):
             return False
 
@@ -1100,8 +1101,9 @@ class Session:
                     and not buttons(fresh, include_pon=True))
 
         self.last_switch = t
-        self.switch_attempts[index] += 1
+        self.switch_probes[index] += 1
         if self.actions.press(19, (284, 315, 345)[index], verify=safe):
+            self.switch_attempts[index] += 1
             self.log("switch_sent", (index, self.switch_attempts[index], status))
         else:
             self.log("switch_changed", index)
