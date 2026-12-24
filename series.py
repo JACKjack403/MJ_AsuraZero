@@ -626,8 +626,9 @@ class Match(Session):
                 self.exchange_candidate = t
                 return
             check = avatar_check.get()
-            if check is not None:
-                check.observe(a, exchanging=exchanging)
+            if check is not None and (exchanging or check.reference is None):
+                seat = None if exchanging else ("self" if v.own(a) else lit_opponent(a))
+                check.observe(a, exchanging=exchanging and v.exchange_count(a) is not None, seat=seat)
             self.identity.remember(a)
             if not self.room.kind and t >= self.room.next_check:
                 if self.room.observe(v.room_kind(a), t):

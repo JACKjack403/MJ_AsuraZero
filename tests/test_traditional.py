@@ -188,6 +188,74 @@ class Progress(TestCase):
                     self.m.run_game(1, 1, self.stop)
                     self.assertIsNone(buttons.avatar_check.get())
 
+    def test_exchange_confirm_does_not_prevent_learning_the_avatar(self):
+        check = buttons.AvatarCheck()
+        base = blank()
+        put(base, "確定", 620, 414, 28)
+        for _ in range(2):
+            check.observe(base)
+        self.assertIsNone(check.reference)
+        check.observe(base, exchanging=True)
+        self.assertIsNone(check.reference)
+        check.observe(base.copy(), exchanging=True)
+        self.assertTrue(check.unchanged(base))
+        prompt = base.copy()
+        put(prompt, "跳過", 620, 414, 28)
+        put(prompt, "碰", 483, 414, 28)
+        put(prompt, "未知", 209, 414, 28)
+        for _ in range(2):
+            check.observe(prompt, exchanging=True)
+        self.assertFalse(check.unchanged(prompt))
+
+    def test_mid_game_pon_requires_same_avatar_across_turns(self):
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        base = blank()
+        base[390:395, 194:196] = base[411:418, 234:242] = 230
+        for x in range(184, 251, 10):
+            base[423:432, x:x+8] = 230
+        prompt = base.copy()
+        put(prompt, "跳過", 620, 414, 28)
+        put(prompt, "碰", 483, 414, 28)
+
+        def read():
+            return buttons.buttons(prompt, include_pon=True)
+
+        for seat in ("self", "self", None):
+            check.observe(base, seat=seat)
+            self.assertIn("uncertain", read())
+        check.observe(base.copy(), seat="right")
+        self.assertEqual(set(read()), {"skip", "pon"})
+        prompt[412:417, 203:215] = 230
+        self.assertIn("uncertain", read())
+        self.assertFalse(buttons.safe_to_skip(read()))
+
+    def test_avatar_reference_cannot_follow_gradual_button_fade(self):
+        check = buttons.AvatarCheck()
+        base = blank()
+        base[403:423, 198:220] = 200
+        check.observe(base, seat="self")
+        for brightness in (210, 220):
+            base[409:417, 206:212] = brightness
+            check.observe(base)
+        check.observe(base, seat="left")
+        self.assertIsNone(check.reference)
+
+    def test_early_third_button_cannot_become_the_avatar(self):
+        base = blank()
+        put(base, "未知", 209, 414, 28)
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        for seat in ("left", "left", None, "left"):
+            check.observe(base, seat=seat)
+        self.assertIsNone(check.reference)
+        prompt = base.copy()
+        put(prompt, "跳過", 620, 414, 28)
+        put(prompt, "碰", 483, 414, 28)
+        check.observe(prompt, seat="right")
+        self.assertIsNone(check.reference)
+        self.assertIn("uncertain", buttons.buttons(prompt, include_pon=True))
+
     def test_riichi_ignores_only_the_unchanged_avatar(self):
         base = blank()
         base[397:402, 200:214] = base[426:431, 204:222] = base[411:414, 205:213] = 230
