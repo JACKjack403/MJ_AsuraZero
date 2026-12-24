@@ -16,7 +16,7 @@ from action_recovery import recover_special, remaining_tags
 import discard_priority
 import reserve_guard
 import tiles
-from strategy import LEVELS, ORIGINAL, CALL_LEVELS, SOUL_LEVELS
+from strategy import LEVELS, ORIGINAL, DAGUO, CALL_LEVELS, SOUL_LEVELS
 from tactics import Tactics
 from decision_core import engine_for
 from decision_log import DecisionLog
@@ -720,11 +720,15 @@ class Session:
         if not self.recovery.reported:
             self.log("discard_paused", self.recovery.rejections)
             self.recovery.reported = True
-        if self.recovery.exhausted or self.recovery.final_attempt or not xs:
+        # 仅普通摸牌且尚未按下时，允许在同巡次数上限内重新读牌。立直和鸣牌沿用原限制。
+        retry = (self.level == DAGUO and getattr(self.w, "electron", False) is True
+                 and not self.short_turn.after_meld and not self.declared and not self.riichi_active
+                 and self.sent_discard is None and self.clicked is None)
+        if self.recovery.exhausted or not xs or (self.recovery.final_attempt and not retry):
             return False
         forbidden = self.tactics.discard_forbidden if self.tactics else ()
         labels = read_hand(a, xs, forbidden=forbidden)
-        if not self.recovery.observe(t, xs, labels):
+        if not self.recovery.observe(t, xs, labels, verified_at=now() if retry else None):
             return False
         self.pick = self.discard_plan = self.retry_plan = None
         if self.tactics:

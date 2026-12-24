@@ -31,10 +31,10 @@ class DiscardRecovery:
     def exhausted(self):
         return self.rejections >= 5 or len(self.excluded) >= 3
 
-    def observe(self, t, xs, hand):
-        """过期或换手后只接受两帧完整的新证据。旧计划失效，最多再尝试一次。"""
+    def observe(self, t, xs, hand, *, verified_at=None):
+        """每次恢复都需要两帧一致的完整手牌。允许重读时仍累计本巡的按前失败次数。"""
         previous, self.sample = self.sample, None
-        if (self.exhausted or self.final_attempt or len(xs) != len(hand) or not xs
+        if (self.exhausted or (self.final_attempt and verified_at is None) or len(xs) != len(hand) or not xs
                 or any(label not in tiles._IDS for label in hand) or max(tiles._parse(hand)[1]) > 4):
             return False
         self.sample = t, tuple(xs), tuple(hand)
@@ -49,7 +49,8 @@ class DiscardRecovery:
         self.reference = self.sample = None
         self.excluded.clear()
         self.misses.clear()
-        self.deadline = t + 1.1
+        # 帧间隔仍按取图起点核对。允许重读时，从完整读牌后开始计算按下前的复核窗口。
+        self.deadline = (t if verified_at is None else verified_at) + 1.1
         return True
 
     def failed(self, plan, t, urgent, *, unread=True):
