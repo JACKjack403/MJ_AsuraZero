@@ -453,6 +453,53 @@ def _progress_target(frame, rows):
         return PROGRESS_BLANK, (550, 455)
 
 
+class ResultCheck:
+    """只在一次点击的两道复核之间共用同一帧的结算识字结果。"""
+
+    def __init__(self, verify):
+        self.verify = verify
+        self.frame = None
+
+    def read(self, frame):
+        if frame is not self.frame:
+            self.result = button(frame, allow_progress=True)
+            self.frame = frame
+        return self.result
+
+    def __call__(self, frame):
+        return self.verify(frame, self.read(frame))
+
+    def unchanged(self, latest):
+        """整页识字后再取一帧。只核对同次结算动作，不为新帧缓存旧字。"""
+        if self.frame is None or not self.result or latest.shape != self.frame.shape:
+            return False
+        word, (x, y) = self.result
+        bounds = dialog_bounds(self.frame)
+        if dialog_bounds(latest) != bounds:
+            return False
+        if bounds:
+            # 同一位置也可能换成另一条询问，弹窗正文必须保持一致。
+            l, t, w, h = bounds
+            area = np.s_[t:t+h, l:l+w]
+            if not np.array_equal(latest[area], self.frame[area]):
+                return False
+        elif word in (PROGRESS_OK, PROGRESS_BLANK):
+            # 任务进度、空白区和备选按钮都不能发生变化。
+            if not np.array_equal(latest[126:560, 335:], self.frame[126:560, 335:]):
+                return False
+        else:
+            # 只忽略远离按钮的角色动画。同排新出现的续局按钮必须交还完整识别。
+            row = np.s_[y-28:y+29, max(0, x-375):x+376]
+            if cv2.blur(cv2.absdiff(self.frame[row], latest[row]), (12, 8)).max() > 24:
+                return False
+            if not lit(latest, (x, y)):
+                return False
+        glyph = np.s_[y-13:y+14, x-46:x+47]
+        if cv2.blur(cv2.absdiff(self.frame[glyph], latest[glyph]), (4, 4)).max() > 16:
+            return False
+        return self.verify(latest, self.result)
+
+
 def button(frame, *, allow_progress=False):
     """结算只选唯一的续局目标。旁边还有未读清的按钮时不能点确认。"""
     bounds = dialog_bounds(frame)

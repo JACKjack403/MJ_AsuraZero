@@ -169,7 +169,11 @@ class Engine {
         throw Error('鼠标位置异常')
       await r.surface.move({x:p.x,y:p.y})
     }else if(op==='down'||op==='up'){
-      await r.surface.button(op==='down')
+      const sent=await r.surface.button(op==='down',op==='down'&&p.settlement===true)
+      if(sent===false){
+        if(this.guard(r))input.write('RECHECK\n')
+        return
+      }
     }else throw Error('未知操作')
     if(this.guard(r))input.write('OK\n')
   }
