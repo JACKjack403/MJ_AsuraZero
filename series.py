@@ -16,7 +16,7 @@ from play_state import RoomState
 from river_log import Observer
 from strategy import ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
-from play_read import lit_opponent
+from play_read import hand as read_hand, lit_opponent, offer_layout
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
 
 
@@ -456,6 +456,24 @@ class Match(Session):
         else:
             self.clear_help(t)
 
+    def verified_rest_only(self, a, t):
+        # 仅在普通提醒临近时复核余牌。读秒、按钮、待处理的鸣牌和未决点击仍照常告警。
+        if not any(at is not None and t - at >= 2.5 for at in (self.own_at, self.unread_since, self.turn)):
+            return False
+        if (not self.playing or self.exchange_active or self.clicked is not None or self.sent_discard
+                or self.declared or self.meld_pending or self.kan_size or self.recovery.deadline is not None
+                or self.short_turn.clock_seen or self.timer.deadline is not None or not self.tactics
+                or self.tactics.call_sent_at is not None or self.tactics.prompt):
+            return False
+        rest = self.tactics.rest_image
+        if not rest or layout(a) or buttons(a, include_pon=True):
+            return False
+        frame, xs = offer_layout(a)
+        if len(xs) != len(rest.xs):
+            return False
+        labels = read_hand(frame, xs, verify=True)
+        return labels == rest.labels and rest.aligned(xs, labels, draw=False)
+
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
         if t < self.win_wait_until and not self.sent_discard:
@@ -472,6 +490,11 @@ class Match(Session):
         if self.auto_win_at is not None:
             self.unread_since = None
             return False
+        if self.verified_rest_only(a, t):
+            self.own_at = self.unread_since = None
+            self.missing_light = 0
+            self.clear_help(t)
+            return True
         previous, self.opponent_sample = self.opponent_sample, None
         web = getattr(self.w, "web_mode", False) is True
         if not web and self.recovery.deadline is None:
