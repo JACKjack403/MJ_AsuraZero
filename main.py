@@ -15,7 +15,7 @@ from buttons import buttons, safe_to_skip, warmup
 from action_recovery import recover_special, remaining_tags
 import discard_priority
 import tiles
-from strategy import LEVELS, ORIGINAL, CALL_LEVELS
+from strategy import LEVELS, ORIGINAL, CALL_LEVELS, SOUL_LEVELS
 from tactics import Tactics
 from decision_core import engine_for
 from decision_log import DecisionLog
@@ -1294,6 +1294,26 @@ class Session:
         elif self.tactics and not self.clicked:
             if self.tactics.prepare(self, a, t, xs, opts):
                 return
+        # 副露成形也可能无役。只在独立摸牌、自动和开启且本巡没有出牌读秒时
+        # 短暂等候。吃碰后的连牌不等，读秒出现立即放行，漏读也不能一直等。
+        if (self.level in SOUL_LEVELS and not opts and len(xs) in (11, 8, 5, 2)
+                and 55 <= xs[-1] - xs[-2] <= 65 and status[1] is True
+                and not self.short_turn.clock_seen and t - self.turn < 2.25):
+            current = self.tactics.hand if self.tactics.matches(xs) else ()
+            if self.auto_win_at is not None or not readable(current, len(xs)):
+                current = read_hand(a, xs, verify=True)
+            if not readable(current, len(xs)):
+                if self.auto_win_at is not None:
+                    return
+            elif tiles._complete(tiles._parse(current)[1], (len(xs) - 2) // 3):
+                if self.auto_win_at is None:
+                    self.auto_win_at = t
+                    self.log("auto_win", "副露后摸入和牌形，暂候自动和牌或出牌读秒")
+                return
+        if self.level in SOUL_LEVELS and self.auto_win_at is not None and len(xs) < 14:
+            self.auto_win_at = self.pick = None
+            self.tactics.clear_read()
+            return
         # 门清自摸时仍可能亮灯、显示整手牌数秒。沿用本巡已读的牌，等待时再读新图。
         if not opts and len(xs) == 14 and a is not None and (
                 status[1] is True or self.auto_win_at is not None):
