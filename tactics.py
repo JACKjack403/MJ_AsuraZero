@@ -14,7 +14,7 @@ import vision
 import play_read as view
 from buttons import safe_to_skip
 from discard_priority import _merge_reads
-from turn_guard import readable
+from turn_guard import readable, reread_blocked
 
 
 class Tactics(RoundState):
@@ -336,6 +336,8 @@ class Tactics(RoundState):
     def _confirm_rest(self, frame, xs, call):
         # 两帧只互补缺字。不能用计划里的牌替换识别结果，也不能跨鸣牌、跨位置拼接。
         fresh = self._meld_hand(frame, xs)
+        if self.level in strategy.SOUL_LEVELS and self.pending_call:
+            fresh = reread_blocked(frame, xs, fresh, call.forbidden)
         labels = fresh
         if self.call_read:
             previous, centers, old = self.call_read

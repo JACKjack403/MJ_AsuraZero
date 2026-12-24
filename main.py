@@ -775,7 +775,8 @@ class Session:
             self.pick = None
             self.discard_plan = self.retry_plan = None
             return False
-        plan = Discard(tuple(xs), tuple(hand), pick, bool(self.declared))
+        forbidden = self.tactics.blocked if self.level in SOUL_LEVELS and self.tactics.after_pon else ()
+        plan = Discard(tuple(xs), tuple(hand), pick, bool(self.declared), forbidden)
         web = getattr(self.w, "web_mode", False) is True
         if self.sent_discard is None and self.clicked is None:
             if not self.recovery.check(now()):
@@ -792,7 +793,7 @@ class Session:
                 self.log("discard_alternate", (previous.pick, previous.tile, alternate,
                                                plan.hand[plan.xs.index(alternate)]))
             if alternate != pick:
-                plan = Discard(plan.xs, plan.hand, alternate, plan.riichi)
+                plan = Discard(plan.xs, plan.hand, alternate, plan.riichi, plan.forbidden)
                 pick = alternate
                 if self.declared:
                     self.riichi_choice = pick
