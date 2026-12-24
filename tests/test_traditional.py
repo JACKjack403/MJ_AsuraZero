@@ -179,6 +179,23 @@ class Progress(TestCase):
                     self.m.run_game(1, 1, self.stop)
                     self.assertIsNone(buttons.avatar_check.get())
 
+    def test_riichi_ignores_only_the_unchanged_avatar(self):
+        base = blank()
+        base[397:402, 200:214] = base[426:431, 204:222] = base[411:414, 205:213] = 230
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        frame = base.copy()
+        put(frame, "跳過", 620, 414, 28)
+        put(frame, "立直", 483, 414, 28)
+        self.assertIn("uncertain", buttons.buttons(frame, include_pon=True))
+        check.observe(base)
+        check.observe(base.copy())
+        self.assertEqual(set(buttons.buttons(frame, include_pon=True)), {"skip", "riichi"})
+        put(frame, "未知", 346, 414, 28)
+        self.assertIn("uncertain", buttons.buttons(frame, include_pon=True))
+        put(frame, "榮和", 209, 414, 28)
+        self.assertIn("win", buttons.buttons(frame, include_pon=True))
+
     def test_third_button_and_fade_in_still_block_skip(self):
         base = blank()
         base[397:402, 200:214] = base[426:431, 204:222] = base[411:414, 205:213] = 230

@@ -347,7 +347,7 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
             name = _word(crop) or "uncertain"
             if (include_pon and index == 3 and name == "uncertain"
                     and abs(cx-209) <= 5 and abs(y-414) <= 5
-                    and len(result) > 1 and result.keys() <= {"skip", "chi", "pon", "kan"}):
+                    and len(result) > 1 and result.keys() <= {"skip", "chi", "pon", "kan", "riichi"}):
                 check = avatar_check.get()
                 if check is not None and check.unchanged(a):
                     continue
