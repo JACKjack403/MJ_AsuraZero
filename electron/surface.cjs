@@ -110,7 +110,18 @@ class Surface{
     }
     return delay
   }
-  async capture(){
+  async waitImage(key,read,ms){
+    // 超时的图永远不回填。每个取图通道最多留一个未返回的请求。
+    const busy=this.busy??=new Set()
+    if(busy.has(key))return null
+    busy.add(key)
+    let timer
+    const result=Promise.resolve().then(read).finally(()=>busy.delete(key))
+    try{
+      return await Promise.race([result,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms)})])
+    }finally{clearTimeout(timer)}
+  }
+  async capture(waiting=false){
     this.check()
     if(this.dirty||this.win.getContentSize().join('x')!==this.lastSize)await this.align()
     if(this.moved){
@@ -121,15 +132,26 @@ class Surface{
       let img
       const started=performance.now()
       if(i<2){
-        let timeout
-        try{
-          img=await Promise.race([this.wc.capturePage().catch(()=>null),
-            new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),350)})])
-        }finally{clearTimeout(timeout)}
+        if(waiting){
+          img=await this.waitImage(i,()=>this.wc.capturePage().catch(()=>null),350)
+        }else{
+          let timeout
+          try{
+            img=await Promise.race([this.wc.capturePage().catch(()=>null),
+              new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),350)})])
+          }finally{clearTimeout(timeout)}
+        }
         this.check()
         if(!img){this.log('capture_timeout',{attempt:i+1});continue}
       }else{
-        const snap=await this.command('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false})
+        const capture=()=>this.command('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false})
+        const snap=waiting?await this.waitImage('protocol',()=>capture().catch(()=>null),1500):await capture()
+        this.check()
+        if(!snap&&waiting){
+          this.log('capture_retry',{stage:'waiting'})
+          this.lastFrame=0
+          return null
+        }
         img=nativeImage.createFromBuffer(Buffer.from(snap.data,'base64'))
       }
       const size=img.getSize()

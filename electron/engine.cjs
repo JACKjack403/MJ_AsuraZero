@@ -148,8 +148,16 @@ class Engine {
       return
     }
     if(op==='capture'){
-      const img=await r.surface.capture()
+      // 只对已核验过牌桌、没有按键在途的等待取图允许退回重读。
+      const waiting=r.verified&&!r.down&&p.waiting===true
+      // 移动后的绘制和窗口校准也可能被阻塞，等待时先让识别端检查剩余期限。
+      const img=waiting?await r.surface.waitImage('frame',()=>r.surface.capture(true),3200)
+                       :await r.surface.capture(false)
       if(!this.guard(r))return
+      if(waiting&&!img){
+        input.write('RETRY_FRAME\n')
+        return
+      }
       const {width,height}=img.getSize()
       if(width!==1152||height!==720||img.isEmpty())throw Error('截图尺寸异常')
       const buf=img.toBitmap()
