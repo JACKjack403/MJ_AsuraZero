@@ -452,6 +452,10 @@ class Match(Session):
 
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
+        if t < self.win_wait_until and not self.sent_discard:
+            self.own_at = self.unread_since = None
+            self.clear_help(t)
+            return True
         if (t < self.win_hint_until and not self.short_turn.clock_seen
                 and not (self.sent_discard or self.meld_pending or self.declared or self.exchange_active)
                 and v.own(a) and not layout(a) and not buttons(a, include_pon=True)):

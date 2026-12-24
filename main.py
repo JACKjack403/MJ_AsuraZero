@@ -245,6 +245,7 @@ class Session:
         self.reserve_due = None
         self.prompt_empty = 0
         self.prompt_win = False
+        self.win_wait_until = -1
 
     def clear_discard_feedback(self):
         # 生命周期独立于 reset()。回合灯闪烁和重新识别不能重置重试预算。
@@ -643,6 +644,8 @@ class Session:
 
         if self.prompt_action("win", lambda: self.actions.act(*target, verify=verify)):
             self.last_special = now()
+            self.win_wait_until = self.last_special + 7
+            self.timer = Countdown()  # 旧读秒不能证明点和后需要出牌。
             self.log("win", target, self.turn is not None)
 
     def check_discard_timeout(self, t):
@@ -1172,6 +1175,9 @@ class Session:
         if not self.playing:
             return
         self.round_clicks = 0
+        # 和牌的原有重试间隔内仍可能显示旧读秒，不把它带入下一巡。
+        if t < self.win_wait_until and t - self.last_special < .6 and not self.sent_discard:
+            return
         own = v.own(a)
         if self.sent_discard:
             if self.tactics and self.tactics.feed:
@@ -1251,6 +1257,18 @@ class Session:
                 if self.auto_win_at is not None:
                     self.finish_turn(verified=False)
                 return
+        if t < self.win_wait_until:
+            # 点和到退场之间，按钮会先消失，灯和摸牌却可能仍在。空帧不能授权快切，
+            # 也不能刷新和牌重试次数。新行动或新的出牌读秒可以提前结束等待。
+            opts = buttons(a, include_pon=True)
+            if "win" in opts:
+                self.win(opts["win"])
+                return
+            if not safe_to_skip(opts) and not (
+                    own and not opts and self.timer.phase == "discard" and self.timer.deadline is not None):
+                return
+            self.win_wait_until = -1
+            self.prompt_win = False
         if not own:
             if self.kan_size or (pending_meld and not packed):
                 # 杠动画中会连续灭灯。保留预期余牌，直到补张或操作未成立。
