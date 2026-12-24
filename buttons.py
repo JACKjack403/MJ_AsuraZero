@@ -363,18 +363,22 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
     else:
         x += 550
         y += 383
+    first = brush_text.single(a) if brush else None
+    if brush and not first and _warm_button(a[390:440, 433:533]) and brush_text.matches(a, "riichi"):
+        first = "riichi"
+    if not first and value < .73 and include_pon and avatar_check.get() is not None:
+        first = brush_text.moving_action(a, warm=_warm_button(a[390:440, 433:533]))
+        if first:
+            brush = True
+            x, y = 620, 414
     result = {"skip": (x, y)}
     for index in range(1, 4):
         cx = x - 137 * index
         crop = a[y - 24 : y + 26, cx - 50 : cx + 50]
-        if brush and index == 1:
-            kind = brush_text.single(a)
-            if not kind and _warm_button(crop) and brush_text.matches(a, "riichi"):
-                kind = "riichi"
-            if kind:
-                if include_pon or kind not in ("chi", "pon"):
-                    result[kind] = (cx, y)
-                continue
+        if index == 1 and first:
+            if include_pon or first not in ("chi", "pon"):
+                result[first] = (cx, y)
+            continue
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         pon_score = _match(gray, "pon")[0]
         if pon_score >= 0.82:

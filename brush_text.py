@@ -50,3 +50,25 @@ def single(frame):
     names = [key for key in ("chi", "pon", "kan", "win")
              if (refs[key] * glyph).sum(axis=1).min() >= .86]
     return names[0] if len(names) == 1 else None
+
+
+def moving_action(frame, *, warm):
+    """只有跳过和首个动作在同一动画偏移下都清晰时，才采用固定按钮位置。"""
+    refs = _refs()
+    found = set()
+    # 入场动画由右下向左上收拢。只挪采样框，不移动头像或其他按钮。
+    for dy in (1, 0, 2):
+        for dx in range(11):
+            if not dx and not dy:
+                continue
+            shifted = frame[dy:, dx:]
+            skip = directions(shifted, "skip")
+            if (refs["skip"] * skip).sum(axis=1).min() < .93:
+                continue
+            glyph = directions(shifted, "single")
+            for key in ("chi", "pon", "kan", "win"):
+                if (refs[key] * glyph).sum(axis=1).min() >= .93:
+                    found.add(key)
+            if warm and (refs["riichi"] * directions(shifted, "riichi")).sum(axis=1).min() >= .93:
+                found.add("riichi")
+    return found.pop() if len(found) == 1 else None

@@ -192,6 +192,52 @@ class Progress(TestCase):
                     self.m.run_game(1, 1, self.stop)
                     self.assertIsNone(buttons.avatar_check.get())
 
+    def test_moving_brush_needs_both_words_at_the_same_offset(self):
+        brush = buttons.brush_text
+        frame = blank()
+        refs = brush._refs()
+        offsets = {}
+
+        def sample(view, slot):
+            offset = (918-view.shape[1], 562-view.shape[0])
+            return offsets.get((offset, slot), np.zeros_like(refs["skip"]))
+
+        with patch.object(brush, "directions", side_effect=sample):
+            for key in ("chi", "pon", "kan", "riichi", "win"):
+                with self.subTest(key=key):
+                    slot = "riichi" if key == "riichi" else "single"
+                    offsets = {((6, 1), "skip"): refs["skip"], ((6, 1), slot): refs[key]}
+                    self.assertEqual(brush.moving_action(frame, warm=True), key)
+                    if key == "riichi":
+                        self.assertIsNone(brush.moving_action(frame, warm=False))
+                    offsets[(8, 1), "skip"] = refs["skip"]
+                    offsets[(8, 1), "single"] = refs["chi" if key != "chi" else "pon"]
+                    self.assertIsNone(brush.moving_action(frame, warm=True))
+                    offsets = {((6, 1), "skip"): refs["skip"], ((7, 1), slot): refs[key]}
+                    self.assertIsNone(brush.moving_action(frame, warm=True))
+                    half = refs[key].copy()
+                    half[1] = 0
+                    offsets[(6, 1), slot] = half
+                    self.assertIsNone(brush.moving_action(frame, warm=True))
+
+    def test_moving_action_keeps_secondary_buttons_and_unknown_guard(self):
+        frame = blank()
+        put(frame, "跳過", 627, 415, 28)
+        put(frame, "碰", 346, 414, 28)
+        with patch.object(buttons.brush_text, "moving_action", return_value="kan") as detect:
+            buttons.buttons(frame, include_pon=True)
+            detect.assert_not_called()
+            check = buttons.AvatarCheck()
+            self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+            buttons.buttons(frame)
+            detect.assert_not_called()
+            opts = buttons.buttons(frame, include_pon=True)
+            self.assertEqual(opts, {"skip": (620, 414), "kan": (483, 414), "pon": (346, 414)})
+            put(frame, "未知", 209, 414, 28)
+            self.assertIn("uncertain", buttons.buttons(frame, include_pon=True))
+            put(frame, "榮和", 209, 414, 28)
+            self.assertIn("win", buttons.buttons(frame, include_pon=True))
+
     def test_raised_exchange_tiles_cannot_replace_avatar(self):
         check = buttons.AvatarCheck()
         self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
