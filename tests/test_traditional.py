@@ -80,6 +80,15 @@ class Traditional(TestCase):
         put(a, "未知", 209, 414, 28)
         self.assertFalse(buttons.safe_to_skip(buttons.buttons(a, include_pon=True)))
 
+    def test_second_chi_requires_two_clear_inner_readings(self):
+        crop = blank()[:50, :100].copy()
+        for active, second, expected in (
+            (True, ("吃", .93), "chi"), (False, ("吃", .97), None),
+            (True, ("和", .98), None), (True, ("吃", .89), None),
+        ):
+            with patch("end_text._read", side_effect=[[("吃菜", .76)], [("吃", .95), second]]):
+                self.assertEqual(buttons._word(crop, beside_pon=active), expected)
+
     def test_blue_pon_requires_consistent_red_channel_readings(self):
         crop = blank()[:50, :100].copy()
         stamp(crop, "pon", 25, 6)

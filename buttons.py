@@ -196,12 +196,14 @@ def _glyphs(crop, cutoff=178):
             and abs(y + h/2 - crop.shape[0]/2) <= 11 and cv2.countNonZero(ink) >= 55)
 
 
-def _word(crop):
+def _word(crop, *, beside_pon=False):
     from end_text import _read as recognize
 
     text, confidence = next(iter(recognize([crop])))
-    # 指针靠近按钮边缘时会被当成冒号，须在两个内框独立读清同一个字。
-    if text in ("吃：", "吃:", "碰：", "碰:"):
+    # 指针可能被读成冒号。书法体「碰」左侧的「吃」还可能带上右边装饰，
+    # 两个内框都重新读清单字才采用，不能直接截掉识别结果的尾字。
+    if text in ("吃：", "吃:", "碰：", "碰:") or (
+            beside_pon and len(text) == 2 and text.startswith("吃")):
         reads = list(recognize([crop[:, 14:-14], crop[2:-2, 18:-18]]))
         if len(reads) == 2 and all(word == text[0] and conf >= .92 for word, conf in reads):
             return "chi" if text[0] == "吃" else "pon"
@@ -344,7 +346,8 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
             # 繁体固定槽位按文字中心重取一遍，避免竖直方向少一行。
             if brush:
                 crop = a[389:439, cx-50:cx+50]
-            name = _word(crop) or "uncertain"
+            beside_pon = (brush and index == 2 and "pon" in result and avatar_check.get() is not None)
+            name = _word(crop, beside_pon=beside_pon) or "uncertain"
             if (include_pon and index == 3 and name == "uncertain"
                     and abs(cx-209) <= 5 and abs(y-414) <= 5
                     and len(result) > 1 and result.keys() <= {"skip", "chi", "pon", "kan", "riichi"}):
