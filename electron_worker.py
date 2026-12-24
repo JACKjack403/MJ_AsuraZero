@@ -80,8 +80,8 @@ class Bridge:
         if stop.is_set():
             raise ManualStop("已停止操作")
 
-    def capture(self, *, waiting=False):
-        return rpc("capture", waiting=waiting)
+    def capture(self, *, waiting=False, matching=False):
+        return rpc("capture", waiting=waiting, matching=matching)
 
     def reload(self, **_kwargs):
         raise Halt("连接没有恢复，请手动检查后重新启动")

@@ -94,19 +94,26 @@ class Surface{
       this.engine.emit('log','已将游戏视口从 '+before.join(' × ')+' 校准为 1152 × 720')
   }
   async nextPaint(stage){
-    // 只在一次点击的各阶段等待网页绘制，不在待机时轮询。
-    const delay=await this.wc.executeJavaScriptInIsolatedWorld(1005,[{code:`new Promise(resolve=>{
+    // 渲染线程卡住时，页内计时器也可能不走。主进程限时，迟到回调不得放行。
+    const start=performance.now()
+    const delay=await this.waitImage('paint',()=>this.wc.executeJavaScriptInIsolatedWorld(1005,[{code:`new Promise(resolve=>{
       const t=performance.now()
       const timer=setTimeout(()=>resolve(-1),280)
       requestAnimationFrame(()=>requestAnimationFrame(()=>{
         clearTimeout(timer)
         resolve(Math.round(performance.now()-t))
       }))
-    })`}])
+    })`}]),280)
     this.check()
-    if(delay<0){
-      this.log('paint_timeout',{stage})
-      throw Error('隐藏后游戏画面未及时刷新，已撤销本次操作')
+    if(delay===null||delay<0){
+      this.lastFrame=0
+      if(!this.run.paint){
+        this.run.paint={start,stage}
+        this.log('paint_timeout',{stage})
+        this.engine.emit('log','画面刷新延迟，等待新画面重新识别。')
+      }
+      // down 已送达时让原流程及时松开一次。只有取图可以重试，绝不重发输入。
+      return -1
     }
     return delay
   }
@@ -124,9 +131,11 @@ class Surface{
   async capture(waiting=false){
     this.check()
     if(this.dirty||this.win.getContentSize().join('x')!==this.lastSize)await this.align()
-    if(this.moved){
+    if(this.moved||this.run?.paint){
       this.moved=false
-      this.hoverMs=await this.nextPaint('move')
+      this.hoverMs=await this.nextPaint(this.run.paint?'retry':'move')
+      if(this.hoverMs<0)return null
+      if(this.run.paint)waiting=true
     }
     for(let i=0;i<3;i++){
       let img
@@ -191,6 +200,7 @@ class Surface{
       if(!exact(viewport))reasons.push('viewport')
       if(this.dirty||content.join('x')!==this.lastSize)reasons.push('resize')
       if(this.moved)reasons.push('move')
+      if(r.paint)reasons.push('paint')
       if(age>950)reasons.push('stale')
       if(reasons.length){
         // 只允许未按下的结算操作撤回。视口或焦点异常仍立即停止。

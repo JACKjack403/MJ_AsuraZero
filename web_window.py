@@ -214,13 +214,26 @@ class WebWindow:
         self.check()
 
     def frame(self, *, waiting=False):
+        while True:
+            frame = self._read_frame(waiting)
+            if frame is not None:
+                return frame
+            # 超过采样间隔再取图，避免未重采样的旧画面进入点击复核。
+            self._wait(.75)
+
+    def _read_frame(self, waiting):
         from playwright.sync_api import TimeoutError as CaptureTimeout
 
         self.check()
         if self.pointer:
             self.pointer.show(self.pos)
         try:
-            raw = self.browser.capture(waiting=True) if waiting and self.electron else self.browser.capture()
+            if waiting and self.electron:
+                matching = self.match is not None and (
+                    self.match.awaiting_next or getattr(self.match, "matching_at", None) is not None)
+                raw = self.browser.capture(waiting=True, matching=matching)
+            else:
+                raw = self.browser.capture()
         except CaptureTimeout as exc:
             self.check()
             raise Interrupted("网页截图超时") from exc
@@ -246,6 +259,14 @@ class WebWindow:
                 self.changed = now
                 self.last = patch.copy()
             elif now - self.changed > 15 and (self.match is None or self.match.on_table(a)):
+                # 双帧恢复后网络画面仍可能静止。局内先只读重试，避免触发网页重载。
+                # 匹配和同桌等待仍由外层的 180 秒期限控制。
+                if (self.electron and not waiting and self.match is not None
+                        and self.match.seen and self.match.playing and not self.match.ended
+                        and not self.match.awaiting_next and getattr(self.match, "matching_at", None) is None):
+                    if now - self.changed >= 30:
+                        raise Halt("游戏画面连续 30 秒未更新，已交还手动操作")
+                    return None
                 raise Interrupted("网页画面长时间未更新")
             self.bad_frames = self.bad_frames + 1 if patch.max() < 15 else 0
             if self.bad_frames >= 3:
