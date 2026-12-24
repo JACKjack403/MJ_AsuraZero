@@ -16,7 +16,7 @@ import runner
 from buttons import warmup
 from strategy import LEVELS
 from web_session import VIEW, light_worker
-from window import Halt, ManualStop
+from window import Halt, Interrupted, ManualStop
 
 
 def send(op, **data):
@@ -39,6 +39,8 @@ def read_reply():
 def rpc(op, **data):
     send(op, **data)
     reply = read_reply()
+    if op == "capture" and data.get("waiting") and reply == b"RETRY_FRAME\n":
+        raise Interrupted("等待期间截图暂未返回")
     if op == "capture" and reply == b"BGRA\n":
         size = VIEW[0]*VIEW[1]*4
         block = channel.read(size)
@@ -78,8 +80,8 @@ class Bridge:
         if stop.is_set():
             raise ManualStop("已停止操作")
 
-    def capture(self):
-        return rpc("capture")
+    def capture(self, *, waiting=False):
+        return rpc("capture", waiting=waiting)
 
     def reload(self, **_kwargs):
         raise Halt("连接没有恢复，请手动检查后重新启动")

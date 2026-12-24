@@ -213,14 +213,14 @@ class WebWindow:
             self.stop.wait(seconds)
         self.check()
 
-    def frame(self):
+    def frame(self, *, waiting=False):
         from playwright.sync_api import TimeoutError as CaptureTimeout
 
         self.check()
         if self.pointer:
             self.pointer.show(self.pos)
         try:
-            raw = self.browser.capture()
+            raw = self.browser.capture(waiting=True) if waiting and self.electron else self.browser.capture()
         except CaptureTimeout as exc:
             self.check()
             raise Interrupted("网页截图超时") from exc
