@@ -811,7 +811,10 @@ class Match(Session):
             row = (slice(y - 16, y + 17), span)
             change = cv2.absdiff(fresh[row], latest[row])
             if cv2.blur(change, (52, 20)).max() > 42:
-                return
+                if getattr(self.w, "electron", False) is not True or not end_text.rank_effect_only(
+                    fresh, latest, target
+                ):
+                    return
             fresh = latest
         else:
             current = end_text.button(fresh)

@@ -72,6 +72,53 @@ class SettlementRecheck(TestCase):
         self.mouse.down.assert_not_called()
         self.mouse.up.assert_not_called()
 
+    def test_rank_effects_can_reach_the_middle_of_the_button_row(self):
+        for word, x in (("确认", 833), (end_text.REPLAY, 699)):
+            with self.subTest(word=word):
+                self.target = (x, 497)
+                self.ok = (word, self.target)
+                before = blank() + 180
+                after = before.copy()
+                after[430:551, 458:604] = 62
+                self.win.frame.side_effect = [before, after]
+                with patch("end_text.button", return_value=self.ok):
+                    self.assertTrue(self.click())
+        self.assertEqual(self.mouse.down.call_count, 2)
+        self.assertEqual(self.mouse.up.call_count, 2)
+
+    def test_rank_effects_cannot_hide_a_new_choice(self):
+        for x in (535, 699):
+            with self.subTest(x=x):
+                before = blank() + 180
+                after = before.copy()
+                after[430:551, 458:604] = 62
+                after[478:514, x-58:x+58] = (202, 116, 52)
+                self.win.frame.side_effect = [before, after]
+                with patch("end_text.button", return_value=self.ok):
+                    self.assertFalse(self.click())
+        self.mouse.down.assert_not_called()
+
+    def test_other_result_layout_still_checks_the_full_row(self):
+        self.target = (768, 445)
+        self.ok = ("确认", self.target)
+        before = blank() + 180
+        after = before.copy()
+        after[:, 458:515] = 62
+        self.win.frame.side_effect = [before, after]
+        with patch("end_text.button", return_value=self.ok):
+            self.assertFalse(self.click())
+        self.mouse.down.assert_not_called()
+
+    def test_new_option_merged_with_bright_effect_still_vetoes_press(self):
+        before = blank() + 180
+        before[393:551, 460:495] = (255, 175, 62)
+        after = before.copy()
+        after[478:514, 468:588] = (255, 175, 62)
+        self.win.frame.side_effect = [before, after]
+        with patch("end_text.button", return_value=self.ok):
+            self.assertFalse(self.click())
+        self.mouse.down.assert_not_called()
+
     def test_new_dialog_or_changed_mapping_must_cancel(self):
         before, after = blank() + 180, blank() + 180
         self.win.frame.side_effect = [before, after]

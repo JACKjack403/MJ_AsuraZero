@@ -122,7 +122,7 @@ def _button_boxes(frame, top=390, *, include_wide=False):
         (contours, _) = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             (x, y, w, h) = cv2.boundingRect(contour)
-            # 宽按钮只用于否决奖励页点击，不放宽其他页面的可点击目标。
+            # 宽按钮只用于否决点击，不放宽可点击目标。
             wide = include_wide and 216 < w <= 400 and 2.15 <= w / h <= 10
             if not (23 <= h <= 62 and (wide or (76 <= w <= 216 and 2.15 <= w / h <= 5.9))):
                 continue
@@ -468,6 +468,37 @@ def _progress_target(frame, rows):
         return PROGRESS_BLANK, (550, 455)
 
 
+def rank_effect_only(before, latest, target):
+    """仅在 Electron 标准结算底行区分左侧特效与选项变化。"""
+    word, (x, y) = target
+    if abs(y - 496) > 16 or not (
+        (word in NEXT and abs(x - 834) <= 16) or (word == REPLAY and abs(x - 699) <= 16)
+    ):
+        return False
+
+    def changed(left, right):
+        row = np.s_[y-28:y+29, left:right]
+        return cv2.blur(cv2.absdiff(before[row], latest[row]), (12, 8)).max() > 24
+
+    # 两个按钮约宽 120，左边的续局按钮即使尚未出现也必须保护。
+    if changed(620, None):
+        return False
+    for (cx, cy), _ in _button_boxes(latest, include_wide=True):
+        if x-375 <= cx < 620 and abs(cy-y) < 28 and lit(latest, (cx, cy)):
+            if changed(cx-46, cx+47):
+                return False
+
+    # 新选项与亮色特效粘连时，轮廓可能不闭合。按按钮高度找同时新增的上下长边。
+    def horizontal_edges(frame):
+        band = frame[y-47:y+49, x-375:620]
+        edge = cv2.absdiff(band[:-3], band[3:]).max(axis=2) > 32
+        return cv2.boxFilter(edge.astype(np.uint8), -1, (65, 1), normalize=False,
+                             borderType=cv2.BORDER_CONSTANT)
+
+    added = cv2.subtract(horizontal_edges(latest), horizontal_edges(before)) >= 48
+    return not any((added[:-h] & added[h:]).any() for h in range(23, 63))
+
+
 class ResultCheck:
     """只在一次点击的两道复核之间共用同一帧的结算识字结果。"""
 
@@ -506,7 +537,8 @@ class ResultCheck:
             # 只忽略远离按钮的角色动画。同排新出现的续局按钮必须交还完整识别。
             row = np.s_[y-28:y+29, max(0, x-375):x+376]
             if cv2.blur(cv2.absdiff(self.frame[row], latest[row]), (12, 8)).max() > 24:
-                return False
+                if not rank_effect_only(self.frame, latest, self.result):
+                    return False
             if not lit(latest, (x, y)):
                 return False
         glyph = np.s_[y-13:y+14, x-46:x+47]
