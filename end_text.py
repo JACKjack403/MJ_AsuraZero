@@ -371,13 +371,28 @@ def _reward_title(frame, top):
         return True
     label = area[18:66, 28:190]
     titles = ("获得奖励", "获得物品", "获得道具", "获得礼物", "獲得獎勵")
-    return any(conf >= .88 and word in titles
-               for word, conf in _read([label, cv2.cvtColor(label[:, :, 0], cv2.COLOR_GRAY2BGR)]))
+    if any(conf >= .88 and word in titles
+           for word, conf in _read([label, cv2.cvtColor(label[:, :, 0], cv2.COLOR_GRAY2BGR)])):
+        return True
+    # 网页繁体「獲」与整行模板差异大，OCR 字表又缺「獎勵」。仅在双横线
+    # 已确认时，分别核对标题右半字形和左半文字。左半留 4 像素缩放余量。
+    suffix = blue[14:70, 98:196]
+    if not any(cv2.matchTemplate(suffix, ref[:, ref.shape[1] // 2:], cv2.TM_CCOEFF_NORMED).max() > .75
+               for ref in _reward_titles()):
+        return False
+    prefix = label[:, :85]
+    return any(word == "获得" and conf >= .90
+               for word, conf in _read([prefix, cv2.cvtColor(prefix[:, :, 0], cv2.COLOR_GRAY2BGR)]))
 
 
 def reward(frame):
     """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
-    if any(lit(frame, p) for p, _ in _button_boxes(frame, 325, include_wide=True)):
+    top = _reward_border(frame, 180)
+    bottom = _reward_border(frame, 373) if top is not None else None
+    banner = bottom is not None and 165 <= bottom - top <= 225 and _reward_title(frame, top)
+    # 全宽浮层从上边线下方检查完整按钮轮廓。从 y=325 截断过曝立绘会造出矩形。
+    start = top + 12 if banner else 325
+    if any(lit(frame, p) for p, _ in _button_boxes(frame, start, include_wide=True)):
         return None
     rows = labels(frame[36:550, 130:788], wide=True)
     heading = hint = False
@@ -399,13 +414,13 @@ def reward(frame):
         hint |= y > 280 and bool(_TAP.fullmatch(word))
     # 全宽奖励浮层可能完全没有平整的暗区。核对标题、两条横线及前景按钮后，
     # 使用底部提示区的共同中心，避免边缘亮度造成一像素抖动而复核失败。
-    top = _reward_border(frame, 180)
-    if top is not None:
-        bottom = _reward_border(frame, 373)
-        if bottom is not None and 165 <= bottom - top <= 225 and _reward_title(frame, top):
-            if _dialog_outline(frame) or any(lit(frame, p) for p, _ in _button_boxes(frame, top + 12, include_wide=True)):
-                return None
-            return (REWARD, (459, 426))
+    if banner:
+        # 按钮与背景粘连时轮廓可能不完整，落点被蓝色或金色按钮主体覆盖也不点。
+        hue, saturation, value = cv2.split(cv2.cvtColor(frame[414:439, 416:503], cv2.COLOR_BGR2HSV))
+        button = ((96 <= hue) & (hue <= 123)) | ((12 <= hue) & (hue <= 36))
+        if _dialog_outline(frame) or (button & (saturation >= 90) & (value > 152)).mean() > .6:
+            return None
+        return (REWARD, (459, 426))
     if not (heading or hint):
         return None
     # 避开手牌、物品图标、右下角的结算按钮以及两侧的开关。

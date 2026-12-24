@@ -68,6 +68,39 @@ class SyntheticSettlement(TestCase):
         cv2.rectangle(a, (245, 202), (680, 354), (123, 170, 236), 3)
         self.assertIsNone(end_text.notice(a))
 
+    def test_web_reward_needs_both_title_halves_and_clear_foreground(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        # 繁体首字与简体模板不同，整行 OCR 又缺「獎勵」。仅右半保留真实笔画。
+        a[119:160, 459:537] = load(BASE / "samples" / "reward_title.png")[:, 78:]
+
+        def read(parts):
+            return [("获得", .99) if part.shape[1] < 100 else ("获得与", .72) for part in parts]
+
+        with patch("end_text.labels", return_value=[]), patch("end_text._read", side_effect=read):
+            self.assertEqual(end_text.notice(a), (end_text.REWARD, (459, 426)))
+            for start, end in ((119, 160), (178, 180), (372, 374)):
+                b = a.copy()
+                b[start:end] = 160
+                self.assertIsNone(end_text.notice(b))
+        with patch("end_text.labels", return_value=[]):
+            for prefix in (("领取", .99), ("获得", .65)):
+                with patch("end_text._read", return_value=[prefix, prefix]):
+                    self.assertIsNone(end_text.notice(a))
+
+    def test_reward_checks_full_contours_and_button_fill_at_landing(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        a[119:160, 381:537] = load(BASE / "samples" / "reward_title.png")
+        # 过曝背景只在从 y=325 截取后才像一个宽按钮。
+        a[235:370, 120:400] = 245
+        with patch("end_text.labels", return_value=[]):
+            self.assertEqual(end_text.notice(a), (end_text.REWARD, (459, 426)))
+            for color in ((245, 125, 35), (77, 210, 255)):
+                b = a.copy()
+                b[396:468, 340:579] = color  # 模拟按钮粘连背景，超出常规轮廓高度
+                self.assertIsNone(end_text.notice(b))
+
 
 @skipUnless(DATA.is_dir(), "缺少本地 3.4 结算回归素材")
 class Settlement34(TestCase):
