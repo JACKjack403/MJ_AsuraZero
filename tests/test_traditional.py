@@ -17,8 +17,9 @@ import end_text
 import rematch
 import vision
 from series import Match
+from strategy import LEVELS, SOUL_LEVELS
 from tools.check_web import notification, stamp
-from web_window import WebWindow
+from web_window import WebWindow, allowed
 from window import Interrupted
 from test_turn_safety import board
 
@@ -78,6 +79,15 @@ class Traditional(TestCase):
         self.assertEqual(set(buttons.buttons(a, include_pon=True)), {"skip", "chi"})
         put(a, "未知", 209, 414, 28)
         self.assertFalse(buttons.safe_to_skip(buttons.buttons(a, include_pon=True)))
+
+    def test_second_chi_requires_two_clear_inner_readings(self):
+        crop = blank()[:50, :100].copy()
+        for active, second, expected in (
+            (True, ("吃", .93), "chi"), (False, ("吃", .97), None),
+            (True, ("和", .98), None), (True, ("吃", .89), None),
+        ):
+            with patch("end_text._read", side_effect=[[("吃菜", .76)], [("吃", .95), second]]):
+                self.assertEqual(buttons._word(crop, beside_pon=active), expected)
 
     def test_blue_pon_requires_consistent_red_channel_readings(self):
         crop = blank()[:50, :100].copy()
@@ -149,6 +159,70 @@ class Progress(TestCase):
         key = patch("web_window.emergency", return_value=False)
         key.start()
         self.addCleanup(key.stop)
+
+    def test_call_avatar_is_table_local_and_only_for_soul_and_daguo(self):
+        base = board()
+        base[397:402, 200:214] = base[426:431, 204:222] = base[411:414, 205:213] = 230
+        frame = base.copy()
+        put(frame, "跳過", 620, 414, 28)
+        put(frame, "吃", 483, 414, 28)
+
+        def replay(*_):
+            def read():
+                return buttons.buttons(frame, include_pon=True)
+
+            self.assertEqual(set(read()), {"skip", "chi", "uncertain"})
+            self.m.advance(base, 1, 0)
+            self.assertIn("uncertain", read())
+            self.m.advance(base, 2, 1)
+            opts = read()
+            active = self.m.level in SOUL_LEVELS
+            self.assertEqual("uncertain" not in opts, active)
+            self.assertEqual(allowed(self.m, frame, opts["skip"]), active)
+
+        with patch("series.Observer"), patch("main.Session.step"), patch.object(
+                self.m, "_run_game", side_effect=replay):
+            for level in LEVELS:
+                with self.subTest(level=level):
+                    self.m.level = level
+                    self.m.run_game(1, 1, self.stop)
+                    self.assertIsNone(buttons.avatar_check.get())
+
+    def test_riichi_ignores_only_the_unchanged_avatar(self):
+        base = blank()
+        base[397:402, 200:214] = base[426:431, 204:222] = base[411:414, 205:213] = 230
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        frame = base.copy()
+        put(frame, "跳過", 620, 414, 28)
+        put(frame, "立直", 483, 414, 28)
+        self.assertIn("uncertain", buttons.buttons(frame, include_pon=True))
+        check.observe(base)
+        check.observe(base.copy())
+        self.assertEqual(set(buttons.buttons(frame, include_pon=True)), {"skip", "riichi"})
+        put(frame, "未知", 346, 414, 28)
+        self.assertIn("uncertain", buttons.buttons(frame, include_pon=True))
+        put(frame, "榮和", 209, 414, 28)
+        self.assertIn("win", buttons.buttons(frame, include_pon=True))
+
+    def test_third_button_and_fade_in_still_block_skip(self):
+        base = blank()
+        base[397:402, 200:214] = base[426:431, 204:222] = base[411:414, 205:213] = 230
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        check.observe(base)
+        check.observe(base.copy())
+        for word, expected in (("", None), ("未知", "uncertain"), ("榮和", "win")):
+            frame = base.copy()
+            if word:
+                put(frame, word, 209, 414, 28)
+                check.observe(frame)
+            for x, label in ((620, "跳過"), (483, "碰"), (346, "槓")):
+                put(frame, label, x, 414, 28)
+            check.observe(frame)
+            opts = buttons.buttons(frame, include_pon=True)
+            self.assertEqual(set(opts), {"skip", "pon", "kan"} | ({expected} if expected else set()))
+            self.assertEqual(buttons.safe_to_skip(opts), not word)
 
     def test_last_game_waits_for_progress_then_confirms_once(self):
         page = result()

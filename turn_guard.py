@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 
 import vision
@@ -11,6 +12,23 @@ from buttons import buttons
 from discard_priority import reader
 from faces import crops
 from handlayout import bright_tiles, hover_center, layout, tile_height
+
+
+def reread_blocked(frame, xs, labels, forbidden):
+    """只重读吃碰后被食替规则压暗的未知牌，不能凭计划补牌。"""
+    if not forbidden or "?" not in labels or len(xs) != len(labels):
+        return labels
+    result = list(labels)
+    for i, (x, label) in enumerate(zip(xs, labels)):
+        if label != "?":
+            continue
+        piece, = crops(frame, [x])
+        white = np.percentile(piece[5:-5, 3:-3].min(axis=2), 80)
+        if 95 <= white <= 165:
+            name, = reader().read([cv2.convertScaleAbs(piece, alpha=220/white)])
+            if tiles._IDS.get(name) in forbidden:
+                result[i] = name
+    return tuple(result)
 
 
 def readable(hand, size, *, unknown=0):
@@ -74,6 +92,7 @@ class Discard:
     hand: tuple
     pick: int
     riichi: bool = False
+    forbidden: tuple = ()
 
     @property
     def tile(self):
@@ -129,6 +148,10 @@ class Discard:
         fresh = reader().read(crops(a, xs))
         if len(fresh) != len(xs):
             return "手牌张数与牌位不符", False
+        if self.forbidden:
+            if tiles._IDS.get(self.tile) in self.forbidden:
+                return "目标为食替禁打牌", False
+            fresh = reread_blocked(a, xs, fresh, self.forbidden)
         current = fresh[self.xs.index(self.pick)]
         if detail is not None:
             detail["reads"][lift] = current

@@ -14,7 +14,7 @@ import vision
 import play_read as view
 from buttons import safe_to_skip
 from discard_priority import _merge_reads
-from turn_guard import readable
+from turn_guard import readable, reread_blocked
 
 
 class Tactics(RoundState):
@@ -324,6 +324,11 @@ class Tactics(RoundState):
         self.clear_prompt()
         s.log("call", (plan.kind, p.last[:2], plan.meld))
 
+    @property
+    def discard_forbidden(self):
+        """只在魂天和大果已确认吃碰后的本巡复读暗牌。"""
+        return self.blocked if self.level in strategy.SOUL_LEVELS and self.after_pon else ()
+
     def _meld_hand(self, frame, xs):
         labels = view.hand(frame, xs, verify=True)
         if "?" in labels and self.position is not None:
@@ -336,6 +341,8 @@ class Tactics(RoundState):
     def _confirm_rest(self, frame, xs, call):
         # 两帧只互补缺字。不能用计划里的牌替换识别结果，也不能跨鸣牌、跨位置拼接。
         fresh = self._meld_hand(frame, xs)
+        if self.level in strategy.SOUL_LEVELS and self.pending_call:
+            fresh = reread_blocked(frame, xs, fresh, call.forbidden)
         labels = fresh
         if self.call_read:
             previous, centers, old = self.call_read
@@ -427,7 +434,8 @@ class Tactics(RoundState):
                 self.partial, self.partial_xs = self.hand, self.xs
                 self.hand = self.xs = ()
                 self.decision = None
-            hand = view.hand(frame, xs, indicators=self.position.indicators if self.position else ())
+            hand = view.hand(frame, xs, indicators=self.position.indicators if self.position else (),
+                             forbidden=self.discard_forbidden)
             if self.rest_image:
                 if self.rest_image.aligned(xs, hand, draw=True):
                     hand = self.rest_image.restore(frame, xs, hand, draw=True)

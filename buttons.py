@@ -4,6 +4,7 @@
 实拍文字模板优先。未采到模板时，尝试以系统字体识别，低置信度不返回。
 """
 
+from contextvars import ContextVar
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -195,12 +196,14 @@ def _glyphs(crop, cutoff=178):
             and abs(y + h/2 - crop.shape[0]/2) <= 11 and cv2.countNonZero(ink) >= 55)
 
 
-def _word(crop):
+def _word(crop, *, beside_pon=False):
     from end_text import _read as recognize
 
     text, confidence = next(iter(recognize([crop])))
-    # 指针靠近按钮边缘时会被当成冒号，须在两个内框独立读清同一个字。
-    if text in ("吃：", "吃:", "碰：", "碰:"):
+    # 指针可能被读成冒号。书法体「碰」左侧的「吃」还可能带上右边装饰，
+    # 两个内框都重新读清单字才采用，不能直接截掉识别结果的尾字。
+    if text in ("吃：", "吃:", "碰：", "碰:") or (
+            beside_pon and len(text) == 2 and text.startswith("吃")):
         reads = list(recognize([crop[:, 14:-14], crop[2:-2, 18:-18]]))
         if len(reads) == 2 and all(word == text[0] and conf >= .92 for word, conf in reads):
             return "chi" if text[0] == "吃" else "pon"
@@ -245,6 +248,54 @@ def safe_to_skip(opts):
     # “跳过”独自可见时，不能由缺字推断没有和牌。
     return ("skip" in opts and not {"win", "uncertain"}.intersection(opts)
             and bool({"chi", "pon", "kan", "riichi"}.intersection(opts)))
+
+
+# 初读、策略复核及按下前复核均经过 buttons。参考图只在本桌的执行上下文中共享。
+avatar_check = ContextVar("avatar_check", default=None)
+
+
+class AvatarCheck:
+    def __init__(self):
+        self.reference = self.candidate = None
+
+    def observe(self, frame, *, exchanging=False):
+        # 已有参照只允许在换牌阶段更新，避免把先于「跳过」出现的按钮学成头像。
+        previous, self.candidate = self.candidate, None
+        if self.reference is not None and (not exchanging or self.unchanged(frame)):
+            return
+        if cv2.countNonZero(cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
+            return
+        for x in (483, 346):
+            slot = frame[389:439, x-50:x+50]
+            if _glyphs(slot, 121) or _glyphs(slot):
+                return
+        if buttons(frame, include_pon=True):
+            return
+        # 中途接入时只接受空白或零碎亮点。第三格单独出现时 buttons 可能返回空。
+        if not exchanging:
+            slot = frame[389:439, 159:259]
+            if _warm_button(slot):
+                return
+            for cutoff in (121, 178):
+                stats = cv2.connectedComponentsWithStats(_ink(slot, cutoff))[2][1:]
+                if len(stats) > 4 or any(h > 8 for h in stats[:, cv2.CC_STAT_HEIGHT]):
+                    return
+        self.candidate = self._gray(frame)
+        if previous is not None and self._same(previous, self.candidate):
+            self.reference = self.candidate
+
+    @staticmethod
+    def _gray(frame):
+        return cv2.cvtColor(frame[389:439, 159:259], cv2.COLOR_BGR2GRAY)
+
+    def unchanged(self, frame):
+        return self.reference is not None and self._same(self.reference, self._gray(frame))
+
+    @staticmethod
+    def _same(before, current):
+        diff = cv2.absdiff(before, current)
+        # 允许压缩噪声，局部新增笔画也必须否决，避免吞掉淡入的和牌按钮。
+        return cv2.mean(diff)[0] <= 3 and cv2.norm(diff, cv2.NORM_INF) <= 16
 
 
 def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
@@ -303,7 +354,14 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
             # 繁体固定槽位按文字中心重取一遍，避免竖直方向少一行。
             if brush:
                 crop = a[389:439, cx-50:cx+50]
-            name = _word(crop) or "uncertain"
+            beside_pon = (brush and index == 2 and "pon" in result and avatar_check.get() is not None)
+            name = _word(crop, beside_pon=beside_pon) or "uncertain"
+            if (include_pon and index == 3 and name == "uncertain"
+                    and abs(cx-209) <= 5 and abs(y-414) <= 5
+                    and len(result) > 1 and result.keys() <= {"skip", "chi", "pon", "kan", "riichi"}):
+                check = avatar_check.get()
+                if check is not None and check.unchanged(a):
+                    continue
             # 最左格与头像重叠。中间格为空、两种阈值下都只有昵称的小碎笔时排除。
             if (index == 3 and name == "uncertain" and not _glyphs(crop, 121)
                     and not any(abs(px - (cx + 137)) <= 6 for px, _ in result.values())):

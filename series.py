@@ -8,13 +8,13 @@ import cv2
 import end_text
 import rematch
 import vision as v
-from buttons import buttons
+from buttons import AvatarCheck, avatar_check, buttons
 from discard_recovery import DiscardRecovery
 from handlayout import layout
 from main import Session
 from play_state import RoomState
 from river_log import Observer
-from strategy import ORIGINAL
+from strategy import ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
 from play_read import lit_opponent
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
@@ -61,6 +61,7 @@ class Match(Session):
         self.progress_at = 0
         self.scene = None
         self.motion_count = 0
+        self.win_hint_until = -1
         self.effect_at = None
         self.recheck_table = False
         self.animation_since = None
@@ -160,6 +161,9 @@ class Match(Session):
     def start_animation(self, t):
         if self.animation_since is None:
             self.animation_since = t
+            # 演出重置本巡。仅给提醒保留已识别的自摸，不复用动作和牌位。
+            if self.level in SOUL_LEVELS and self.auto_win_at is not None:
+                self.win_hint_until = self.auto_win_at + 7
             self.drop_actions()
             self.log("animation_wait")
             self.emit("status", "画面正在切换，等待牌桌或结算")
@@ -379,7 +383,7 @@ class Match(Session):
         # 在处理本帧后判断，避免刚完成动作时仍弹出旧提醒。
         if self.auto_win_at is not None:
             self.own_at = self.unread_since = None
-            if t - self.auto_win_at >= 6:
+            if self.open_win_until is None and t - self.auto_win_at >= 6:
                 self.need_help("已识别门清自摸，等待自动和牌超过 6 秒，请检查牌桌。")
             else:
                 self.clear_help(t)
@@ -433,6 +437,13 @@ class Match(Session):
 
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
+        if (t < self.win_hint_until and not self.short_turn.clock_seen
+                and not (self.sent_discard or self.meld_pending or self.declared or self.exchange_active)
+                and v.own(a) and not layout(a) and not buttons(a, include_pon=True)):
+            # 摊牌后计分时回合灯可能短暂亮起，没有可出的手牌。
+            self.own_at = self.unread_since = None
+            self.clear_help(t)
+            return True
         if self.auto_win_at is not None:
             self.unread_since = None
             return False
@@ -614,6 +625,9 @@ class Match(Session):
                 # 只有标题，先保留当前小局。下一帧仍在换牌再清空牌河和操作回执。
                 self.exchange_candidate = t
                 return
+            check = avatar_check.get()
+            if check is not None:
+                check.observe(a, exchanging=exchanging)
             self.identity.remember(a)
             if not self.room.kind and t >= self.room.next_check:
                 if self.room.observe(v.room_kind(a), t):
@@ -631,6 +645,7 @@ class Match(Session):
                 self.begin_exchange(t)
                 self.unread_since = None
                 self.effect_at = None
+                self.win_hint_until = -1
                 # 中途接入时换牌可能已由用户提交。提示消失后仍要能进入打牌状态。
                 if not self.playing:
                     self.resume_after = t + 0.45
@@ -836,9 +851,11 @@ class Match(Session):
     def run_game(self, position, target, stop):
         observer = Observer(self.folder, self.emit)
         observer.connect(self.tactics)
+        token = avatar_check.set(AvatarCheck() if self.level in SOUL_LEVELS else None)
         try:
             return self._run_game(position, target, stop, observer)
         finally:
+            avatar_check.reset(token)
             observer.close()
 
     def _run_game(self, position, target, stop, observer):

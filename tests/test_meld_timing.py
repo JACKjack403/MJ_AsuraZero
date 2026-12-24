@@ -3,7 +3,9 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from calls_ai import Call
+from calls_ai import Call, CallPlan
+from turn_guard import Discard, reread_blocked
+import strategy
 from countdown import Countdown, Reading
 from handlayout import DRAWS
 from short_turn import ShortTurn
@@ -52,6 +54,30 @@ class MeldTiming(TestCase):
                     self.assertFalse(s.urgent or s.short_turn.reported)
                     self.assertEqual(s.sent_discard.tile, "6s")
                     self.assertEqual(len(self.pressed), 1)
+
+    def test_chi_dark_forbidden_fives_are_read_but_never_discarded(self):
+        rest = tuple("0m 5m 7m 9m 2p 2p 3p 4p 8s 8s 8s".split())
+        call = Call("chi", ("3m", "4m", "2m"), rest, (1, 4), CallPlan("2p", 0, (7,), 4))
+        a = lit(board(rest))
+        a[469:540, XS[0]-22:XS[1]+23] = a[469:540, XS[0]-22:XS[1]+23] * .60
+        for level in strategy.SOUL_LEVELS:
+            s = self.session(level)
+            s.tactics.pending_call = call
+            s.tactics.call_sent_at = s.zero
+            self.step(s, a, 1.2, clock=Reading(4, 20))
+            self.assertEqual(s.sent_discard.hand, rest)
+            self.assertEqual(s.sent_discard.tile, "2p")
+            self.assertTrue(s.sent_discard.matches(a, strict=True))
+            for x in s.sent_discard.xs[:2]:
+                plan = Discard(s.sent_discard.xs, rest, x, forbidden=call.forbidden)
+                self.assertFalse(plan.matches(a))
+
+    def test_dark_retry_rejects_non_forbidden_or_missing_ink(self):
+        a = lit(board(REST))
+        a[469:540, XS[0]-22:XS[0]+23] = a[469:540, XS[0]-22:XS[0]+23] * .60
+        self.assertEqual(reread_blocked(a, XS[:1], ("?",), (4,)), ("?",))
+        a[469:540, XS[0]-22:XS[0]+23] = 0
+        self.assertEqual(reread_blocked(a, XS[:1], ("?",), (1, 4)), ("?",))
 
     def test_low_clock_forces_same_frame_rescue_without_breaking_tenpai(self):
         s = self.offered()

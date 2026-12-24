@@ -20,6 +20,80 @@ LATE = BASE / "out/run_20261222_194823_300953"
 
 
 class ShortTurns(TestCase):
+    @staticmethod
+    def meld_draw(names):
+        hand = names.split()
+        frame = board(hand)
+        frame[263:273, 439:478] = (10, 230, 244)
+        last = XS[len(hand)-1]
+        frame[460:, last-22:last+38] = frame[460:, last-37:last+23].copy()
+        return frame
+
+    def test_open_tsumo_waits_without_a_discard_or_retry(self):
+        for level, hand in (
+            (strategy.DAGUO, "4m 5m 6m 0p 6p 8p 8p 2z 2z 2z 4p"),
+            (strategy.DAGUO, "3m 4m 5m 9m 9m 2p 3p 4p 0s 5s 5s"),
+            (strategy.SOUL, "3m 3m 3m 4p 5p 6p 6p 7p 8p 8p 5p"),
+            (strategy.SOUL, "6m 6m 1p 2p 6s 7s 8s 3p"),
+            (strategy.SOUL, "1m 2m 3m 2z 2z"),
+            (strategy.DAGUO, "2p 2p"),
+        ):
+            with self.subTest(hand=hand):
+                s = self.session(level)
+                frame = self.meld_draw(hand)
+                for dt in (0, .2, .6, 1.4, 2.1):
+                    self.step(s, frame, dt)
+                self.assertIsNotNone(s.auto_win_at)
+                self.assertIsNone(s.sent_discard)
+                s.w.click.assert_not_called()
+
+    def test_revealed_hand_after_win_effect_does_not_raise_a_false_turn_alert(self):
+        for level in strategy.SOUL_LEVELS:
+            s = self.session(level)
+            s.auto_win_at = s.zero
+            s.start_animation(s.zero+1.5)
+            s.turn = s.zero+1.7
+            a = board(())
+            a[263:273, 439:478] = (10, 230, 244)
+            for dt, frame, clock, warning in ((5.9, a, False, False), (6, board(), False, True),
+                                               (6.2, a, True, True), (7.1, a, False, True)):
+                with self.subTest(level=level, dt=dt):
+                    s.wait_hint = False
+                    s.own_at = s.unread_since = s.turn
+                    s.short_turn.clock_seen = clock
+                    if not s.action_overdue(frame, s.zero+dt):
+                        s.update_help(frame, s.zero+dt, False)
+                    self.assertEqual(s.wait_hint, warning)
+            s.w.click.assert_not_called()
+
+    def test_open_complete_shape_with_real_clock_still_discards(self):
+        # 同一组牌普通巡无役，最后一巡可以海底自摸。不能只看牌形。
+        frame = self.meld_draw("4m 5m 4p 0p 6p 8p 8p 2z 2z 2z 6m")
+        for clock_at in (0, .5, None):
+            with self.subTest(clock_at=clock_at):
+                s = self.session(strategy.DAGUO)
+                for dt in (0, .2, .5, .8, 1.1, 1.5, 2.3, 2.5, 2.8):
+                    clock = Reading(4, 20) if clock_at is not None and dt >= clock_at else None
+                    self.step(s, frame, dt, clock=clock)
+                    if self.pressed:
+                        break
+                self.assertEqual(len(self.pressed), 1)
+                self.assertIsNone(s.auto_win_at)
+                self.assertLess(dt, 1.5 if clock_at is not None else 3.)
+
+    def test_complete_packed_hand_after_pon_is_not_a_draw(self):
+        s = self.session(strategy.SOUL)
+        hand = "4m 5m 6m 4p 0p 6p 8p 8p 2z 2z 2z".split()
+        frame = board(hand)
+        frame[263:273, 439:478] = (10, 230, 244)
+        s.tactics.after_pon = len(hand)
+        for dt in (0, .2, .5, .9):
+            self.step(s, frame, dt)
+            if self.pressed:
+                break
+        self.assertIsNone(s.auto_win_at)
+        self.assertEqual(len(self.pressed), 1)
+
     def session(self, level=strategy.SOUL):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

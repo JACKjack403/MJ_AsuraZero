@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import vision
 from buttons import buttons
-from turn_guard import align_hover
+from turn_guard import align_hover, reread_blocked
 from discard_priority import reader
 from faces import crops
 from hand_model import click_effect, initial_read, supports_obscured
@@ -15,12 +15,11 @@ from position_ai import same_discard
 from river import Reader
 
 
-def hand(frame, xs, *, indicators=(), verify=False):
+def hand(frame, xs, *, indicators=(), verify=False, forbidden=()):
     pieces = crops(frame, xs)
     legacy = reader()
-    if verify:
-        return tuple(legacy.read(pieces))
-    return tuple(initial_read(frame, pieces, legacy, indicators))
+    labels = legacy.read(pieces) if verify else initial_read(frame, pieces, legacy, indicators)
+    return reread_blocked(frame, xs, tuple(labels), forbidden)
 
 
 def _same_ink(previous, current):

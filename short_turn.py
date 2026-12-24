@@ -100,7 +100,9 @@ class ShortTurn:
         self.next_read = t + .08
         state = s.tactics
         position = state.position if state else None
-        current = play_read.hand(frame, xs, indicators=position.indicators if position else ())
+        forbidden = state.discard_forbidden if state else ()
+        current = play_read.hand(frame, xs, indicators=position.indicators if position else (),
+                                 forbidden=forbidden)
         if len(current) != len(xs) or not xs:
             return None
         previous = ()
@@ -123,8 +125,9 @@ class ShortTurn:
             s.discard_plan = s.retry_plan = s.pick = None
             return None
         visible = current
-        if "?" in current:
-            check = play_read.hand(frame, xs, verify=True)
+        # 即使暗牌补读后已无缺字，也要独立复核可出牌位。
+        if "?" in current or forbidden:
+            check = play_read.hand(frame, xs, verify=True, forbidden=forbidden)
             if len(check) != len(xs) or any(a != b and "?" not in (a, b)
                                             for source in (current, previous)
                                             for a, b in zip(source, check)):
