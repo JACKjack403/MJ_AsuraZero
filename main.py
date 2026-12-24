@@ -11,7 +11,7 @@ from window import OUT, Window, Halt, save
 import room
 import vision as v
 from handlayout import layout, bright_tiles
-from buttons import buttons, safe_to_skip, warmup
+from buttons import avatar_check, buttons, safe_to_skip, warmup
 from action_recovery import recover_special, remaining_tags
 import discard_priority
 import tiles
@@ -408,6 +408,11 @@ class Session:
                     valid = v.tagged(frame, slot, hover=True)
                 if not valid:
                     failure = (frame, "移动后未能核实目标牌或推荐标记")
+                # 网页和 Electron 可在一次外层轮询内完成整个换牌。复用移动后
+                # 已核实牌桌、换牌计数和目标牌的新帧，补足两帧头像参照。
+                check = avatar_check.get()
+                if valid and check is not None:
+                    check.observe(frame, exchanging=True)
                 return valid
 
             if not self.actions.press(x, 503, verify=still_available):

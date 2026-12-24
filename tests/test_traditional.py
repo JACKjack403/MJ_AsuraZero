@@ -234,6 +234,40 @@ class Progress(TestCase):
         self.assertIn("uncertain", read())
         self.assertFalse(buttons.safe_to_skip(read()))
 
+    def test_warm_avatar_needs_separate_turns_and_keeps_win(self):
+        base = blank()
+        base[389:407, 186:222] = (40, 55, 198)
+        put(base, "未知", 209, 422, 16)
+        self.assertTrue(buttons._warm_button(base[389:439, 159:259]))
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        for seat in ("left", None, "left"):
+            check.observe(base, seat=seat)
+            self.assertIsNone(check.reference)
+        prompt = base.copy()
+        put(prompt, "跳過", 620, 414, 28)
+        put(prompt, "碰", 483, 414, 28)
+        self.assertIn("uncertain", buttons.buttons(prompt, include_pon=True))
+        check.observe(base, seat="right")
+        self.assertEqual(set(buttons.buttons(prompt, include_pon=True)), {"skip", "pon"})
+        put(prompt, "榮和", 209, 414, 28)
+        opts = buttons.buttons(prompt, include_pon=True)
+        self.assertIn("win", opts)
+        self.assertFalse(buttons.safe_to_skip(opts))
+
+    def test_bright_table_texture_requires_two_turns_or_verified_exchange(self):
+        base = blank()
+        put(base, "未知", 483, 414, 22)
+        base[409:415, 596:608] = 170
+        self.assertTrue(buttons._glyphs(base[389:439, 433:533], 121))
+        for exchange in (True, False):
+            check = buttons.AvatarCheck()
+            check.observe(base, exchanging=exchange, seat="left")
+            check.observe(base.copy(), exchanging=exchange, seat="left")
+            self.assertEqual(check.unchanged(base), exchange)
+            check.observe(base.copy(), seat="right")
+            self.assertTrue(check.unchanged(base))
+
     def test_avatar_reference_cannot_follow_gradual_button_fade(self):
         check = buttons.AvatarCheck()
         base = blank()

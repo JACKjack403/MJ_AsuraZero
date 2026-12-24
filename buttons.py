@@ -257,45 +257,52 @@ avatar_check = ContextVar("avatar_check", default=None)
 class AvatarCheck:
     def __init__(self):
         self.reference = self.candidate = self.candidate_seat = None
+        self.candidate_exchange = False
 
     def observe(self, frame, *, exchanging=False, seat=None):
         # 已有参照只允许在换牌阶段更新，避免把先于「跳过」出现的按钮学成头像。
         previous, self.candidate = self.candidate, None
         last_seat, self.candidate_seat = self.candidate_seat, None
+        last_exchange, self.candidate_exchange = self.candidate_exchange, False
         if self.reference is not None and (not exchanging or self.unchanged(frame)):
             return
-        # 换牌的「确定」与「跳过」共用右侧区域；仅在已核实换牌计数时允许它亮起。
-        if not exchanging and cv2.countNonZero(
-                cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
+        # 真实动作（包括无跳过的和牌）不参与背景学习。只看绝对颜色
+        # 会把红头像当和牌、把偏亮的桌布纹理当成文字。
+        if buttons(frame, include_pon=True):
             return
+        current = self._gray(frame)
+        same = last_exchange == exchanging and previous is not None and self._same(previous, current)
+        # 已核实换牌计数时，右侧「确定」和亮纹不阻止两帧核验。
+        # 中途接入时，任何可疑亮点或暖色块都必须跨不同座位亮灯保持不变。
+        if not exchanging and self._needs_turn_change(frame):
+            if same and last_seat is not None:
+                # 灯闪烁时保留原帧，不让连续淡入的小变化逐帧累积。
+                self.candidate, self.candidate_seat = previous, last_seat
+                if seat is not None and seat != last_seat:
+                    self.reference = current
+            else:
+                self.candidate, self.candidate_seat = current, seat
+            return
+        self.candidate, self.candidate_exchange = current, exchanging
+        if same:
+            self.reference = current
+
+    @staticmethod
+    def _needs_turn_change(frame):
+        if cv2.countNonZero(cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
+            return True
         for x in (483, 346):
             slot = frame[389:439, x-50:x+50]
             if _glyphs(slot, 121) or _glyphs(slot):
-                return
-        if buttons(frame, include_pon=True):
-            return
-        # 中途接入时，复杂头像和昵称需跨不同座位亮灯保持不变。
-        # 不能仅因连续多帧相同就把早于「跳过」出现的第三个按钮学成背景。
-        current = self._gray(frame)
-        same = previous is not None and self._same(previous, current)
-        if not exchanging:
-            slot = frame[389:439, 159:259]
-            if _warm_button(slot):
-                return
-            for cutoff in (121, 178):
-                stats = cv2.connectedComponentsWithStats(_ink(slot, cutoff))[2][1:]
-                if len(stats) > 4 or any(h > 8 for h in stats[:, cv2.CC_STAT_HEIGHT]):
-                    if same and last_seat is not None:
-                        # 灯闪烁时保留原帧，不让连续淡入的小变化逐帧累积。
-                        self.candidate, self.candidate_seat = previous, last_seat
-                        if seat is not None and seat != last_seat:
-                            self.reference = current
-                    else:
-                        self.candidate, self.candidate_seat = current, seat
-                    return
-        self.candidate = current
-        if same:
-            self.reference = current
+                return True
+        slot = frame[389:439, 159:259]
+        if _warm_button(slot):
+            return True
+        for cutoff in (121, 178):
+            stats = cv2.connectedComponentsWithStats(_ink(slot, cutoff))[2][1:]
+            if len(stats) > 4 or any(h > 8 for h in stats[:, cv2.CC_STAT_HEIGHT]):
+                return True
+        return False
 
     @staticmethod
     def _gray(frame):

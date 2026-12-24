@@ -338,7 +338,11 @@ class Recovery(TestCase):
             return True
 
         self.w.click.side_effect = click
+        check = buttons.AvatarCheck()
+        self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))
+        # Electron 可在一次 swap 内选完三张，不会再经过外层的换牌观察。
         self.s.swap(frame(0), self.t)
+        self.assertTrue(check.unchanged(frame(0)))
         self.assertEqual(len(set(clicked)), 3)
         self.assertEqual(clicked, list(self.s.tactics.custom_swap))
         self.assertFalse(self.s.playing)
