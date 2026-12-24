@@ -37,46 +37,6 @@ class SeriesStability(TestCase):
         with patch("main.now", return_value=t), patch("play_input.perf_counter", return_value=t):
             self.s.advance(frame, t, t - .1)
 
-    def confirmed_rest(self, riichi):
-        s = self.s
-        s.first = s.turn = s.clicked = s.zero
-        s.sent_discard = s.pending_discard = Discard(XS, HAND, XS[-1], riichi)
-        s.discard_limit = s.zero + 2
-        self.feed(board(HAND[:-1]), .1)
-        self.assertIsNone(s.sent_discard)
-        if riichi:
-            self.feed(board(), 1.)
-
-    def test_lingering_lamp_after_discard(self):
-        self.confirmed_rest(False)
-        for dt in (1.3, 1.6, 2.4, 3.9, 5.2, 5.3, 5.4):
-            self.feed(lit(board(HAND[:-1])), dt)
-        self.assertFalse(any(c.args[0] == "attention" for c in self.s.emit.call_args_list))
-        self.w.click.assert_not_called()
-
-    def test_lingering_lamp_after_riichi_draw(self):
-        self.confirmed_rest(True)
-        for dt in (1.3, 1.6, 2.4, 3.9, 5.2, 5.3, 5.4):
-            self.feed(lit(board(HAND[:-1])), dt)
-        self.assertFalse(any(c.args[0] == "attention" for c in self.s.emit.call_args_list))
-        self.w.click.assert_not_called()
-
-    def test_rest_does_not_suppress_new_actions_or_missing_tiles(self):
-        self.confirmed_rest(False)
-        s = self.s
-        s.unread_since = s.zero
-        t = s.zero + 3
-        rest = lit(board(HAND[:-1]))
-        self.assertTrue(s.verified_rest_only(rest, t))
-        self.assertFalse(s.verified_rest_only(lit(board(())), t))
-        self.assertFalse(s.verified_rest_only(lit(board(("2m",) + HAND[1:-1])), t))
-        self.assertFalse(s.verified_rest_only(board(), t))
-        with patch("series.buttons", return_value={"pon": (500, 414)}):
-            self.assertFalse(s.verified_rest_only(rest, t))
-        s.short_turn.clock_seen = True
-        self.assertTrue(s.action_overdue(rest, t))
-        self.assertTrue(s.wait_hint)
-
     def test_unread_turn_warns_once_then_plays_from_new_frame(self):
         s = self.s
         for dt in (0, .2, 1.1, 2.6, 3.1):

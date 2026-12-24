@@ -40,11 +40,7 @@ module.exports=async function({engine,game,wc,ui,show,takeover,returned,activate
       await wait(240)
     }
     await pageEval('(async()=>{await Promise.all([...document.images].map(i=>i.decode()));window.start=performance.now();window.actions=[];return true})()')
-    if(name==='reroute'){
-      // 模拟页遮挡第一个悬停牌位，随机路径经过邻牌时会遮错。只在此例直达目标。
-      await pageEval('window.failedX=null')
-      assert(begin({level:'魂天',randomMouse:false}))
-    }else if(source==='key'){
+    if(source==='key'){
       wc.sendInputEvent({type:'keyDown',keyCode:'F8'})
       wc.sendInputEvent({type:'keyUp',keyCode:'F8'})
     }else assert(begin())
@@ -105,8 +101,7 @@ module.exports=async function({engine,game,wc,ui,show,takeover,returned,activate
     if(name==='rendered')assert(inputs[0].events.every(e=>e.tag==='CANVAS'))
     if(name==='title-loss')assert(await pageEval("cover.style.display==='block'"))
     if(name==='reroute'){
-      const failed=await pageEval('window.failedX')
-      assert(Number.isFinite(failed)&&Math.abs(failed-data.actions[0][0])>30)
+      assert(Math.abs((await pageEval('window.failedX'))-data.actions[0][0])>30)
       assert(final.events.some(([k,v])=>k==='log'&&v.includes('备选牌')))
     }
     if(['exchange','retry','unanswered','delayed'].includes(name)){

@@ -63,35 +63,6 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(self.m.playing)
         self.emit.assert_any_call("log", "未确认「和」开关变化，本小局不再调整，继续打牌")
 
-    @patch("main.buttons", return_value={})
-    def test_cancelled_switch_checks_leave_two_real_clicks(self, options):
-        self.m.actions = Mock()
-        self.m.actions.press.side_effect = [False, False, True, True]
-        def adjust(t):
-            return self.m.optional_switch(None, [True, False, False, False], [1], False, t)
-        self.assertFalse(adjust(1))
-        self.assertTrue(adjust(3))
-        self.assertTrue(adjust(5))
-        self.assertEqual(self.m.switch_attempts[1], 0)
-        self.m.win_wait_until = 8
-        self.assertFalse(adjust(7))
-        self.assertTrue(adjust(9))
-        self.assertTrue(adjust(11))
-        self.assertFalse(adjust(13))
-        self.assertEqual(self.m.switch_attempts[1], 2)
-        self.assertEqual(self.m.actions.press.call_count, 4)
-
-    @patch("main.buttons", return_value={})
-    def test_cancelled_switch_checks_are_bounded(self, options):
-        self.m.actions = Mock()
-        self.m.actions.press.return_value = False
-        for t in range(1, 18, 2):
-            self.m.optional_switch(None, [True, False, False, False], [1], False, t)
-        self.assertEqual(self.m.actions.press.call_count, 4)
-        self.assertEqual(self.m.switch_attempts[1], 0)
-        self.assertEqual(sum(c.args[0] == "log" and "本小局不再调整" in c.args[1]
-                             for c in self.emit.call_args_list), 1)
-
     def test_exchange_title_disappearing_alone_is_not_confirmation(self):
         self.m.begin_exchange(1)
         self.m.pending_confirm = 1.5

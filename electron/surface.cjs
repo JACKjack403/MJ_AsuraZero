@@ -110,20 +110,7 @@ class Surface{
     }
     return delay
   }
-  async waitImage(key,read,ms){
-    // 超时的图永远不回填。每个取图通道最多留一个未返回的请求。
-    const busy=this.busy??=new Set()
-    if(key!==null){
-      if(busy.has(key))return null
-      busy.add(key)
-    }
-    let timer
-    const result=Promise.resolve().then(read).finally(()=>busy.delete(key))
-    try{
-      return await Promise.race([result,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms)})])
-    }finally{clearTimeout(timer)}
-  }
-  async capture(waiting=false){
+  async capture(){
     this.check()
     if(this.dirty||this.win.getContentSize().join('x')!==this.lastSize)await this.align()
     if(this.moved){
@@ -134,18 +121,15 @@ class Surface{
       let img
       const started=performance.now()
       if(i<2){
-        img=await this.waitImage(waiting?i:null,()=>this.wc.capturePage().catch(()=>null),350)
+        let timeout
+        try{
+          img=await Promise.race([this.wc.capturePage().catch(()=>null),
+            new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),350)})])
+        }finally{clearTimeout(timeout)}
         this.check()
         if(!img){this.log('capture_timeout',{attempt:i+1});continue}
       }else{
-        const capture=()=>this.command('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false})
-        const snap=waiting?await this.waitImage('protocol',()=>capture().catch(()=>null),1500):await capture()
-        this.check()
-        if(!snap&&waiting){
-          this.log('capture_retry',{stage:'waiting'})
-          this.lastFrame=0
-          return null
-        }
+        const snap=await this.command('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false})
         img=nativeImage.createFromBuffer(Buffer.from(snap.data,'base64'))
       }
       const size=img.getSize()
@@ -172,28 +156,16 @@ class Surface{
     this.moved=true
     if(this.engine.preview)this.engine.emit('pointer',position)
   }
-  async button(down,settlement=false){
+  async button(down){
     this.check()
     const start=performance.now()
     const r=this.run,p=r.position
     if(!p||r.down===down)throw Error('鼠标按键或坐标已失效')
     if(down){
       const viewport=await this.measure()
-      const content=this.win.getContentSize()
-      const age=this.lastFrame?performance.now()-this.lastFrame:Infinity
-      const reasons=[]
-      if(!exact(viewport))reasons.push('viewport')
-      if(this.dirty||content.join('x')!==this.lastSize)reasons.push('resize')
-      if(this.moved)reasons.push('move')
-      if(age>950)reasons.push('stale')
-      if(reasons.length){
-        // 只允许未按下的结算操作撤回。视口或焦点异常仍立即停止。
-        const retry=settlement&&exact(viewport)
-        this.log('blocked_input',{viewport,position:p,content,ageMs:Math.round(age),reasons,retry})
-        if(retry){
-          this.lastFrame=0
-          return false
-        }
+      if(!exact(viewport)||this.dirty||this.moved||this.win.getContentSize().join('x')!==this.lastSize||
+          !this.lastFrame||performance.now()-this.lastFrame>950){
+        this.log('blocked_input',{viewport,position:p})
         throw Error('点击前视口或画面已失效，取消本次操作')
       }
       this.ack=[]

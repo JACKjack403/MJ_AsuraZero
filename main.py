@@ -239,14 +239,12 @@ class Session:
         self.confirm_visible = 0
         self.confirm_expired = False
         self.switch_attempts = [0, 0, 0]
-        self.switch_probes = [0, 0, 0]
         self.switch_seen = None
         self.prompt_probes = {}
         self.reserve_watch = reserve_guard.ReserveWatch()
         self.reserve_due = None
         self.prompt_empty = 0
         self.prompt_win = False
-        self.win_wait_until = -1
 
     def clear_discard_feedback(self):
         # 生命周期独立于 reset()。回合灯闪烁和重新识别不能重置重试预算。
@@ -645,8 +643,6 @@ class Session:
 
         if self.prompt_action("win", lambda: self.actions.act(*target, verify=verify)):
             self.last_special = now()
-            self.win_wait_until = self.last_special + 7
-            self.timer = Countdown()  # 旧读秒不能证明点和后需要出牌。
             self.log("win", target, self.turn is not None)
 
     def check_discard_timeout(self, t):
@@ -1074,7 +1070,7 @@ class Session:
         return True
 
     def optional_switch(self, frame, status, missing, own, t):
-        """每个开关最多复核四次、实际发送两次。只在没有行动的稳定空档操作。"""
+        """每个开关最多尝试两次。仅在没有回合或鸣牌任务的稳定空档操作。"""
         previous, self.switch_seen = self.switch_seen, tuple(status)
         if not missing:
             if not self.switched:
@@ -1083,15 +1079,15 @@ class Session:
             return False
         self.switched = False
         if (own or self.turn is not None or self.pending_discard or self.declared
-                or not self.playing or self.frozen_until > t or self.prompt_options or t < self.win_wait_until
+                or not self.playing or self.frozen_until > t or self.prompt_options
                 or previous != tuple(status) or None in status or t - self.last_switch < 1.1):
             return False
         for i in missing:
-            if self.switch_probes[i] <= 4 and (self.switch_attempts[i] >= 2 or self.switch_probes[i] == 4):
-                self.switch_probes[i] = 5
+            if self.switch_attempts[i] == 2:
+                self.switch_attempts[i] = 3
                 self.log("switch_skipped", i)
                 self.emit("log", "未确认「" + "理和鸣"[i] + "」开关变化，本小局不再调整，继续打牌")
-        index = next((i for i in missing if self.switch_probes[i] < 4), None)
+        index = next((i for i in missing if self.switch_attempts[i] < 2), None)
         if index is None or buttons(frame, include_pon=True):
             return False
 
@@ -1101,9 +1097,8 @@ class Session:
                     and not buttons(fresh, include_pon=True))
 
         self.last_switch = t
-        self.switch_probes[index] += 1
+        self.switch_attempts[index] += 1
         if self.actions.press(19, (284, 315, 345)[index], verify=safe):
-            self.switch_attempts[index] += 1
             self.log("switch_sent", (index, self.switch_attempts[index], status))
         else:
             self.log("switch_changed", index)
@@ -1177,9 +1172,6 @@ class Session:
         if not self.playing:
             return
         self.round_clicks = 0
-        # 和牌的原有重试间隔内仍可能显示旧读秒，不把它带入下一巡。
-        if t < self.win_wait_until and t - self.last_special < .6 and not self.sent_discard:
-            return
         own = v.own(a)
         if self.sent_discard:
             if self.tactics and self.tactics.feed:
@@ -1259,18 +1251,6 @@ class Session:
                 if self.auto_win_at is not None:
                     self.finish_turn(verified=False)
                 return
-        if t < self.win_wait_until:
-            # 点和到退场之间，按钮会先消失，灯和摸牌却可能仍在。空帧不能授权快切，
-            # 也不能刷新和牌重试次数。新行动或新的出牌读秒可以提前结束等待。
-            opts = buttons(a, include_pon=True)
-            if "win" in opts:
-                self.win(opts["win"])
-                return
-            if not safe_to_skip(opts) and not (
-                    own and not opts and self.timer.phase == "discard" and self.timer.deadline is not None):
-                return
-            self.win_wait_until = -1
-            self.prompt_win = False
         if not own:
             if self.kan_size or (pending_meld and not packed):
                 # 杠动画中会连续灭灯。保留预期余牌，直到补张或操作未成立。

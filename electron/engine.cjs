@@ -148,16 +148,8 @@ class Engine {
       return
     }
     if(op==='capture'){
-      // 只对已核验过牌桌、没有按键在途的等待取图允许退回重读。
-      const waiting=r.verified&&!r.down&&p.waiting===true
-      // 移动后的绘制和窗口校准也可能被阻塞，等待时先让识别端检查剩余期限。
-      const img=waiting?await r.surface.waitImage('frame',()=>r.surface.capture(true),3200)
-                       :await r.surface.capture(false)
+      const img=await r.surface.capture()
       if(!this.guard(r))return
-      if(waiting&&!img){
-        input.write('RETRY_FRAME\n')
-        return
-      }
       const {width,height}=img.getSize()
       if(width!==1152||height!==720||img.isEmpty())throw Error('截图尺寸异常')
       const buf=img.toBitmap()
@@ -177,11 +169,7 @@ class Engine {
         throw Error('鼠标位置异常')
       await r.surface.move({x:p.x,y:p.y})
     }else if(op==='down'||op==='up'){
-      const sent=await r.surface.button(op==='down',op==='down'&&p.settlement===true)
-      if(sent===false){
-        if(this.guard(r))input.write('RECHECK\n')
-        return
-      }
+      await r.surface.button(op==='down')
     }else throw Error('未知操作')
     if(this.guard(r))input.write('OK\n')
   }

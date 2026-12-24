@@ -115,8 +115,7 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
         # 续局入口只允许出现在已核实的结算流程中，禁用大厅区域的点击。
         if v.controls(frame) and not v.result_page(frame):
             return False
-        result = (verify.read(frame) if isinstance(verify, end_text.ResultCheck)
-                  else end_text.button(frame, allow_progress=True))
+        result = end_text.button(frame, allow_progress=True)
         if not result or not _near(target, result[1]):
             return False
         word = result[0]
@@ -213,14 +212,14 @@ class WebWindow:
             self.stop.wait(seconds)
         self.check()
 
-    def frame(self, *, waiting=False):
+    def frame(self):
         from playwright.sync_api import TimeoutError as CaptureTimeout
 
         self.check()
         if self.pointer:
             self.pointer.show(self.pos)
         try:
-            raw = self.browser.capture(waiting=True) if waiting and self.electron else self.browser.capture()
+            raw = self.browser.capture()
         except CaptureTimeout as exc:
             self.check()
             raise Interrupted("网页截图超时") from exc
@@ -409,13 +408,7 @@ class WebWindow:
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
-        if self.electron and (self.match.ended or self.match.awaiting_next) and verify is not None:
-            if mouse.down(button="left", settlement=True) is False:
-                # 未按下，不松开、不沿用旧坐标。由结算流程限次重读并复核目标。
-                self.match.log("result_recheck", target)
-                return False
-        else:
-            mouse.down(button="left")
+        mouse.down(button="left")
         try:
             if self.pointer:
                 self.pointer.show(self.pos, click=True)

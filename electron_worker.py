@@ -16,7 +16,7 @@ import runner
 from buttons import warmup
 from strategy import LEVELS
 from web_session import VIEW, light_worker
-from window import Halt, Interrupted, ManualStop
+from window import Halt, ManualStop
 
 
 def send(op, **data):
@@ -39,8 +39,6 @@ def read_reply():
 def rpc(op, **data):
     send(op, **data)
     reply = read_reply()
-    if op == "capture" and data.get("waiting") and reply == b"RETRY_FRAME\n":
-        raise Interrupted("等待期间截图暂未返回")
     if op == "capture" and reply == b"BGRA\n":
         size = VIEW[0]*VIEW[1]*4
         block = channel.read(size)
@@ -48,8 +46,6 @@ def rpc(op, **data):
             raise ManualStop("截图管道关闭")
         return cv2.cvtColor(np.frombuffer(block, np.uint8).reshape(VIEW[1], VIEW[0], 4),
                             cv2.COLOR_BGRA2BGR)
-    if op == "down" and data.get("settlement") and reply == b"RECHECK\n":
-        return False
     if reply != b"OK\n":
         raise Halt("Electron 窗口或坐标已变化，停止操作")
 
@@ -58,10 +54,10 @@ class Input:
     def move(self, x, y):
         rpc("move", x=int(x), y=int(y))
 
-    def down(self, button, *, settlement=False):
+    def down(self, button):
         if button != "left":
             raise Halt("Electron 模式只允许左键")
-        return rpc("down", settlement=settlement)
+        rpc("down")
 
     def up(self, button):
         rpc("up")
@@ -80,8 +76,8 @@ class Bridge:
         if stop.is_set():
             raise ManualStop("已停止操作")
 
-    def capture(self, *, waiting=False):
-        return rpc("capture", waiting=waiting)
+    def capture(self):
+        return rpc("capture")
 
     def reload(self, **_kwargs):
         raise Halt("连接没有恢复，请手动检查后重新启动")
