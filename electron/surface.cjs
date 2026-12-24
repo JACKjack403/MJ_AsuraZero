@@ -96,7 +96,10 @@ class Surface{
   async nextPaint(stage){
     // 渲染线程卡住时，页内计时器也可能不走。主进程限时，迟到回调不得放行。
     const start=performance.now()
-    const delay=await this.waitImage('paint',()=>this.wc.executeJavaScriptInIsolatedWorld(1005,[{code:`new Promise(resolve=>{
+    // 不释放悬挂请求的占位，防止迟到回调清除新请求。最多两次在途。
+    const key=this.busy?.has('paint')?'paint2':'paint'
+    const busy=this.busy?.has(key)
+    const delay=await this.waitImage(key,()=>this.wc.executeJavaScriptInIsolatedWorld(1005,[{code:`new Promise(resolve=>{
       const t=performance.now()
       const timer=setTimeout(()=>resolve(-1),280)
       requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -105,17 +108,58 @@ class Surface{
       }))
     })`}]),280)
     this.check()
+    const result=busy?'busy':delay===null?'timeout':delay<0?'slow':'ok'
+    if(stage==='retry')this.log('paint_probe',{key,result})
     if(delay===null||delay<0){
       this.lastFrame=0
       if(!this.run.paint){
         this.run.paint={start,stage}
-        this.log('paint_timeout',{stage})
+        this.log('paint_timeout',{stage,key,result})
         this.engine.emit('log','画面刷新延迟，等待新画面重新识别。')
       }
       // down 已送达时让原流程及时松开一次。只有取图可以重试，绝不重发输入。
       return -1
     }
     return delay
+  }
+  async changedFrame(){
+    // 仅在双帧重试仍失败时独立取图。两张同源新图共用 280ms，不使用失效前的截图。
+    const start=performance.now()
+    const finish=(result,img=null)=>{
+      this.log('paint_sample',{result,durationMs:Math.round(performance.now()-start)})
+      return img
+    }
+    let first
+    for(let i=0;i<2;i++){
+      if(i)await sleep(80)
+      this.check()
+      const remaining=280-(performance.now()-start)
+      if(this.dirty||this.run.down)return finish('cancelled')
+      if(remaining<=0)return finish('timeout')
+      if(this.busy?.has('paintSample'))return finish('busy')
+      const img=await this.waitImage('paintSample',()=>this.wc.capturePage().catch(()=>null),remaining)
+      this.check()
+      if(this.dirty||this.run.down)return finish('cancelled')
+      if(!img||img.isEmpty())return finish('unavailable')
+      const size=img.getSize()
+      if(size.width!==width||size.height!==height)return finish('size')
+      const buf=img.toBitmap()
+      if(buf.length!==width*height*4)return finish('format')
+      // 稀疏比较 RGB，排除黑屏、透明度变化和少数像素噪声。
+      let lit=0,changed=0
+      for(let p=0;p<buf.length;p+=4*17){
+        if(Math.max(buf[p],buf[p+1],buf[p+2])>16)lit++
+        if(first&&Math.max(Math.abs(first[p]-buf[p]),Math.abs(first[p+1]-buf[p+1]),
+                           Math.abs(first[p+2]-buf[p+2]))>=12)changed++
+      }
+      if(performance.now()-start>=280)return finish('timeout')
+      if(lit<64)return finish('black')
+      if(!first){first=buf;continue}
+      if(changed<32)return finish('unchanged')
+      this.lastFrame=performance.now()
+      this.frameMs=Math.round(this.lastFrame-start)
+      return finish('changed',img)
+    }
   }
   async waitImage(key,read,ms){
     // 超时的图永远不回填。每个取图通道最多留一个未返回的请求。
@@ -133,8 +177,12 @@ class Surface{
     if(this.dirty||this.win.getContentSize().join('x')!==this.lastSize)await this.align()
     if(this.moved||this.run?.paint){
       this.moved=false
-      this.hoverMs=await this.nextPaint(this.run.paint?'retry':'move')
-      if(this.hoverMs<0)return null
+      const retry=!!this.run.paint
+      this.hoverMs=await this.nextPaint(retry?'retry':'move')
+      if(this.hoverMs<0){
+        if(!retry||!this.run.verified||this.run.down)return null
+        return this.changedFrame()
+      }
       if(this.run.paint)waiting=true
     }
     for(let i=0;i<3;i++){

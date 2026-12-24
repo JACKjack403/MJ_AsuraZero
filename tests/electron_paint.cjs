@@ -49,7 +49,9 @@ test('退场等对手时移动后绘制超时，撤销旧帧，下一次成功�
   assert.equal(r.frames,1)
   assert.equal(paints.length,0)
   assert.deepEqual(inputs,[])
-  assert.deepEqual(events.map(e=>e.event),['paint_timeout','paint_recovered'])
+  assert.deepEqual(events.map(e=>e.event),
+    ['paint_timeout','paint_probe','paint_sample','paint_probe','paint_recovered'])
+  assert.deepEqual(events.slice(0,4).map(e=>e.result),['slow','slow','unchanged','ok'])
 })
 
 test('按下前主动截图连续慢帧，重查双帧后才允许重新识别，未代发按键',async()=>{
@@ -83,20 +85,117 @@ for(const stage of ['down','up','both']){
   })
 }
 
-test('网页定时器也阻塞时仍能返回，不积压绘制请求，不采用迟到结果',async()=>{
-  const {s,send,replies}=scene()
-  let calls=0,late
+test('首次双帧请求悬挂时备用请求能交付新图，迟到结果不替换新图或重发点击',async()=>{
+  const {s,send,replies,inputs,r}=scene()
+  let calls=0,late,shots=0
+  await send('down')
+  await send('up')
   s.moved=true
-  s.wc.executeJavaScriptInIsolatedWorld=()=>{calls++;return new Promise(resolve=>{late=resolve})}
+  s.wc.executeJavaScriptInIsolatedWorld=async()=>++calls===1?new Promise(resolve=>{late=resolve}):16
+  const capture=s.wc.capturePage
+  s.wc.capturePage=()=>{shots++;return capture()}
   await send('capture',{waiting:true})
-  await send('capture',{waiting:true})
-  assert.equal(calls,1)
-  late(16)
-  await new Promise(resolve=>setImmediate(resolve))
-  s.wc.executeJavaScriptInIsolatedWorld=async()=>{calls++;return 22}
   await send('capture',{waiting:true})
   assert.equal(calls,2)
+  assert.equal(shots,1)
+  assert.equal(r.paint,null)
+  assert.equal(r.frames,1)
+  assert.deepEqual(replies.slice(0,4),['OK\n','OK\n','RETRY_FRAME\n','BGRA\n'])
+  assert.equal(replies[4][0],42)
+  const time=s.lastFrame
+  late(16)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(s.lastFrame,time)
+  assert.equal(replies.length,5)
+  assert.deepEqual(inputs,['mousePressed','mouseReleased'])
+})
+
+test('两个探测都悬挂时只保留两个请求，相同截图不放行，变化后只交最新截图',async()=>{
+  const {s,send,replies,inputs,r,frame}=scene()
+  let probes=0,shots=0
+  s.moved=true
+  s.wc.executeJavaScriptInIsolatedWorld=()=>{probes++;return new Promise(()=>{})}
+  s.wc.capturePage=async()=>{
+    const value=++shots===4?110:42
+    return {...frame,toBitmap:()=>Buffer.alloc(1152*720*4,value)}
+  }
+  const capture=()=>send('capture',{waiting:true})
+  await capture()
+  const since=r.paint.start
+  await capture()
+  assert.equal(probes,2)
+  assert.equal(shots,2)
+  assert.equal(r.paint.start,since)
+  assert.equal(s.lastFrame,0)
+  await capture()
+  assert.equal(probes,2)
+  assert.equal(shots,4)
   assert.deepEqual(replies.slice(0,3),['RETRY_FRAME\n','RETRY_FRAME\n','BGRA\n'])
+  assert.equal(replies[3][0],110)
+  assert.equal(r.frames,1)
+  assert.equal(r.paint,null)
+  assert.deepEqual(inputs,[])
+})
+
+test('独立截图遇到黑屏、尺寸或格式错误、噪点、变更视口、迟到或接管都不能恢复',async t=>{
+  let now=100
+  t.mock.method(performance,'now',()=>now)
+  for(const reason of ['black','size','format','noise','resize','late','stop','deadline']){
+    const {s,r,send,replies,inputs,engine,frame}=scene()
+    s.moved=true
+    s.wc.executeJavaScriptInIsolatedWorld=async()=>-1
+    const capture=()=>send('capture',{waiting:true})
+    await capture()
+    let shots=0
+    s.wc.capturePage=async()=>{
+      if(!shots++)return frame
+      if(reason==='stop')engine.run=null
+      if(reason==='resize')s.dirty=true
+      if(reason==='late')now+=281
+      if(reason==='deadline')now+=60
+      if(reason==='size')return {...frame,getSize:()=>({width:700,height:720})}
+      if(reason==='format')return {...frame,toBitmap:()=>Buffer.alloc(100)}
+      const buf=Buffer.alloc(1152*720*4,reason==='black'?0:110)
+      if(reason==='noise'){
+        buf.fill(42)
+        for(let i=3;i<buf.length;i+=4)buf[i]=200
+        buf[0]=200
+      }
+      return {...frame,toBitmap:()=>buf}
+    }
+    if(reason==='deadline'){
+      now=r.paint.start+29950
+      await assert.rejects(capture(),/30 秒/)
+    }else if(reason==='stop')await assert.rejects(capture(),/接管/)
+    else await capture()
+    assert.ok(r.paint,reason)
+    assert.equal(r.frames,0,reason)
+    assert.ok(replies.every(msg=>msg==='RETRY_FRAME\n'),reason)
+    assert.deepEqual(inputs,[])
+  }
+})
+
+test('独立截图不返回时不得积压请求，迟到截图不能恢复，后续正常绘制可继续',async()=>{
+  const {s,r,frame,send,inputs}=scene()
+  let late,shots=0
+  s.moved=true
+  s.wc.executeJavaScriptInIsolatedWorld=async()=>-1
+  s.wc.capturePage=()=>{shots++;return new Promise(resolve=>{late=resolve})}
+  const capture=()=>send('capture',{waiting:true})
+  await capture()
+  await capture()
+  await capture()
+  assert.equal(shots,1)
+  late({getSize(){throw Error('不能使用迟到截图')}})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(r.frames,0)
+  assert.equal(s.lastFrame,0)
+  s.wc.executeJavaScriptInIsolatedWorld=async()=>12
+  s.wc.capturePage=async()=>frame
+  await capture()
+  assert.equal(r.frames,1)
+  assert.equal(r.paint,null)
+  assert.deepEqual(inputs,[])
 })
 
 test('首个请求计时，29.9 秒可恢复，满 30 秒拒绝迟到帧。匹配仍由外层 180 秒控制',async t=>{
