@@ -308,8 +308,10 @@ class Match(Session):
             current = rematch.inspect(frame).point
             return current and max(abs(x-y) for x, y in zip(current, check)) <= 6
 
+        electron = getattr(self.w, "electron", False) is True
+        verify = rematch.ConfirmCheck(check) if electron else still_rematch
         self.move_attempts["rematch"] += 1
-        if not self.actions.press(*check, verify=still_rematch):
+        if not self.actions.press(*check, verify=verify):
             self.log("rematch_changed", check)
             return True
         self.rematch_clicks += 1
@@ -319,7 +321,8 @@ class Match(Session):
         self.log("popup_ok", check)
         self.actions.rest()
         self.replay_seen = True
-        self.next_rematch_click = t + 1.5
+        # 慢识字不能吃掉已送达点击后的等待时间。
+        self.next_rematch_click = (perf_counter() if electron else t) + 1.5
         self.next_click = t + 1.35
         self.retry_replay_after = t + 5
         self.emit(

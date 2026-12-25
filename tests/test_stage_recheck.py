@@ -6,8 +6,10 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
+import rematch
 from series import Match
 from test_action_recovery import put
+from test_traditional import rematch_over_result
 from test_turn_safety import XS, board
 from tools.check_web import stamp
 from web_window import WebWindow
@@ -83,3 +85,47 @@ class StageRecheck(TestCase):
         self.assertEqual(self.mouse.down.call_count, 3)
         self.mouse.up.assert_not_called()
         self.assertIsNone(self.m.pending_confirm)
+
+    def test_same_popup_rechecked_once_per_frame_and_only_sent_after_retry(self):
+        self.m.seen = False
+        self.m.awaiting_next = True
+        popup = rematch_over_result("修羅之戰·四人東")
+        self.win.frame = Mock(side_effect=popup.copy)
+        self.mouse.down.side_effect = [False, None]
+        with patch("rematch.inspect", wraps=rematch.inspect) as inspect:
+            self.m.advance(popup, self.t, self.t)
+            self.assertEqual(inspect.call_count, 3)  # 初读、独立复核、移动后
+            self.assertEqual(self.m.rematch_clicks, 0)
+            self.assertIsNone(self.m.matching_at)
+            self.mouse.up.assert_not_called()
+            self.m.advance(popup.copy(), self.t + 2, self.t)
+            self.assertEqual(inspect.call_count, 6)
+        self.assertEqual(self.m.rematch_clicks, 1)
+        self.assertEqual(self.mouse.down.call_args_list, [call(button="left", stage="rematch")]*2)
+        self.mouse.up.assert_called_once()
+
+    def test_changed_mode_at_same_position_and_missing_popup_cannot_get_click(self):
+        self.m.seen = False
+        self.m.awaiting_next = True
+        east = rematch_over_result("修羅之戰·四人東")
+        south = rematch_over_result("修羅之戰·四人南")
+        self.win.frame = Mock(side_effect=[east.copy(), east.copy(), east.copy(), south])
+        self.mouse.down.return_value = False
+        self.m.confirm_rematch(east, self.t)
+        self.assertFalse(self.m.confirm_rematch(board(), self.t + 1))
+        self.m.confirm_rematch(east, self.t + 2)
+        self.mouse.down.assert_called_once()
+        self.mouse.up.assert_not_called()
+        self.assertEqual(self.m.rematch_clicks, 0)
+
+    def test_slow_verification_does_not_consume_post_click_cooldown(self):
+        self.m.ended = True
+        self.win.frame = Mock(side_effect=board)
+        self.mouse.down.return_value = None
+        with patch("rematch.inspect", return_value=rematch.Check((373, 402), "text", True)), \
+                patch("series.perf_counter", return_value=self.t + 2):
+            self.m.confirm_rematch(board(), self.t)
+            self.m.confirm_rematch(board(), self.t + 2.2)
+            self.mouse.up.assert_called_once()
+            self.m.confirm_rematch(board(), self.t + 3.6)
+            self.assertEqual(self.mouse.up.call_count, 2)

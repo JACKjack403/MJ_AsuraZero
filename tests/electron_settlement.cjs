@@ -60,6 +60,22 @@ test('尺寸事件后撤回，不能使用旧坐标',async()=>{
   assert.deepEqual(messages,['RECHECK\n'])
   assert.equal(calls.length,0)
 })
+test('续局确认刚过 950ms 仍只撤回，失焦或移动时不授予重试',async()=>{
+  const {down,messages,calls,r,s}=scene()
+  r.position={x:467,y:512}
+  s.lastFrame=performance.now()-950.1
+  await down(false,'rematch')
+  assert.deepEqual(messages,['RECHECK\n'])
+  assert.equal(r.down,false)
+  assert.equal(calls.length,0)
+  for(const reason of ['focus','moved']){
+    const t=scene()
+    if(reason==='focus')t.viewport[8]=false
+    else t.s.moved=true
+    await assert.rejects(t.down(false,'rematch'),/失效/)
+    assert.equal(t.messages.length+t.calls.length,0)
+  }
+})
 test('失焦、视口改变和局内过期帧依旧硬停止',async()=>{
   for(const field of [8,0,null]){
     const {viewport,down,messages,calls}=scene()

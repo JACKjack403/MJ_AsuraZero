@@ -48,7 +48,8 @@ def rpc(op, **data):
             raise ManualStop("截图管道关闭")
         return cv2.cvtColor(np.frombuffer(block, np.uint8).reshape(VIEW[1], VIEW[0], 4),
                             cv2.COLOR_BGRA2BGR)
-    if op == "down" and reply == b"RECHECK\n" and (data.get("settlement") or data.get("stage") == "exchange"):
+    if (op == "down" and reply == b"RECHECK\n"
+            and (data.get("settlement") or data.get("stage") in ("exchange", "rematch"))):
         return False
     if reply != b"OK\n":
         raise Halt("Electron 窗口或坐标已变化，停止操作")

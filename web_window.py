@@ -109,6 +109,8 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
             return False
         if getattr(match, "finishing", False):
             return match.ended and verify is not None and _near(target, end_text.progress_confirm(frame))
+        if isinstance(verify, rematch.ConfirmCheck):
+            return target == verify.target and verify(frame)
         check = rematch.inspect(frame)
         if check.foreground:
             return _near(target, check.point)
@@ -441,9 +443,11 @@ class WebWindow:
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
         stage = None
-        if (self.electron and not discard and not right and notice is None
-                and getattr(self.match, "exchange_active", False) is True
-                and (exchange or (y == 503 and callable(verify) and x in self.match.tags))):
+        if self.electron and isinstance(verify, rematch.ConfirmCheck):
+            stage = "rematch"
+        elif (self.electron and not discard and not right and notice is None
+              and getattr(self.match, "exchange_active", False) is True
+              and (exchange or (y == 503 and callable(verify) and x in self.match.tags))):
             stage = "exchange"
         if settlement:
             if mouse.down(button="left", settlement=True) is False:
@@ -452,8 +456,8 @@ class WebWindow:
                 return False
         elif stage:
             if mouse.down(button="left", stage=stage) is False:
-                # Electron 尚未按下。退出本轮，由换牌流程重新读张数和剩余牌位。
-                self.match.log("exchange_recheck", target)
+                # 尚未按下。退出本轮，下一帧重新判断当前弹窗或已选张数。
+                self.match.log(stage + "_recheck", target)
                 return False
         else:
             mouse.down(button="left")
