@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
+import end_text
 import rematch
 from series import Match
 from test_action_recovery import put
@@ -117,6 +118,58 @@ class StageRecheck(TestCase):
         self.mouse.down.assert_called_once()
         self.mouse.up.assert_not_called()
         self.assertEqual(self.m.rematch_clicks, 0)
+
+    def test_stale_reward_requires_fresh_pair_then_only_one_click(self):
+        self.m.ended = True
+        gift = (end_text.REWARD, (459, 426))
+        self.win.frame = Mock(side_effect=board)
+        self.mouse.down.side_effect = [False, None]
+        with patch("web_window.v.controls", return_value=False), \
+                patch("end_text.notice", return_value=gift), \
+                patch("series.perf_counter", return_value=self.t + 6):
+            for dt in (0, 1, 2):
+                self.m.handle_notice(board(), self.t + dt)
+            self.mouse.down.assert_called_once_with(button="left", stage="reward")
+            self.mouse.up.assert_not_called()
+            self.m.log.assert_any_call("reward_recheck", gift[1])
+            self.assertEqual(self.m.notice_clicks[end_text.REWARD], 0)
+            self.m.handle_notice(board(), self.t + 3)
+            self.m.handle_notice(board(), self.t + 6.2)
+        self.assertEqual(self.mouse.down.call_count, 2)
+        self.mouse.up.assert_called_once()
+        self.assertEqual(self.m.notice_clicks[end_text.REWARD], 1)
+
+    def test_reward_recheck_never_clicks_next_page_or_changes_reconnect(self):
+        self.m.ended = True
+        gift = (end_text.REWARD, (459, 426))
+        reconnect = (end_text.RECONNECT, (370, 410))
+        self.win.frame = Mock(side_effect=board)
+        self.mouse.down.side_effect = [False, None]
+        with patch("web_window.v.controls", return_value=False), \
+                patch("end_text.notice", side_effect=[gift, gift, gift, gift, gift, None, reconnect]):
+            for dt in range(4):
+                self.m.handle_notice(board(), self.t + dt)
+            self.mouse.up.assert_not_called()
+            self.assertIsNone(self.m.notice)
+            self.assertTrue(self.win.click(*reconnect[1], notice=reconnect[0]))
+        self.assertEqual(self.mouse.down.call_args_list,
+                         [call(button="left", stage="reward"), call(button="left")])
+        self.mouse.up.assert_called_once()
+
+    def test_slow_reward_read_needs_identical_new_frame(self):
+        self.m.ended = True
+        gift = (end_text.REWARD, (459, 426))
+        a = board()
+        changed = a.copy()
+        changed[426, 459] ^= 1
+        self.win.frame = Mock(side_effect=[a, changed, a, a.copy()])
+        with patch("end_text.notice", return_value=gift), \
+                patch("web_window.perf_counter", side_effect=[0, 1.384, 2, 3.384]):
+            self.assertFalse(self.win.click(*gift[1], notice=gift[0]))
+            self.mouse.down.assert_not_called()
+            self.assertTrue(self.win.click(*gift[1], notice=gift[0]))
+        self.mouse.down.assert_called_once_with(button="left", stage="reward")
+        self.mouse.up.assert_called_once()
 
     def test_slow_verification_does_not_consume_post_click_cooldown(self):
         self.m.ended = True

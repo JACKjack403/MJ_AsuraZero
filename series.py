@@ -273,6 +273,8 @@ class Match(Session):
         self.clear_help(t)
         self.snapshot(a, "notice")
         self.log("notice", target)
+        if kind == end_text.REWARD and self.ended and getattr(self.w, "electron", False) is True:
+            t = perf_counter()
         self.retry_notice[kind] = t + (5 if kind == end_text.RECONNECT else 1.6)
         if kind == end_text.RECONNECT:
             self.interrupt(t, "已点击重连")

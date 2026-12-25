@@ -299,9 +299,9 @@ class Surface{
       if(r.paint)reasons.push('paint')
       if(age>950)reasons.push('stale')
       if(reasons.length){
-        // 只撤回尚未发送的按下。换牌和续局弹窗只允许单一帧过期。
+        // 只撤回尚未发送的按下。换牌、续局弹窗和奖励翻页只允许单一帧过期。
         const staleOnly=!!this.lastFrame&&reasons.length===1&&reasons[0]==='stale'
-        const retry=(settlement&&exact(viewport))||(staleOnly&&(stage==='exchange'||stage==='rematch'))
+        const retry=(settlement&&exact(viewport))||(staleOnly&&['exchange','rematch','reward'].includes(stage))
         this.log('blocked_input',{viewport,position:p,content,ageMs:Math.round(age),reasons,retry,stage})
         if(retry){
           this.lastFrame=0

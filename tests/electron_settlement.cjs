@@ -76,6 +76,26 @@ test('续局确认刚过 950ms 仍只撤回，失焦或移动时不授予重试'
     assert.equal(t.messages.length+t.calls.length,0)
   }
 })
+test('礼物翻页 1384ms 过期只撤回未发出的操作，其他拦截仍停止',async()=>{
+  const {s,r,down,calls,logs,messages}=scene()
+  r.position={x:579,y:545}
+  s.lastFrame=performance.now()-1384
+  await down(false,'reward')
+  assert.deepEqual(messages,['RECHECK\n'])
+  assert.deepEqual(logs[0][1].reasons,['stale'])
+  assert.equal(s.lastFrame,0)
+  assert.equal(r.down,false)
+  assert.equal(calls.length,0)
+  for(const reason of ['dirty','moved','paint','focus','missing','reconnect']){
+    const t=scene()
+    if(reason==='paint')t.r.paint={}
+    else if(reason==='focus')t.viewport[8]=false
+    else if(reason==='missing')t.s.lastFrame=0
+    else t.s[reason]=true
+    await assert.rejects(t.down(false,reason==='reconnect'?'reconnect':'reward'),/失效/)
+    assert.equal(t.messages.length+t.calls.length,0)
+  }
+})
 test('失焦、视口改变和局内过期帧依旧硬停止',async()=>{
   for(const field of [8,0,null]){
     const {viewport,down,messages,calls}=scene()

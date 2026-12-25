@@ -401,10 +401,21 @@ class WebWindow:
         ):
             return False
         accepted = True
+        stage = None
         if notice is not None:
             result = self.electron and getattr(self.match, "ended", False) is True
+            if result and notice == end_text.REWARD:
+                stage = "reward"
+                started = perf_counter()
             if right or discard or end_text.notice(fresh, electron_result=result) != (notice, target):
                 return False
+            if stage == "reward" and perf_counter() - started >= .95:
+                # 识字本身已耗尽帧时效。只允许完全相同的新画面沿用本次核验。
+                latest = self.frame()
+                if (self.layout.uncertain or self.layout.mapping != mapping
+                        or not np.array_equal(latest, fresh)):
+                    self.match.log("reward_recheck", target)
+                    return False
         elif discard:
             reason = discard_gate(self.match, fresh, target, right)
             if reason == _DARK_LAMP and verify is not None:
@@ -442,7 +453,6 @@ class WebWindow:
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
-        stage = None
         if self.electron and isinstance(verify, rematch.ConfirmCheck):
             stage = "rematch"
         elif (self.electron and not discard and not right and notice is None
@@ -456,7 +466,7 @@ class WebWindow:
                 return False
         elif stage:
             if mouse.down(button="left", stage=stage) is False:
-                # 尚未按下。退出本轮，下一帧重新判断当前弹窗或已选张数。
+                # 尚未按下。退出本轮，下一帧重新判断通知、弹窗或已选张数。
                 self.match.log(stage + "_recheck", target)
                 return False
         else:
