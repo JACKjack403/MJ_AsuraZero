@@ -76,7 +76,12 @@ def respond(request, deadline):
     if request.locked:
         return Action("pass")
     p = t.position
-    wall = wall_left(p, t.river, t.melds, discarding=False)
+    if t.level == ai.DAGUO:
+        from daguo_table import remaining
+
+        wall = remaining(p, t.river, t.melds, discarding=False)
+    else:
+        wall = wall_left(p, t.river, t.melds, discarding=False)
     options = request.options
     if not _kan_safe(t, wall):
         options = tuple(k for k in options if k != "kan")
@@ -137,15 +142,20 @@ class Daguo(StageFour):
 
             picks = exchange(t, request.recommended, deadline - .008)
             return Action("exchange", picks=picks) if picks else Action("wait")
-        action = super().decide(request, deadline)
-        if request.kind == "own_kan" and action.call and t.position:
+        if request.kind == "own_kan" and t.position:
             from daguo_kan import consider
+            from daguo_table import remaining
 
-            take, info = consider(t, action.call, wall_left(t.position, t.river, t.melds),
-                                  deadline - .008)
+            wall = remaining(t.position, t.river, t.melds, discarding=True)
+            if not _kan_safe(t, wall):
+                return Action("pass")
+            action = Current.decide(self, request, deadline)
+            if not action.call:
+                return action
+            take, info = consider(t, action.call, wall, deadline - .008)
             return Action(action.kind, call=action.call, comparison=info) if take else Action(
                 "pass", comparison=info)
-        return action
+        return super().decide(request, deadline)
 
     def discard(self, request, deadline):
         return self._discard(request, deadline, Modules(reserve_seconds=.024))

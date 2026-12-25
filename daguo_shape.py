@@ -36,7 +36,8 @@ _RUNS = tuple((i, i+9, i+18) for i in range(7)) + tuple((i, i+3, i+6) for i in (
 
 
 class Development:
-    def __init__(self, hand, table, stock, depth, position):
+    def __init__(self, hand, table, stock, depth, position, *, early=0., late=0.):
+        self.early, self.late = early, late
         self.table = table
         self.depth = depth
         self.stock = stock
@@ -144,4 +145,7 @@ class Development:
         # 已接近满贯时优先兑现速度。较远的手役只作候选排序，防止重复奖励已有番数。
         established = bonus + useful + int(table.closed)
         scale = 1. if established <= 3 else .65 if established == 4 else .38
+        # 序盘保留复合形。剩余自摸减少时淡化远期手役，不打折已在手的宝牌。
+        shape *= 1 + .18 * self.early - .60 * self.late
+        scale *= 1 - .78 * self.late
         return shape + scale * min(3., ordinary) + .35 * min(4, bonus)

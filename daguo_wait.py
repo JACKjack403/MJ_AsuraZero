@@ -6,6 +6,7 @@ from functools import lru_cache
 import strategy as ai
 import tiles
 from daguo_shape import flexibility
+from daguo_table import Flow
 from fast_shape import _two_sided
 from soul import Search, Wait, _effective, _outs, distribution
 from soul_score import previous
@@ -17,7 +18,9 @@ class Quote:
     speed: float
     cost: float
     finish: float
-    ron_points: float
+    reach: float
+    rates: tuple
+    draw_value: float
 
     @property
     def net(self):
@@ -63,12 +66,12 @@ def _shape(base, need, wins):
 
 
 class WaitModel:
-    def __init__(self, table, need, payers, pace, turns):
+    def __init__(self, table, need, flow):
         self.table = table
         self.need = need
-        self.payers = payers
-        self.pace = pace
-        self.turns = turns
+        self.flow = flow
+        self.pace = flow.pace
+        self.turns = flow.turns
 
     def rank(self, net, copies, cut, red):
         # 同分时进听推演和现场使用同一规则，不依赖遍历顺序或摸牌位置。
@@ -120,14 +123,17 @@ class WaitModel:
                     extra += stock[previous(i)] * (_base_points(han + copies, fu) - points)
             extra *= len(self.table.indicators) / total
         # 仅第一个未被打断的巡目有一发机会。不给所有和牌固定多算一番。
-        extra += .60 / self.turns * (_base_points(han + 1, fu) - points)
+        # 末尾不完整的一圈仍可荣和。等到下一摸才立直时，也要计入这部分机会。
+        rounds = max(1, self.turns, self.flow.throws / max(1, self.flow.payers))
+        extra += .60 / rounds * (_base_points(han + 1, fu) - points)
         return min(8000 - points, extra) / points
 
     def evaluate(self, base, live, stock, past, details, declare):
         total = max(1, sum(stock))
         wins = {tiles._IDS[w[0]] for w in details if w[3] or (w[2] and w[4])}
         shape = _shape(base, self.need, wins)
-        draw = draw_points = ron = ron_points = copies = 0
+        outs = []
+        draw = draw_points = copies = 0
         for name, n, available, r, t, rh, rf, th, tf, *_ in details:
             i = tiles._IDS[name]
             if t:
@@ -136,43 +142,80 @@ class WaitModel:
                     t *= 1 + self._bonus(base, i, stock, total, th, tf)
                 draw_points += available * t
             if r:
-                mass = n * self.ease(i, live, past, shape, declare)
-                ron += mass
+                # 送出的牌能被打出但不能自摸，收牌者退场的可能性随在场人数折算。
+                effective = available + (n - available) * self.flow.payers / 3
+                mass = effective * self.ease(i, live, past, shape, declare)
                 if declare:
                     r *= 1 + self._bonus(base, i, stock, total, rh, rf)
-                ron_points += mass * r
+                outs.append((i, mass, r))
             copies += n if r else available if t else 0
-        # 先等在场各家的舍牌，再到自摸。每个分支首次和牌后停止累计。
-        ron_rate = 1 - (1 - min(.45, ron / total)) ** self.payers
-        ron_income = ron_rate * ron_points / ron if ron else 0.
-        survive, gain = 1., 0.
-        for turn in range(min(self.turns, total)):
-            gain += survive * ron_income
-            survive *= 1 - ron_rate
-            hit = min(1., draw / (total - turn))
-            gain += survive * hit * draw_points / max(1, draw)
-            survive *= 1 - hit
-        cost = survive * 1000 * min(.93, .18 + self.pace * .012) if declare else 0.
-        speed = 900 * (1 - survive) + (min(100, 12 * copies) if copies else -80)
-        return Quote(gain, speed, cost, 1 - survive, ron_points)
+        gain, finish, reach, rates = self.flow.income(outs, draw, draw_points, total)
+        cost = (1 - finish) * 1000 * min(.93, .18 + self.pace * .012) if declare else 0.
+        speed = (900 + 450 * self.flow.late) * finish
+        speed += (1 - self.flow.late) * (min(100, 12 * copies) if copies else -80)
+        return Quote(gain, speed, cost, finish, reach, rates, draw_points / max(1, draw))
+
+    def quote(self, state, wait, declare=False):
+        return self.evaluate(state.base, state.live, state.stock, state.past, wait.details, declare)
+
+    def ready_value(self, state, silent, declared, *, delayed):
+        """跳过后，只有前面没和、能再摸切，才有下一巡立直的增益。"""
+        args = state.base, state.live, state.stock, state.past
+        now = self.evaluate(*args, silent, False)
+        if not declared:
+            return now.net
+        if not delayed:
+            return max(now.net, self.evaluate(*args, declared, True).net)
+        if not now.reach:
+            return now.net
+        future = WaitModel(self.table, self.need, self.flow.after_draw(same_window=True))
+        extra = future.evaluate(*args, declared, True).net - future.evaluate(*args, silent, False).net
+        return now.net + now.reach * max(0., extra)
 
 
 @dataclass(frozen=True)
 class ProjectedWait(Wait):
     """保留真实张数与逐张番符。只有计算未来路径的期望时才折算出和难度。"""
     quote: Quote
+    flow: Flow
 
     def outcome(self, sizes, total):
-        ready, win, gain, quality, ron = super().outcome(sizes, total)
-        # 上层收入公式仍会乘通用的 0.68，先抵消它，避免重复折扣。
-        adjusted = ron * self.quote.ron_points / (.68 * self.ron) if self.ron else 0.
-        return ready, win, gain, .5 * quality + self.quote.net / 400, adjusted
+        # 进张只发生在自己摸牌时，荣和只从进听后的下一家开始。不能重复赢同一局。
+        ready = win = ron = 0.
+        for path, rates in zip(self.flow.windows, self.quote.rates):
+            p = [1.] + [0.] * len(sizes)
+            taken = 0
+            for seat in path:
+                if seat != 3:
+                    hit, points = rates[seat]
+                    ron += p[-1] * points
+                    p[-1] *= 1 - hit
+                    continue
+                left = max(1, total - taken)
+                hit = p[-1] * min(1., self.drawable / left)
+                p[-1] -= hit
+                win += hit
+                for j in range(min(taken, len(sizes) - 1), -1, -1):
+                    hit = p[j] * min(1., sizes[j] / left)
+                    p[j] -= hit
+                    p[j+1] += hit
+                    if j == len(sizes) - 1 and taken < 3:
+                        ready += hit
+                taken += 1
+        n = len(self.flow.windows)
+        quality = .5 * self.quality + self.quote.net / 400
+        if self.flow.turns < len(sizes):
+            quality = 0.
+        # 对外仍用通用推演的单家荣和字段，上层会乘回人数及 0.68。
+        return (ready / n, win / n, win * self.quote.draw_value / n, quality,
+                ron / (n * .68 * max(1, self.flow.payers)))
 
 
 class AttackSearch(Search):
     def __init__(self, *args, model, **kwargs):
         super().__init__(*args, **kwargs)
         self.model = model
+        self.future = WaitModel(self.table, self.need, model.flow.after_draw())
         self.projections = {}
 
     def wait(self, state, offer=True):
@@ -182,15 +225,20 @@ class AttackSearch(Search):
 
     def _continuation(self, child, offer):
         silent = super().wait(child, False)
-        best, value = silent, self.quote(child, silent, False)
+        best, value = silent, self.future.quote(child, silent)
         if offer and self.table.closed and self.riichi:
             declared = super().wait(child, True)
             if declared.ron:
-                quote = self.quote(child, declared, True)
+                quote = self.future.quote(child, declared, True)
                 if quote.net > value.net:
                     best, value = declared, quote
         return ProjectedWait(best.live, best.drawable, best.average, best.quality,
-                             best.details, value)
+                             best.details, value, self.model.flow)
+
+    def improvements(self, state, effective):
+        if self.model.turns <= state.depth:
+            return {}
+        return super().improvements(state, effective)
 
     def next_state(self, state, draw, depth, offer=True):
         key = state, draw, depth, offer
@@ -222,13 +270,9 @@ class AttackSearch(Search):
         self.cache[key] = best
         return best
 
-    def quote(self, state, wait, declare):
-        return self.model.evaluate(state.base, state.live, state.stock, state.past,
-                                   wait.details, declare)
-
     def silent(self, state, original, battle=None):
         """保听换牌。即使枚数相同或略少，也比较荣和难度和实际增值。"""
-        baseline = self.quote(state, original, False)
+        baseline = self.future.quote(state, original)
         total = sum(state.stock)
         won = _outs(state.base, self.need, 0)
         changes = []
@@ -240,14 +284,14 @@ class AttackSearch(Search):
             if not child:
                 continue
             w = self.wait(child, False)
-            better = self.quote(child, w, False)
+            better = self.future.quote(child, w)
             # 摸走一张使未知牌总数减一，本身不算换听收益。
             if not w.live or better.net <= baseline.net + max(1., baseline.net / max(1, total-1)):
                 continue
             if self.table.closed and self.riichi:
                 declared = self.wait(child, True)
                 if declared.ron:
-                    better = max(better, self.quote(child, declared, True), key=lambda q: q.net)
+                    better = max(better, self.future.quote(child, declared, True), key=lambda q: q.net)
             changes.append((i, n, better.net - baseline.net))
 
         # 只记首次成功改良相对于维持原听口的增量，预留未和、剩余巡数的折扣。
@@ -259,5 +303,5 @@ class AttackSearch(Search):
             remaining = (turns - k - 1) / turns
             extra += miss * remaining * increment / (total - k)
             miss *= max(0., 1 - hits / (total - k)) * (1 - baseline.finish) ** (1 / turns)
-        _, win = distribution([original.drawable], total)
+        _, win = distribution([original.drawable], total, turns)
         return win, win * original.average, 0., tuple(ai.NAMES[i] for i, _, _ in changes), .8 * extra

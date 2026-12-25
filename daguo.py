@@ -6,7 +6,9 @@ from functools import partial
 import soul_opponents
 import tiles
 from daguo_shape import Development
+from daguo_table import Flow, remaining
 from daguo_wait import AttackSearch, WaitModel
+from soul import distribution
 from soul_defense import Battle, Choice, Plan
 from soul_score import Table
 from table_state import Position
@@ -21,7 +23,7 @@ class Attack(Battle):
     risks = (soul_opponents.Risk(0., 0., ()),) * 34
 
     def __init__(self, position, hand, positions, scores, left, stock, locked, *,
-                 shown, melds, model, past=()):
+                 shown, melds, model, past=(), river=()):
         self.position = p = position or Position()
         self.hand = hand
         self.ids, self.counts = tiles._parse(hand)
@@ -30,18 +32,18 @@ class Attack(Battle):
         self.stock = stock
         self.locked = locked
         self.cuts = {i: self.risks[i] for i in positions}
-        self.payers = p.opponents if p.opponents is not None else len(p.active) or 2
-        self.pace = max([len(p.own)] + [len(r.river) + len(r.called) for r in p.active])
-        self.turns = min(5, max(1, 18 - self.pace))
+        self.flow = Flow(p, remaining(p, river, melds, discarding=True))
+        self.payers, self.pace, self.turns = self.flow.payers, self.flow.pace, self.flow.turns
         self.table = Table.read(p, melds)
         self.shown = tuple(shown)
         self.model = model
         self.seen = tuple(4 - n for n in left)
         self.left = left
         self.past = frozenset(past)
-        self.waits = WaitModel(self.table, self.need, self.payers, self.pace, self.turns)
+        self.waits = WaitModel(self.table, self.need, self.flow)
         if self.depth:
-            self.development = Development(hand, self.table, stock, self.depth, p)
+            self.development = Development(hand, self.table, stock, self.depth, p,
+                                           early=self.flow.early, late=self.flow.late)
 
     def search_modules(self, modules):
         return replace(modules, search=partial(AttackSearch, model=self.waits))
@@ -82,10 +84,12 @@ class Attack(Battle):
         if not f:
             return c
         # 点数期望之外单列速度，避免因为少数高番分支放弃好形。
-        speed = 300 * f.ready3 + 600 * f.tsumo5
+        speed = (300 + 240 * self.flow.late) * f.ready3 + 600 * f.tsumo5
         if f.entry:
-            speed += 90 * f.entry.bonus
-        return replace(c, value=c.value + speed, net=c.net + speed)
+            speed += 90 * (1 - self.flow.late) * f.entry.bonus
+        # 预测已按可用次数逐步截断，不再按通用的五巡比例打第二次折扣。
+        gain = f.gain5 + .68 * self.payers * f.ron5
+        return replace(c, gain=gain, value=c.value + speed, net=c.value + speed + gain)
 
     def choose(self, candidates):
         rows = [(d, self._attack(d, declare)) for d, declare in candidates]
@@ -117,6 +121,13 @@ class Attack(Battle):
         else:
             rows.sort(key=lambda row: row[1].net, reverse=True)
         d, c = rows[0]
+        if not self.depth and d.forecast and self.turns < 5:
+            # 共享听牌预测默认为五摸，给大果的结果改用当前真正可摸的次数。
+            draw = sum(w[2] for w in d.forecast.waits if w[4])
+            points = sum(w[2] * w[4] for w in d.forecast.waits)
+            _, win = distribution([draw], sum(self.stock), self.turns)
+            d = replace(d, forecast=replace(d.forecast, tsumo5=win,
+                                             gain5=win * points / max(1, draw)))
         scored = None if self.depth else all(x.forecast is not None for x, _ in candidates)
         plan = Plan("避一发" if rivals else "大果进攻", c.action == "立直", c,
                     tuple(alt for _, alt in rows[1:4]), rivals, by_seat.get(d.index, ()), 0,

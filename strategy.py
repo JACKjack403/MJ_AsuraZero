@@ -220,7 +220,7 @@ def decide(
             from daguo import Attack
 
             battle = Attack(position, hand, positions, scores, left, drawable, locked,
-                            shown=shown, melds=melds, model=modules.model, past=past)
+                            shown=shown, melds=melds, model=modules.model, past=past, river=river)
             modules = battle.search_modules(modules)
         elif position and position.active and position.opponents != 0:
             battle = modules.defense(position, hand, positions, scores, left, drawable, locked,

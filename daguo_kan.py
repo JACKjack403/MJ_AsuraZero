@@ -5,6 +5,7 @@ from time import perf_counter
 
 import strategy as ai
 import tiles
+from daguo_table import Flow
 from daguo_wait import WaitModel, _base_points
 from soul import Search, State
 from soul_score import Table, previous, red_tiles
@@ -21,7 +22,7 @@ def _with_kan(melds, call):
     return ()
 
 
-def _bonus_waits(details, base, melds, stock):
+def _bonus_waits(details, base, melds, stock, *, replacement=False):
     """用未见指示牌的分布估算新增杠宝。无役的一侧仍然不能荣和。"""
     exposed = tiles._parse(x for _, group in melds for x in group)[1]
     total = max(1, sum(stock))
@@ -29,24 +30,23 @@ def _bonus_waits(details, base, melds, stock):
     for name, n, draw, ron, tsumo, rh, rf, th, tf, *yaku in details:
         win = tiles._IDS[name]
 
-        def estimate(points, han, fu):
+        def estimate(points, han, fu, extra_han=0):
             if not points or not han or not fu or han >= 13:
                 return points
             basic = _base_points(han, fu)
-            extra = sum(stock[previous(i)] * (_base_points(han + k + (i == win), fu) - basic)
+            raised = _base_points(han + extra_han, fu)
+            extra = sum(stock[previous(i)] * (_base_points(han + extra_han + k + (i == win), fu) - raised)
                         for i, k in enumerate(counts) if k or i == win)
-            return points * (1 + extra / total / basic)
+            return points * (raised + extra / total) / basic
 
-        yield (name, n, draw, estimate(ron, rh, rf), estimate(tsumo, th, tf),
+        yield (name, n, draw, estimate(ron, rh, rf), estimate(tsumo, th, tf, int(replacement)),
                rh, rf, th, tf, *yaku)
 
 
-def _replacement(wait, stock):
-    # 岭上即和发生在宣言立直之前，只对这一次自摸估计额外一番。
-    direct = 0.
-    for _, _, copies, _, points, _, _, han, fu, *_ in wait.details:
-        if points and han and fu:
-            direct += copies * (900 + points * _base_points(han+1, fu) / _base_points(han, fu))
+def _replacement(wait, base, groups, stock):
+    # 补摸即和在宣言立直之前。岭上和杠宝一起计入，避免分开相乘越过满贯等上限。
+    rows = _bonus_waits(wait.details, base, groups, stock, replacement=True)
+    direct = sum(n * (900 + points) for _, _, n, _, points, *_ in rows if points)
     total = max(1, sum(stock))
     return direct / total, 1 - wait.drawable / total
 
@@ -66,46 +66,47 @@ def consider(table, call, wall, deadline):
 
 def _compare(t, call, wall, stop, melds):
     p = t.position or Position()
-    payers = p.opponents if p.opponents is not None else len(p.active) or 2
     own = call.kind != "kan"
+    source = None if own else p.last[0]
+    skip = Flow(p, wall, after=source or "self", source=source)
+    take = Flow(p, wall - 1, source=source)
     left = ai._stock(tiles._parse(t.hand)[1], t.river, t.shown, p)
     sent = tiles._parse(t.sent)[1]
     seen = tiles._parse(x for r in p.rivals for row in (r.river, *r.groups) for x in row)[1]
     stock = tuple(max(0, n - max(0, s-v)) for n, s, v in zip(left, sent, seen))
     past = frozenset(tiles._IDS[x] for x in (*t.river, *p.own, *p.own_called) if x in tiles._IDS)
-    pace = max([len(p.own), len(t.river)] + [len(r.river) + len(r.called) for r in p.active])
     enough = not p.scores or p.scores[-1] >= 1000
 
     def evaluate(hand, groups, river, kan):
         need = (len(hand)-1)//3
         base = tiles._parse(hand)[1]
         depth = ai.distance(base, need)
-        turns = min(5, (wall - int(kan)) // (payers + 1))
+        flow = take if kan else skip
         if depth:
             # 未听时只比较同向听下的实际进张，补摸一次也能提前进听。
             live = sum(stock[i] for i in ai._outs(base, need, depth, stock))
-            return depth, live * (turns + int(kan))
+            return depth, live * (min(5, flow.draws) + int(kan))
         score_table = Table.read(p, groups)
         search = Search(score_table, need, stop, enough)
         state = State(base, left, stock, river, red_tiles(hand), 0)
         silent = search.wait(state, False)
 
-        def price(wait, declare, span):
-            model = WaitModel(score_table, need, payers, pace, span)
-            rows = wait.details
+        def rows(wait):
             if kan:
-                rows = tuple(_bonus_waits(rows, base, groups, stock))
-            return model.evaluate(base, left, stock, river, rows, declare).net
+                return tuple(_bonus_waits(wait.details, base, groups, stock))
+            return wait.details
 
-        value = price(silent, False, turns)
         # 跳过大明杠后要等下一次自摸才能立直。暗杠后可在补摸再切时立直。
-        available = turns - int(not kan and (not own or t.riichi_offer is False))
-        if enough and score_table.closed and available > 0:
+        delayed = not kan and (not own or t.riichi_offer is False)
+        riichi = ()
+        if enough and score_table.closed and (not delayed or flow.turns):
             declared = search.wait(state, True)
             if declared.ron:
-                value = max(value, price(declared, True, available))
+                riichi = rows(declared)
+        model = WaitModel(score_table, need, flow)
+        value = model.ready_value(state, rows(silent), riichi, delayed=delayed)
         if kan:
-            direct, miss = _replacement(silent, stock)
+            direct, miss = _replacement(silent, base, groups, stock)
             value = direct + miss * value
         return 0, value
 
