@@ -15,6 +15,7 @@ REPLAY = "再来一局"
 POPUP_OK = "弹窗确认"
 RECONNECT = "恢复对局"
 REWARD = "对局礼物"
+REWARD_BLANK = (459, 426)
 PROGRESS_OK = "任务进度确认"
 PROGRESS_BLANK = "任务进度空白"
 NEXT = {"确认", "继续", "下一步", "确定"}
@@ -392,6 +393,37 @@ def _reward_title(frame, top, *, electron_result=False):
                for word, conf in _read([prefix, cv2.cvtColor(prefix[:, :, 0], cv2.COLOR_GRAY2BGR)]))
 
 
+def _reward_landing_blocked(frame):
+    # 按钮与背景粘连时轮廓可能不完整，落点被蓝色或金色按钮主体覆盖也不点。
+    hue, saturation, value = cv2.split(cv2.cvtColor(frame[414:439, 416:503], cv2.COLOR_BGR2HSV))
+    button = ((96 <= hue) & (hue <= 123)) | ((12 <= hue) & (hue <= 36))
+    return (button & (saturation >= 90) & (value > 152)).mean() > .6
+
+
+def same_reward_banner(before, latest, target):
+    """只复核已完整识字的全宽奖励浮层，不能用来单独识别或选择落点。"""
+    if target != REWARD_BLANK or room.score(latest, "friend", 566, 353, 16) > .54:
+        return False
+    if v.controls(latest) or v.exchange(latest) or _reward_landing_blocked(latest):
+        return False
+    if dialog_bounds(latest) != dialog_bounds(before):
+        return False
+    top, bottom = (_reward_border(latest, y) for y in (180, 373))
+    if top is None or bottom is None or not 165 <= bottom - top <= 225:
+        return False
+    for y, line in ((180, top), (373, bottom)):
+        old = _reward_border(before, y)
+        if old is None or abs(old - line) > 1:
+            return False
+    if any(lit(latest, p) for p, _ in _button_boxes(latest, top + 12, include_wide=True)):
+        return False
+    # 角色和粒子可动。对物品、文字、空白点击区逐小块检查，避免整屏平均掩盖新选项。
+    panel = np.s_[top + 3:455, 306:612]
+    if cv2.blur(cv2.absdiff(before[panel], latest[panel]), (10, 8)).max() > 24:
+        return False
+    return _reward_title(latest, top, electron_result=True)
+
+
 def reward(frame, *, electron_result=False):
     """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
     top = _reward_border(frame, 180)
@@ -423,12 +455,9 @@ def reward(frame, *, electron_result=False):
     # 全宽奖励浮层可能完全没有平整的暗区。核对标题、两条横线及前景按钮后，
     # 使用底部提示区的共同中心，避免边缘亮度造成一像素抖动而复核失败。
     if banner:
-        # 按钮与背景粘连时轮廓可能不完整，落点被蓝色或金色按钮主体覆盖也不点。
-        hue, saturation, value = cv2.split(cv2.cvtColor(frame[414:439, 416:503], cv2.COLOR_BGR2HSV))
-        button = ((96 <= hue) & (hue <= 123)) | ((12 <= hue) & (hue <= 36))
-        if _dialog_outline(frame) or (button & (saturation >= 90) & (value > 152)).mean() > .6:
+        if _dialog_outline(frame) or _reward_landing_blocked(frame):
             return None
-        return (REWARD, (459, 426))
+        return (REWARD, REWARD_BLANK)
     if not (heading or hint):
         return None
     # 避开手牌、物品图标、右下角的结算按钮以及两侧的开关。

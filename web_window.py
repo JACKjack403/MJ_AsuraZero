@@ -406,14 +406,16 @@ class WebWindow:
             result = self.electron and getattr(self.match, "ended", False) is True
             if result and notice == end_text.REWARD:
                 stage = "reward"
+                # 全宽奖励页为截图传输和按下前检查预留余量，Electron 仍执行 950ms 硬限制。
+                refresh_after = .80 if target == end_text.REWARD_BLANK else .95
                 started = perf_counter()
             if right or discard or end_text.notice(fresh, electron_result=result) != (notice, target):
                 return False
-            if stage == "reward" and perf_counter() - started >= .95:
-                # 识字本身已耗尽帧时效。只允许完全相同的新画面沿用本次核验。
+            if stage == "reward" and perf_counter() - started >= refresh_after:
                 latest = self.frame()
                 if (self.layout.uncertain or self.layout.mapping != mapping
-                        or not np.array_equal(latest, fresh)):
+                        or not (np.array_equal(latest, fresh)
+                                or end_text.same_reward_banner(fresh, latest, target))):
                     self.match.log("reward_recheck", target)
                     return False
         elif discard:

@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
+import numpy as np
+
 import end_text
 import rematch
 from series import Match
@@ -156,7 +158,7 @@ class StageRecheck(TestCase):
                          [call(button="left", stage="reward"), call(button="left")])
         self.mouse.up.assert_called_once()
 
-    def test_slow_reward_read_needs_identical_new_frame(self):
+    def test_slow_reward_read_still_needs_identical_frame_without_banner(self):
         self.m.ended = True
         gift = (end_text.REWARD, (459, 426))
         a = board()
@@ -169,6 +171,59 @@ class StageRecheck(TestCase):
             self.mouse.down.assert_not_called()
             self.assertTrue(self.win.click(*gift[1], notice=gift[0]))
         self.mouse.down.assert_called_once_with(button="left", stage="reward")
+        self.mouse.up.assert_called_once()
+
+    def test_slow_reward_read_allows_animation_only_on_same_clear_banner(self):
+        self.m.ended = True
+        a = np.full((562, 918, 3), 45, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        stamp(a, "reward_title", 381, 119)
+        a[210:275, 375:440] = (70, 120, 80)
+        b = a.copy()
+        b[90:415, 50:250] = 145  # 角色特效
+        b[215:440:2, 342:555] -= 2  # 物品和落点的微小亮度变化
+        with patch("end_text.labels", return_value=[]) as full_read, \
+                patch("web_window.perf_counter", side_effect=[0, 1.384]):
+            self.win.frame = Mock(side_effect=[a, b])
+            self.assertTrue(self.win.click(459, 426, notice=end_text.REWARD))
+        full_read.assert_called_once()
+        self.mouse.down.assert_called_once_with(button="left", stage="reward")
+        self.mouse.up.assert_called_once()
+
+        self.mouse.reset_mock()
+        self.assertFalse(end_text.same_reward_banner(a, b, (269, 405)))
+        for region, color in (
+            (np.s_[119:160, 381:537], 45), (np.s_[178:180], 45), (np.s_[372:374], 45),
+            (np.s_[210:275, 375:440], 155), (np.s_[414:439, 416:503], (77, 210, 255)),
+            (np.s_[465:512, 652:801], (245, 125, 35)), (np.s_[202:355, 245:681], (123, 170, 236)),
+        ):
+            changed = b.copy()
+            changed[region] = color
+            with self.subTest(region=region), patch("end_text.labels", return_value=[]), \
+                    patch("web_window.perf_counter", side_effect=[0, 1.384]):
+                self.win.frame = Mock(side_effect=[a, changed])
+                self.assertFalse(self.win.click(459, 426, notice=end_text.REWARD))
+        self.mouse.down.assert_not_called()
+        self.mouse.up.assert_not_called()
+
+    def test_reward_refresh_keeps_viewport_guard_and_other_notice_timing(self):
+        self.m.ended = True
+        a = board()
+
+        def moved():
+            if self.win.frame.call_count == 3:
+                self.win.layout.uncertain = True
+            return a
+
+        self.win.frame = Mock(side_effect=moved)
+        with patch("end_text.notice", side_effect=[(end_text.REWARD, (269, 405)),
+                                                   (end_text.REWARD, (459, 426))]), \
+                patch("web_window.perf_counter", side_effect=[0, .90, 1, 1.90]):
+            self.assertTrue(self.win.click(269, 405, notice=end_text.REWARD))
+            self.win.frame.assert_called_once()
+            self.assertFalse(self.win.click(459, 426, notice=end_text.REWARD))
+        self.assertEqual(self.win.frame.call_count, 3)
+        self.mouse.down.assert_called_once()
         self.mouse.up.assert_called_once()
 
     def test_slow_verification_does_not_consume_post_click_cooldown(self):
