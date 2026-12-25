@@ -915,7 +915,8 @@ class Match(Session):
     def run_game(self, position, target, stop):
         observer = Observer(self.folder, self.emit)
         observer.connect(self.tactics)
-        token = avatar_check.set(AvatarCheck() if self.level in SOUL_LEVELS else None)
+        recover_draw = self.level == DAGUO and getattr(self.w, "electron", False) is True
+        token = avatar_check.set(AvatarCheck(recover_draw=recover_draw) if self.level in SOUL_LEVELS else None)
         try:
             return self._run_game(position, target, stop, observer)
         finally:

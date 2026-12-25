@@ -14,6 +14,7 @@ SLOTS = {
     "skip": (586, 393, 658, 428),
     "riichi": (451, 395, 519, 428),
     "single": (460, 392, 502, 431),
+    "second": (323, 392, 365, 431),
 }
 
 
@@ -72,3 +73,21 @@ def moving_action(frame, *, warm):
             if warm and (refs["riichi"] * directions(shifted, "riichi")).sum(axis=1).min() >= .93:
                 found.add("riichi")
     return found.pop() if len(found) == 1 else None
+
+
+def kan_beside_riichi(frame):
+    """第二格书法「槓」须和已读清的「跳過」「立直」在同一偏移下同时通过。"""
+    refs = _refs()
+    found = False
+    for dy in (1, 0, 2):
+        for dx in range(11):
+            shifted = frame[dy:, dx:]
+            if any((refs[key] * directions(shifted, key)).sum(axis=1).min() < .93
+                   for key in ("skip", "riichi")):
+                continue
+            glyph = directions(shifted, "second")
+            if any((refs[key] * glyph).sum(axis=1).min() >= .86 for key in ("chi", "pon", "win")):
+                return False
+            if (refs["kan"] * glyph).sum(axis=1).min() >= .93:
+                found = True
+    return found

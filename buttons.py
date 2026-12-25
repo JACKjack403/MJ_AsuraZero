@@ -255,7 +255,8 @@ avatar_check = ContextVar("avatar_check", default=None)
 
 
 class AvatarCheck:
-    def __init__(self):
+    def __init__(self, *, recover_draw=False):
+        self.recover_draw = recover_draw
         self.reference = self.candidate = self.candidate_seat = None
         self.candidate_exchange = False
 
@@ -400,6 +401,10 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
                 crop = a[389:439, cx-50:cx+50]
             beside_pon = (brush and index == 2 and "pon" in result and avatar_check.get() is not None)
             name = _word(crop, beside_pon=beside_pon) or "uncertain"
+            if (name == "uncertain" and index == 2 and brush and first == "riichi"
+                    and include_pon and getattr(avatar_check.get(), "recover_draw", False) is True
+                    and brush_text.kan_beside_riichi(a)):
+                name = "kan"
             if (include_pon and index == 3 and name == "uncertain"
                     and abs(cx-209) <= 5 and abs(y-414) <= 5
                     and len(result) > 1 and result.keys() <= {"skip", "chi", "pon", "kan", "riichi"}):
