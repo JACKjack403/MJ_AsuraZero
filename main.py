@@ -553,18 +553,23 @@ class Session:
         return self.prompt_probes.get(kind, (0, 0, 0))[1] > 0
 
     def _begin_draw_prompt(self, frame, xs, opts):
-        """鸣牌跳过和摸牌立直之间可能没有两帧空白。只解除上一笔跳过的回执。"""
+        """鸣牌跳过和摸牌立直或暗杠之间可能没有两帧空白。只解除上一笔跳过的回执。"""
         old = self._opponent_skip
         if (old is None or self.prompt_probes.get("skip") is not old
-                or opts.keys() not in ({"riichi", "skip"}, {"riichi", "kan", "skip"})
+                or opts.keys() not in ({"riichi", "skip"}, {"riichi", "kan", "skip"}, {"kan", "skip"})
                 or self.prompt_win or self.declared or self.riichi_active or self.special_started is not None
                 or self.clicked is not None or self.tactics.opened or self.tactics.declined
                 or self.tactics.call_sent_at is not None or self.tactics.kan
                 or any(self.prompt_sent(k) for k in ("call", "kan", "riichi", "win"))
                 or len(xs) != 14 or not 55 <= xs[-1] - xs[-2] <= 65):
             return
+        if "riichi" not in opts:
+            # 单独的暗杠应紧邻跳过，不能把上一组按钮残留的第二格当作新提示。
+            x, y = opts["kan"]
+            if abs(opts["skip"][0] - x - 137) > 6 or abs(opts["skip"][1] - y) > 6:
+                return
         hand = read_hand(frame, xs, verify=True)
-        if not readable(hand, 14) or not tiles.riichi_discards(hand):
+        if not readable(hand, 14) or ("riichi" in opts and not tiles.riichi_discards(hand)):
             return
         # 同屏的杠必须有暗杠牌形佐证，赤五与普通五按同种计数。
         if "kan" in opts and 4 not in tiles._parse(hand)[1]:
@@ -1322,7 +1327,7 @@ class Session:
         else:
             xs = restored or layout(a)
         opts = buttons(a, include_pon=True) if self.level in CALL_LEVELS else buttons(a)
-        if "riichi" in opts and not pending_meld and not packed:
+        if self._opponent_skip is not None and not pending_meld and not packed:
             self._begin_draw_prompt(a, xs, opts)
         self.report_options(opts, a)
         if "win" in opts:

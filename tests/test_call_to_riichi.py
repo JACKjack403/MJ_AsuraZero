@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from calls_ai import Call
 from countdown import Reading
 from position_ai import Feed
 from series import Match
@@ -89,6 +90,26 @@ class CallToRiichi(TestCase):
                 order = self.step(s, 728.671, self.draw, KAN_DRAW, kan=take_kan)
                 self.assertEqual(order, ["kan"] if take_kan else ["kan", "riichi"])
                 self.assertEqual(self.pressed, [SKIP, KAN_DRAW["kan"] if take_kan else READY])
+
+    def test_kan_alone_after_opponent_skip_still_requires_a_real_draw_and_quad(self):
+        # 摸到第四张但未听牌，仍须由原策略决定是否暗杠。
+        hand = tuple("1m 4m 8m 3p 3p 3p 5p 8p 1s 4s 8s 2z 4z 3p".split())
+        quad = Call("ankan", ("3p",) * 4, tuple(x for x in hand if x != "3p"))
+        for plan in (quad, None):
+            with self.subTest(kan=plan):
+                s = self.session()
+                self.call, self.draw = board(hand[:-1]), board(hand)
+                self.call[211:239, 398:411] = (10, 230, 244)
+                self.step(s, 0, self.call, {"chi": READY, "skip": SKIP})
+                old = s.prompt_probes["skip"]
+                opts = {"kan": READY, "skip": SKIP}
+                self.step(s, .4, self.draw, dict(opts, kan=(346, 414)))
+                self.assertIs(s.prompt_probes["skip"], old)
+                self.step(s, .5, board(HAND), opts)
+                self.assertIs(s.prompt_probes["skip"], old)
+                for dt in (.7, 1.1):
+                    self.step(s, dt, self.draw, opts, kan=plan)
+                self.assertEqual(self.pressed, [SKIP, READY if plan else SKIP])
 
     def test_stale_kan_or_unknown_option_does_not_release_skip(self):
         for hand, opts in ((HAND, KAN_DRAW), (QUAD, dict(KAN_DRAW, uncertain=(209, 414)))):
