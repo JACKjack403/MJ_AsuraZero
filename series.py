@@ -14,7 +14,7 @@ from handlayout import layout
 from main import Session
 from play_state import RoomState
 from river_log import Observer
-from strategy import ORIGINAL, SOUL_LEVELS
+from strategy import DAGUO, ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
 from play_read import lit_opponent
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
@@ -458,10 +458,21 @@ class Match(Session):
 
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
+        # 摊牌可能先清掉自摸状态，随后才出现演出或更新分数。只记原有提醒窗口，
+        # 不重置出牌复核期限，也不延长自动和牌等待。
+        electron_draw = self.level == DAGUO and getattr(self.w, "electron", False) is True
+        if electron_draw and self.auto_win_at is not None:
+            self.win_hint_until = self.auto_win_at + 7
         if (t < self.win_hint_until and not self.short_turn.clock_seen
                 and not (self.sent_discard or self.meld_pending or self.declared or self.exchange_active)
-                and v.own(a) and not layout(a) and not buttons(a, include_pon=True)):
+                and (not electron_draw or (self.auto_win_at is None and self.timer.deadline is None
+                                           and self.clicked is None and self.tactics.call_sent_at is None))
+                and (v.own(a) or (electron_draw and not lit_opponent(a)
+                                  and (self.recovery.deadline is not None or self.unread_since is not None)))
+                and not layout(a) and not buttons(a, include_pon=True)):
             # 摊牌后计分时回合灯可能短暂亮起，没有可出的手牌。
+            if electron_draw:
+                self.opponent_sample = None  # 过场两侧的亮灯不能算连续两帧。
             self.own_at = self.unread_since = None
             self.clear_help(t)
             return True
