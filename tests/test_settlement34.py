@@ -88,6 +88,35 @@ class SyntheticSettlement(TestCase):
                 with patch("end_text._read", return_value=[prefix, prefix]):
                     self.assertIsNone(end_text.notice(a))
 
+    def test_electron_result_recovers_gold_title_only_with_both_halves_and_no_actions(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        # 整幅蓝通道没有字，仅红绿分量可见右半标题。
+        ink = load(BASE / "samples" / "reward_title.png")[:, 78:, 0]
+        a[119:160, 459:537, 1:] = ink[:, :, None]
+        target = (end_text.REWARD, (459, 426))
+
+        def read(parts):
+            return [("获得", .94) if p.shape[1] == 85 else ("获得与", .70) for p in parts]
+
+        with patch("end_text.labels", return_value=[]) as rows, patch("end_text._read", side_effect=read):
+            self.assertIsNone(end_text.notice(a))
+            self.assertEqual(end_text.notice(a, electron_result=True), target)
+            for start, end in ((119, 160), (178, 180), (372, 374)):
+                b = a.copy()
+                b[start:end] = 160
+                self.assertIsNone(end_text.notice(b, electron_result=True))
+            b = a.copy()
+            b[396:468, 340:579] = (77, 210, 255)
+            self.assertIsNone(end_text.notice(b, electron_result=True))
+            for word in ("确认", "自选", "领取", "购买", "网络连接", "取消"):
+                rows.return_value = [(word, .98, (329, 350))]
+                self.assertIsNone(end_text.notice(a, electron_result=True))
+            rows.return_value = []
+            for prefix in (("获得", .89), ("选择", .99)):
+                with patch("end_text._read", return_value=[prefix]):
+                    self.assertIsNone(end_text.notice(a, electron_result=True))
+
     def test_reward_checks_full_contours_and_button_fill_at_landing(self):
         a = np.full((562, 918, 3), 160, np.uint8)
         a[178:180] = a[372:374] = (210, 255, 255)

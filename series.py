@@ -250,7 +250,7 @@ class Match(Session):
             self.retry_notice.pop(end_text.REWARD, None)
             self.next_notice = t + 0.55
             return False
-        target = end_text.notice(a)
+        target = end_text.notice(a, electron_result=self.ended and getattr(self.w, "electron", False) is True)
         previous = self.notice
         self.notice = target
         if not target:

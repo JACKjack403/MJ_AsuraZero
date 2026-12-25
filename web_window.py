@@ -400,7 +400,8 @@ class WebWindow:
             return False
         accepted = True
         if notice is not None:
-            if right or discard or end_text.notice(fresh) != (notice, target):
+            result = self.electron and getattr(self.match, "ended", False) is True
+            if right or discard or end_text.notice(fresh, electron_result=result) != (notice, target):
                 return False
         elif discard:
             reason = discard_gate(self.match, fresh, target, right)

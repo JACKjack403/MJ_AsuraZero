@@ -363,7 +363,7 @@ def _reward_border(frame, center):
         return center - radius + row
 
 
-def _reward_title(frame, top):
+def _reward_title(frame, top, *, electron_result=False):
     area = frame[top-78:top-3, 354:572]
     blue = cv2.GaussianBlur(area[:, :, 0], (5, 5), 1)
     if any(cv2.matchTemplate(blue, ref, cv2.TM_CCOEFF_NORMED).max() > .70
@@ -379,17 +379,25 @@ def _reward_title(frame, top):
     suffix = blue[14:70, 98:196]
     if not any(cv2.matchTemplate(suffix, ref[:, ref.shape[1] // 2:], cv2.TM_CCOEFF_NORMED).max() > .75
                for ref in _reward_titles()):
-        return False
+        if not electron_result:
+            return False
+        # 蓝白特效会淹没蓝通道中的「獎勵」。仅补读右半金字，仍须通过左半文字复核。
+        b, g, r = cv2.split(area.astype(np.float32))
+        gold = cv2.GaussianBlur(np.minimum(g, r) - .5 * b, (5, 5), 1)[14:70, 98:196]
+        if not any(cv2.matchTemplate(gold, ref[:, ref.shape[1] // 2:].astype(np.float32),
+                                     cv2.TM_CCOEFF_NORMED).max() > .75 for ref in _reward_titles()):
+            return False
     prefix = label[:, :85]
     return any(word == "获得" and conf >= .90
                for word, conf in _read([prefix, cv2.cvtColor(prefix[:, :, 0], cv2.COLOR_GRAY2BGR)]))
 
 
-def reward(frame):
+def reward(frame, *, electron_result=False):
     """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
     top = _reward_border(frame, 180)
     bottom = _reward_border(frame, 373) if top is not None else None
-    banner = bottom is not None and 165 <= bottom - top <= 225 and _reward_title(frame, top)
+    banner = (bottom is not None and 165 <= bottom - top <= 225
+              and _reward_title(frame, top, electron_result=electron_result))
     # 全宽浮层从上边线下方检查完整按钮轮廓。从 y=325 截断过曝立绘会造出矩形。
     start = top + 12 if banner else 325
     if any(lit(frame, p) for p, _ in _button_boxes(frame, start, include_wide=True)):
@@ -431,7 +439,7 @@ def reward(frame):
     return None
 
 
-def notice(frame):
+def notice(frame, *, electron_result=False):
     if room.score(frame, "friend", 566, 353, 16) > 0.54:
         return None
     bounds = dialog_bounds(frame)
@@ -442,7 +450,7 @@ def notice(frame):
         if target or next(_button_boxes(frame, bounds[1] + bounds[3] // 2 - 26), None):
             return None
     if not v.controls(frame) and not v.exchange(frame):
-        return reward(frame)
+        return reward(frame, electron_result=electron_result)
 
 
 def _progress_target(frame, rows):
