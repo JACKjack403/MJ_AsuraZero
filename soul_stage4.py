@@ -82,7 +82,16 @@ def respond(request, deadline):
         options = tuple(k for k in options if k != "kan")
     if "kan" in options:
         kan = calls_ai.response(t.hand, ("kan",), p, t.river, t.shown, attack=t.level == ai.DAGUO)
-        if kan:
+        if kan and t.level == ai.DAGUO:
+            from daguo_kan import consider
+
+            take, info = consider(t, kan, wall, deadline - .008)
+            if take:
+                return Action("kan", call=kan, comparison=info)
+            if "chi" not in options:
+                return Action("pass", comparison=info)
+            # 放弃杠后仍可独立比较同时提供的吃牌。
+        elif kan:
             return Action("kan", call=kan)
     choices = tuple(c for c in calls_ai.offers(t.hand, options, p) if c.kind != "kan")
     if not choices:
@@ -120,6 +129,23 @@ class StageFour(Current):
 
 class Daguo(StageFour):
     version = "daguo-v1"
+
+    def decide(self, request, deadline):
+        t = request.table
+        if request.kind == "exchange":
+            from daguo_exchange import exchange
+
+            picks = exchange(t, request.recommended, deadline - .008)
+            return Action("exchange", picks=picks) if picks else Action("wait")
+        action = super().decide(request, deadline)
+        if request.kind == "own_kan" and action.call and t.position:
+            from daguo_kan import consider
+
+            take, info = consider(t, action.call, wall_left(t.position, t.river, t.melds),
+                                  deadline - .008)
+            return Action(action.kind, call=action.call, comparison=info) if take else Action(
+                "pass", comparison=info)
+        return action
 
     def discard(self, request, deadline):
         return self._discard(request, deadline, Modules(reserve_seconds=.024))

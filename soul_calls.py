@@ -200,7 +200,12 @@ def compare(t, calls, wall, deadline):
     if (not wall or len(t.melds) != 4 - need
             or Counter(x for _, g in t.melds for x in g) != Counter(t.shown)):
         return None, (("reason", "缺少完整牌组或牌山已空"),)
-    ctx = Comparison(t, wall, deadline)
+    if t.level == ai.DAGUO:
+        from daguo_calls import CallComparison
+
+        ctx = CallComparison(t, wall, deadline)
+    else:
+        ctx = Comparison(t, wall, deadline)
     base = ctx.counts
     depth = ai.distance(base, need)
     if depth > 3:
