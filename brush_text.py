@@ -53,14 +53,14 @@ def single(frame):
     return names[0] if len(names) == 1 else None
 
 
-def moving_action(frame, *, warm):
+def moving_action(frame, *, warm, include_static=False):
     """只有跳过和首个动作在同一动画偏移下都清晰时，才采用固定按钮位置。"""
     refs = _refs()
     found = set()
     # 入场动画由右下向左上收拢。只挪采样框，不移动头像或其他按钮。
     for dy in (1, 0, 2):
         for dx in range(11):
-            if not dx and not dy:
+            if not dx and not dy and not include_static:
                 continue
             shifted = frame[dy:, dx:]
             skip = directions(shifted, "skip")
@@ -73,6 +73,26 @@ def moving_action(frame, *, warm):
             if warm and (refs["riichi"] * directions(shifted, "riichi")).sum(axis=1).min() >= .93:
                 found.add("riichi")
     return found.pop() if len(found) == 1 else None
+
+
+def draw_over_river(frame, *, warm):
+    """白色牌底从上方进入首格时，仅在副本上复核原有书法笔画。"""
+    # 沿用牌河的中性白色范围，必须在字框上方和框内的相同列都有牌底。
+    area = frame[382:416, 451:529]
+    low = area.min(axis=2)
+    white = (low > 134) & (area.max(axis=2) - low < 14)
+    if np.count_nonzero((white[:10].sum(axis=0) >= 4) & (white[10:].sum(axis=0) >= 4)) < 12:
+        return None
+    # 只消去牌面亮边，保留彩色字及阴影。原图的按钮底色也必须吻合。
+    blue, green, red = cv2.split(frame[390:440, 433:533].astype(np.int16))
+    purple = np.count_nonzero(np.minimum(blue, red) > np.maximum(100, green + 50)) >= 500
+    if warm == purple:
+        return None
+    clean = frame[:433, :668].copy()
+    clean[382:416, 451:529][white] = 64
+    action = moving_action(clean, warm=warm, include_static=True)
+    if action == ("riichi" if warm else "kan"):
+        return action
 
 
 def kan_beside_riichi(frame):
