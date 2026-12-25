@@ -1,10 +1,12 @@
 """大果模式。沿用魂天的牌效推演和逐张计分，只为小牌未听时的一发让少量牌效。"""
 
 from dataclasses import replace
+from functools import partial
 
 import soul_opponents
 import tiles
-from soul_defense import Battle, Plan
+from daguo_wait import AttackSearch, WaitModel
+from soul_defense import Battle, Choice, Plan
 from soul_score import Table
 from table_state import Position
 
@@ -18,7 +20,7 @@ class Attack(Battle):
     risks = (soul_opponents.Risk(0., 0., ()),) * 34
 
     def __init__(self, position, hand, positions, scores, left, stock, locked, *,
-                 shown, melds, model):
+                 shown, melds, model, past=()):
         self.position = p = position or Position()
         self.hand = hand
         self.ids, self.counts = tiles._parse(hand)
@@ -34,6 +36,12 @@ class Attack(Battle):
         self.shown = tuple(shown)
         self.model = model
         self.seen = tuple(4 - n for n in left)
+        self.left = left
+        self.past = frozenset(past)
+        self.waits = WaitModel(self.table, self.need, self.payers, self.pace, self.turns)
+
+    def search_modules(self, modules):
+        return replace(modules, search=partial(AttackSearch, model=self.waits))
 
     def _large(self, d):
         """按最优进攻路线估算一次和牌点数，不能用含未和概率的五巡收益直接比满贯。"""
@@ -53,18 +61,27 @@ class Attack(Battle):
         return yaku > 0 and yaku + bonus >= 5
 
     def _attack(self, d, declare):
-        c = self._evaluate(d, declare)
         f = d.forecast
+        if not d.shanten and f:
+            cut = self.ids[d.index]
+            base = tiles._remove(self.counts, cut)
+            quote = self.waits.evaluate(base, self.left, self.stock, self.past | {cut},
+                                        f.waits, declare)
+            action = "立直" if declare else "默听" if f.closed else "副露听牌"
+            return Choice(self.hand[d.index], action, 0., 0., quote.gain + f.upgrade_gain,
+                          0., quote.cost, quote.speed, quote.net + f.upgrade_gain)
+        if not d.shanten:
+            cut = self.ids[d.index]
+            bonus = self.waits.quick(tiles._remove(self.counts, cut), self.left,
+                                     self.past | {cut}, d.outs)
+            return self._evaluate(replace(d, score=d.score + bonus), False)
+        c = self._evaluate(d, declare)
         if not f:
             return c
         # 点数期望之外单列速度，避免因为少数高番分支放弃好形。
-        if not d.shanten:
-            _, finish, _ = self.wait_value(f.waits, declare, self.turns)
-            speed = 900 * finish
-        else:
-            speed = 300 * f.ready3 + 600 * f.tsumo5
-            if f.entry:
-                speed += 90 * f.entry.bonus
+        speed = 300 * f.ready3 + 600 * f.tsumo5
+        if f.entry:
+            speed += 90 * f.entry.bonus
         return replace(c, value=c.value + speed, net=c.net + speed)
 
     def choose(self, candidates):
