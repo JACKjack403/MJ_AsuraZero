@@ -5,8 +5,9 @@ from functools import lru_cache
 
 import strategy as ai
 import tiles
+from daguo_shape import flexibility
 from fast_shape import _two_sided
-from soul import Search, _outs, distribution
+from soul import Search, Wait, _effective, _outs, distribution
 from soul_score import previous
 
 
@@ -16,6 +17,7 @@ class Quote:
     speed: float
     cost: float
     finish: float
+    ron_points: float
 
     @property
     def net(self):
@@ -67,6 +69,10 @@ class WaitModel:
         self.payers = payers
         self.pace = pace
         self.turns = turns
+
+    def rank(self, net, copies, cut, red):
+        # 同分时进听推演和现场使用同一规则，不依赖遍历顺序或摸牌位置。
+        return bool(copies), net, copies, -self.table.dora.count(cut) - int(red), -cut
 
     def quick(self, base, live, past, outs):
         """听牌计分层超时时只给同等张数的选择排序，不推断番数或立直。"""
@@ -148,13 +154,73 @@ class WaitModel:
             survive *= 1 - hit
         cost = survive * 1000 * min(.93, .18 + self.pace * .012) if declare else 0.
         speed = 900 * (1 - survive) + (min(100, 12 * copies) if copies else -80)
-        return Quote(gain, speed, cost, 1 - survive)
+        return Quote(gain, speed, cost, 1 - survive, ron_points)
+
+
+@dataclass(frozen=True)
+class ProjectedWait(Wait):
+    """保留真实张数与逐张番符。只有计算未来路径的期望时才折算出和难度。"""
+    quote: Quote
+
+    def outcome(self, sizes, total):
+        ready, win, gain, quality, ron = super().outcome(sizes, total)
+        # 上层收入公式仍会乘通用的 0.68，先抵消它，避免重复折扣。
+        adjusted = ron * self.quote.ron_points / (.68 * self.ron) if self.ron else 0.
+        return ready, win, gain, .5 * quality + self.quote.net / 400, adjusted
 
 
 class AttackSearch(Search):
     def __init__(self, *args, model, **kwargs):
         super().__init__(*args, **kwargs)
         self.model = model
+        self.projections = {}
+
+    def wait(self, state, offer=True):
+        if offer and state in self.projections:
+            return self.projections[state]
+        return super().wait(state, offer)
+
+    def _continuation(self, child, offer):
+        silent = super().wait(child, False)
+        best, value = silent, self.quote(child, silent, False)
+        if offer and self.table.closed and self.riichi:
+            declared = super().wait(child, True)
+            if declared.ron:
+                quote = self.quote(child, declared, True)
+                if quote.net > value.net:
+                    best, value = declared, quote
+        return ProjectedWait(best.live, best.drawable, best.average, best.quality,
+                             best.details, value)
+
+    def next_state(self, state, draw, depth, offer=True):
+        key = state, draw, depth, offer
+        if key in self.cache:
+            return self.cache[key]
+        # 只展开到下一次进听，不在每个子节点递归枚举默听改良。
+        self.check()
+        full = ai._add(state.base, draw)
+        best, rank = None, None
+        for cut, n in enumerate(state.base):
+            if not n or cut == draw or ai.distance(tiles._remove(full, cut), self.need) != depth:
+                continue
+            self.check()
+            child = state.draw_cut(draw, cut, depth)
+            if depth:
+                count = sum(child.stock[i] for i in _effective(child, self.need))
+                shape = .12 * ai._shape(child.base) + .45 * flexibility(child.base, child.stock)
+                shape -= 2.7 * self.table.dora.count(cut)
+                shape -= 2 * (cut in state.reds and not child.base[cut])
+                score = (bool(count), count + shape, count)
+            else:
+                w = self._continuation(child, offer)
+                if offer:
+                    self.projections[child] = w
+                score = self.model.rank(w.quote.net, w.live, cut,
+                                        cut in state.reds and not child.base[cut])
+            if rank is None or score > rank:
+                best, rank = child, score
+        self.cache[key] = best
+        return best
 
     def quote(self, state, wait, declare):
         return self.model.evaluate(state.base, state.live, state.stock, state.past,
@@ -175,7 +241,8 @@ class AttackSearch(Search):
                 continue
             w = self.wait(child, False)
             better = self.quote(child, w, False)
-            if not w.live or better.net <= baseline.net + 1:
+            # 摸走一张使未知牌总数减一，本身不算换听收益。
+            if not w.live or better.net <= baseline.net + max(1., baseline.net / max(1, total-1)):
                 continue
             if self.table.closed and self.riichi:
                 declared = self.wait(child, True)

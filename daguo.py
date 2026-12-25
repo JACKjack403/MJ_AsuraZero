@@ -5,6 +5,7 @@ from functools import partial
 
 import soul_opponents
 import tiles
+from daguo_shape import Development
 from daguo_wait import AttackSearch, WaitModel
 from soul_defense import Battle, Choice, Plan
 from soul_score import Table
@@ -39,6 +40,8 @@ class Attack(Battle):
         self.left = left
         self.past = frozenset(past)
         self.waits = WaitModel(self.table, self.need, self.payers, self.pace, self.turns)
+        if self.depth:
+            self.development = Development(hand, self.table, stock, self.depth, p)
 
     def search_modules(self, modules):
         return replace(modules, search=partial(AttackSearch, model=self.waits))
@@ -106,7 +109,13 @@ class Attack(Battle):
                 adjusted.append((d, replace(c, chance=risk.chance, loss=penalty,
                                             net=c.net - penalty)))
             rows = adjusted
-        rows.sort(key=lambda row: row[1].net, reverse=True)
+        if not self.depth and all(d.forecast for d, _ in candidates):
+            def rank(row):
+                d, c = row
+                return self.waits.rank(c.net, d.copies, self.ids[d.index], c.tile.startswith("0"))
+            rows.sort(key=rank, reverse=True)
+        else:
+            rows.sort(key=lambda row: row[1].net, reverse=True)
         d, c = rows[0]
         scored = None if self.depth else all(x.forecast is not None for x, _ in candidates)
         plan = Plan("避一发" if rivals else "大果进攻", c.action == "立直", c,

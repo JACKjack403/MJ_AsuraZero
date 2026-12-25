@@ -262,6 +262,8 @@ def decide(
                 score += 1.2 * sum(base[h] >= 2 for h in VALUE_HONORS)
                 if counts[tile] == 1 and low >= 2:
                     score -= 0.3 * _flexibility(tile)
+                if level == DAGUO:
+                    score += battle.development.value(base, hand[idx].startswith("0"))
             score -= 2.0 * hand[idx].startswith("0")
         if position:
             if level == STANDARD and low == 0:
