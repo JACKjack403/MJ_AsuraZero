@@ -241,6 +241,7 @@ class Session:
         self.switch_attempts = [0, 0, 0]
         self.switch_seen = None
         self.prompt_probes = {}
+        self._opponent_skip = None
         self.reserve_watch = reserve_guard.ReserveWatch()
         self.reserve_due = None
         self.prompt_empty = 0
@@ -450,6 +451,7 @@ class Session:
         if self.prompt_empty >= 2:
             if not self.declared:
                 self.prompt_probes.clear()
+                self._opponent_skip = None
             self.prompt_win = False
         self.reserve_due = None
         if self.prompt_empty == 2:
@@ -549,6 +551,30 @@ class Session:
 
     def prompt_sent(self, kind):
         return self.prompt_probes.get(kind, (0, 0, 0))[1] > 0
+
+    def _begin_draw_prompt(self, frame, xs, opts):
+        """鸣牌跳过和摸牌立直之间可能没有两帧空白。只解除上一笔跳过的回执。"""
+        old = self._opponent_skip
+        if (old is None or self.prompt_probes.get("skip") is not old
+                or opts.keys() not in ({"riichi", "skip"}, {"riichi", "kan", "skip"})
+                or self.prompt_win or self.declared or self.riichi_active or self.special_started is not None
+                or self.clicked is not None or self.tactics.opened or self.tactics.declined
+                or self.tactics.call_sent_at is not None or self.tactics.kan
+                or any(self.prompt_sent(k) for k in ("call", "kan", "riichi", "win"))
+                or len(xs) != 14 or not 55 <= xs[-1] - xs[-2] <= 65):
+            return
+        hand = read_hand(frame, xs, verify=True)
+        if not readable(hand, 14) or not tiles.riichi_discards(hand):
+            return
+        # 同屏的杠必须有暗杠牌形佐证，赤五与普通五按同种计数。
+        if "kan" in opts and 4 not in tiles._parse(hand)[1]:
+            return
+        # 保底跳过与普通跳过共用回执。新提示从本帧重新观察长考，不继承已耗秒数。
+        del self.prompt_probes["skip"]
+        if self.prompt_probes.get("reserve") is old:
+            del self.prompt_probes["reserve"]
+        self._opponent_skip = None
+        self.reserve_watch = reserve_guard.ReserveWatch()
 
     def prompt_available(self, kind):
         probes, sends, after = self.prompt_probes.get(kind, (0, 0, 0))
@@ -1269,7 +1295,13 @@ class Session:
             if self.turn is not None and self.gone >= 2 and not packed:
                 self.finish_turn(a, verified=False)
             if self.tactics:
+                skipped = self.prompt_sent("skip")
                 self.tactics.response(self, a, t, status)
+                if (self.level == DAGUO and getattr(self.w, "electron", False) is True
+                        and not skipped and self.prompt_sent("skip")):
+                    keys = set(self.prompt_options)
+                    if "skip" in keys and keys & {"chi", "pon"} and keys <= {"chi", "pon", "kan", "skip"}:
+                        self._opponent_skip = self.prompt_probes["skip"]
             elif t - self.last_skip > 0.75 and t - self.last_special > .3:
                 opts = buttons(a, include_pon=True)
                 self.report_options(opts, a)
@@ -1290,6 +1322,8 @@ class Session:
         else:
             xs = restored or layout(a)
         opts = buttons(a, include_pon=True) if self.level in CALL_LEVELS else buttons(a)
+        if "riichi" in opts and not pending_meld and not packed:
+            self._begin_draw_prompt(a, xs, opts)
         self.report_options(opts, a)
         if "win" in opts:
             if t - self.last_special >= .3:

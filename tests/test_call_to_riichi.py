@@ -1,0 +1,191 @@
+"""对手鸣牌转自摸立直。用实战的手牌和间隔重建，点击只发给测试替身。"""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from countdown import Reading
+from position_ai import Feed
+from series import Match
+from strategy import DAGUO, SOUL
+from table_state import Position, Rival
+from tests.test_turn_safety import board
+from web_window import allowed
+
+
+HAND = tuple("3m 3m 4m 7m 7m 4p 5p 6p 8p 9p 7z 7z 7z 7m".split())
+SKIP, READY = (620, 414), (483, 414)
+CALL = {"pon": READY, "kan": (346, 414), "skip": SKIP}
+DRAW = {"riichi": READY, "skip": SKIP}
+KAN_DRAW = dict(DRAW, kan=(346, 414))
+QUAD = tuple("7m 2p 3p 3p 3p 3p 4p 5p 7p 8p 9p 4s 5s 6s".split())
+
+
+class CallToRiichi(TestCase):
+    def session(self, level=DAGUO, *, electron=True):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w = Mock(web_mode=True, electron=electron, random_mouse=False)
+        with patch("main.OUT", Path(tmp.name)):
+            s = Match(w, False, Mock(), level)
+        s.playing = s.seen = True
+        s.first_board = s.zero
+        s.tactics.feed = Feed()
+        self.pressed = []
+
+        def click(x, y, *, verify, **kw):
+            if not allowed(s, self.fresh, (x, y), verify=verify) or not verify(self.fresh):
+                return False
+            self.pressed.append((x, y))
+            return True
+        w.click.side_effect = click
+        self.call, self.draw = board(HAND[:-1]), board(HAND)
+        self.call[211:239, 398:411] = (10, 230, 244)
+        return s
+
+    def step(self, s, dt, frame, opts, *, fresh=None, gold=None, declare=True, kan=None):
+        t = s.zero + dt
+        self.fresh = frame if fresh is None else fresh
+        clock = Reading(gold, None) if gold else Reading(1 if frame is self.call else 4, 20)
+        with (patch("main.now", return_value=t), patch("reserve_guard.perf_counter", return_value=t),
+              patch("countdown.read", return_value=clock), patch("reserve_guard._gold", return_value=gold),
+              patch("countdown._gold_digits", return_value=len(str(gold)) if gold else 0),
+              patch("play_read.buttons", return_value=opts),
+              patch("main.buttons", side_effect=lambda *a, **kw: opts.copy()),
+              patch("reserve_guard.buttons", return_value=opts), patch("web_window.buttons", return_value=opts),
+              patch("tactics.Tactics._bounded", side_effect=lambda session, kind, *a, **kw:
+                    kan if kind == "kan" else declare) as policy):
+            s.step(frame, t, t-.03)
+        return [call.args[1] for call in policy.call_args_list]
+
+    def test_skipped_call_does_not_block_riichi_with_zero_one_or_two_empty_frames(self):
+        for gap in range(3):
+            with self.subTest(gap=gap):
+                s = self.session()
+                left = Position((Rival("left", ("7z",)),), last=("left", "7z", 78.9))
+                with (patch.object(s.tactics.feed, "read", return_value=left),
+                      patch("play_read.same_discard", return_value=True),
+                      patch("decision_wait.evaluate", return_value=(True, None)) as policy):
+                    self.step(s, 78.941, self.call, CALL)
+                    policy.assert_called_once()
+                self.assertEqual(self.pressed, [SKIP])
+                for i in range(gap):
+                    s.report_options({}, self.call)
+                self.step(s, 79.641, self.draw, DRAW)
+                self.step(s, 80.057, self.draw, DRAW)
+                self.assertEqual(self.pressed, [SKIP, READY])
+                self.assertTrue(s.declared)
+                self.assertFalse(s.prompt_sent("skip"))
+
+    def test_riichi_with_a_verified_quad_preserves_the_kan_decision_first(self):
+        red = tuple("7m 4p 5p 5p 0p 5p 6p 7p 4s 5s 7s 8s 9s 6s".split())
+        for hand, take_kan in ((QUAD, False), (red, False), (QUAD, True)):
+            with self.subTest(hand=hand, take_kan=take_kan):
+                s = self.session()
+                self.call, self.draw = board(hand[:-1]), board(hand)
+                self.call[211:239, 398:411] = (10, 230, 244)
+                self.step(s, 728.264, self.call, {"chi": READY, "skip": SKIP})
+                order = self.step(s, 728.671, self.draw, KAN_DRAW, kan=take_kan)
+                self.assertEqual(order, ["kan"] if take_kan else ["kan", "riichi"])
+                self.assertEqual(self.pressed, [SKIP, KAN_DRAW["kan"] if take_kan else READY])
+
+    def test_stale_kan_or_unknown_option_does_not_release_skip(self):
+        for hand, opts in ((HAND, KAN_DRAW), (QUAD, dict(KAN_DRAW, uncertain=(209, 414)))):
+            with self.subTest(hand=hand):
+                s = self.session()
+                self.step(s, 0, self.call, CALL)
+                old = s.prompt_probes["skip"]
+                self.step(s, .7, board(hand), opts)
+                self.assertIs(s.prompt_probes["skip"], old)
+                self.assertEqual(self.pressed, [SKIP])
+
+    def test_old_button_dim_lamp_unknown_or_incomplete_hand_cannot_release_skip(self):
+        s = self.session()
+        self.step(s, 0, self.call, CALL)
+        old = s.prompt_probes["skip"]
+        self.step(s, .6, self.call, CALL)
+        self.step(s, .8, self.call, DRAW)
+        self.step(s, 1, self.draw, dict(DRAW, uncertain=(346, 414)))
+        self.step(s, 1.1, self.draw, dict(DRAW, pon=(346, 414)))
+        self.step(s, 1.2, board(HAND[:-1]+("1z",)), DRAW)
+        self.assertIs(s.prompt_probes["skip"], old)
+        self.assertEqual(self.pressed, [SKIP])
+
+    def test_own_pass_and_changed_receipt_are_not_an_opponent_skip(self):
+        for previous in (False, True):
+            with self.subTest(previous=previous):
+                s = self.session()
+                if previous:
+                    self.step(s, 0, self.call, CALL)
+                self.step(s, 1, self.draw, DRAW, declare=False)
+                self.step(s, 1.3, self.draw, DRAW, declare=False)
+                self.assertEqual(self.pressed, [SKIP] * (1 + previous))
+                own = s.prompt_probes["skip"]
+                self.step(s, 1.6, self.draw, DRAW)
+                self.assertIs(s.prompt_probes["skip"], own)
+                self.assertFalse(s.prompt_available("riichi"))
+
+    def test_rejected_skip_or_different_mode_does_not_reset_probes(self):
+        for level, electron, rejected in ((SOUL, True, False), (DAGUO, False, False), (DAGUO, True, True)):
+            with self.subTest(level=level, electron=electron, rejected=rejected):
+                s = self.session(level, electron=electron)
+                self.step(s, 0, self.call, CALL, fresh=self.draw if rejected else None)
+                old = s.prompt_probes["skip"]
+                self.assertEqual(old[1], int(not rejected))
+                self.step(s, .7, self.draw, DRAW)
+                self.assertIs(s.prompt_probes["skip"], old)
+
+    def test_other_receipt_or_open_hand_keeps_the_guard(self):
+        for reason in ("changed", "pending", "opened"):
+            with self.subTest(reason=reason):
+                s = self.session()
+                self.step(s, 0, self.call, {"chi": READY, "skip": SKIP})
+                if reason == "changed":
+                    s.prompt_probes["skip"] = tuple(list(s.prompt_probes["skip"]))
+                elif reason == "pending":
+                    s.prompt_probes["kan"] = (1, 1, s.zero)
+                else:
+                    s.tactics.opened = True
+                old = s.prompt_probes["skip"]
+                self.step(s, .7, self.draw, DRAW)
+                self.assertIs(s.prompt_probes["skip"], old)
+                self.assertEqual(self.pressed, [SKIP])
+
+    def test_win_is_sticky_and_new_hand_must_still_pass_mouse_down_verification(self):
+        s = self.session()
+        self.step(s, 0, self.call, CALL)
+        self.step(s, .7, self.draw, DRAW)
+        self.step(s, 1, self.draw, DRAW, fresh=board(HAND[:-1]+("1z",)))
+        self.assertEqual(s.prompt_probes["riichi"][:2], (1, 0))
+        self.assertEqual(self.pressed, [SKIP])
+        self.step(s, 3.5, self.draw, DRAW)
+        self.assertEqual(self.pressed, [SKIP, SKIP])
+        self.assertFalse(s.declared)
+
+        s = self.session()
+        self.step(s, 0, self.call, CALL)
+        old = s.prompt_probes["skip"]
+        win = (346, 414)
+        self.step(s, .7, self.draw, dict(DRAW, win=win))
+        self.step(s, 1.2, self.draw, DRAW)
+        self.assertEqual(self.pressed, [SKIP, win])
+        self.assertIs(s.prompt_probes["skip"], old)
+
+    def test_reserve_skip_alias_removed_once_and_gold_clock_starts_over(self):
+        s = self.session()
+        for i in range(6):
+            with patch("reserve_guard._gold", return_value=20-i):
+                s.reserve_watch.due(self.call, s.zero+i)
+        self.step(s, 6, self.call, CALL, gold=14)
+        self.assertIs(s.prompt_probes["skip"], s.prompt_probes["reserve"])
+        # 模拟普通处理未能推进，单独验证从本次金色读秒开始的保底。
+        with patch.object(s, "short_skip", return_value=True):
+            for i in range(6):
+                self.step(s, 6.7+i, self.draw, DRAW, gold=13-i)
+                self.assertNotIn("reserve", s.prompt_probes)
+                self.assertFalse(s.reserve_due)
+                self.assertEqual(self.pressed, [SKIP])
+            self.step(s, 12.7, self.draw, DRAW, gold=7)
+            self.assertTrue(s.prompt_sent("reserve"))
+            self.assertEqual(self.pressed, [SKIP, READY])
