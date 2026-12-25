@@ -440,10 +440,20 @@ class WebWindow:
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
+        stage = None
+        if (self.electron and not discard and not right and notice is None
+                and getattr(self.match, "exchange_active", False) is True
+                and (exchange or (y == 503 and callable(verify) and x in self.match.tags))):
+            stage = "exchange"
         if settlement:
             if mouse.down(button="left", settlement=True) is False:
                 # 未按下，不松开、不沿用旧坐标。由结算流程限次重读并复核目标。
                 self.match.log("result_recheck", target)
+                return False
+        elif stage:
+            if mouse.down(button="left", stage=stage) is False:
+                # Electron 尚未按下。退出本轮，由换牌流程重新读张数和剩余牌位。
+                self.match.log("exchange_recheck", target)
                 return False
         else:
             mouse.down(button="left")

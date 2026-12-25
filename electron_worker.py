@@ -48,7 +48,7 @@ def rpc(op, **data):
             raise ManualStop("截图管道关闭")
         return cv2.cvtColor(np.frombuffer(block, np.uint8).reshape(VIEW[1], VIEW[0], 4),
                             cv2.COLOR_BGRA2BGR)
-    if op == "down" and data.get("settlement") and reply == b"RECHECK\n":
+    if op == "down" and reply == b"RECHECK\n" and (data.get("settlement") or data.get("stage") == "exchange"):
         return False
     if reply != b"OK\n":
         raise Halt("Electron 窗口或坐标已变化，停止操作")
@@ -58,9 +58,11 @@ class Input:
     def move(self, x, y):
         rpc("move", x=int(x), y=int(y))
 
-    def down(self, button, *, settlement=False):
+    def down(self, button, *, settlement=False, stage=None):
         if button != "left":
             raise Halt("Electron 模式只允许左键")
+        if stage:
+            return rpc("down", stage=stage)
         return rpc("down", settlement=settlement)
 
     def up(self, button):

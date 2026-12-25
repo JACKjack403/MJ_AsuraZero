@@ -20,7 +20,7 @@ function scene(){
   Object.assign(s,{run:r,check(){},win:{getContentSize:()=>[1152,720]},lastSize:'1152x720',
     lastFrame:performance.now()-1050,measure:async()=>viewport,
     command:async(...args)=>{calls.push(args)},log:(...args)=>logs.push(args)})
-  const down=settlement=>Engine.prototype.handle.call({guard:()=>true},r,{op:'down',settlement})
+  const down=(settlement,stage)=>Engine.prototype.handle.call({guard:()=>true},r,{op:'down',settlement,stage})
   return {down,messages,calls,logs,r,s,viewport}
 }
 
@@ -31,6 +31,26 @@ test('过期结算帧只退回，绝不发按键或成功回执',async()=>{
   assert.deepEqual(logs[0][1].reasons,['stale'])
   assert.equal(r.down,false)
   assert.equal(calls.length,0)
+})
+test('换牌帧过期仅要求重查，禁止无图复用或忽略其他风险',async()=>{
+  const {down,messages,calls,logs,r,s}=scene()
+  s.lastFrame=performance.now()-974
+  await down(false,'exchange')
+  assert.deepEqual(messages,['RECHECK\n'])
+  assert.equal(logs[0][1].stage,'exchange')
+  assert.equal(r.down,false)
+  assert.equal(s.lastFrame,0)
+  await assert.rejects(down(false,'exchange'),/失效/)
+  assert.equal(calls.length,0)
+  for(const reason of ['dirty','moved','paint','focus','resize','unknown']){
+    const t=scene()
+    if(reason==='paint')t.r.paint={}
+    else if(reason==='focus')t.viewport[8]=false
+    else if(reason==='resize')t.viewport[0]=1280
+    else t.s[reason]=true
+    await assert.rejects(t.down(false,reason==='unknown'?'other':'exchange'),/失效/)
+    assert.equal(t.messages.length+t.calls.length,0)
+  }
 })
 test('尺寸事件后撤回，不能使用旧坐标',async()=>{
   const {s,down,messages,calls}=scene()

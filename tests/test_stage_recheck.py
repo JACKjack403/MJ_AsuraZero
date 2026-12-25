@@ -1,0 +1,85 @@
+"""用真实换牌/弹窗流程和模拟回执检查未下发的过期点击。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, call, patch
+
+from series import Match
+from test_action_recovery import put
+from test_turn_safety import XS, board
+from tools.check_web import stamp
+from web_window import WebWindow
+
+
+class StageRecheck(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.mouse = Mock()
+        browser = SimpleNamespace(page=SimpleNamespace(mouse=self.mouse), check=Mock(),
+                                  electron=True, input_locked=True)
+        self.win = WebWindow(browser, Event(), random_mouse=False)
+        self.win.move = Mock()
+        self.win._wait = Mock()
+        with patch("main.OUT", Path(folder.name)):
+            self.m = self.win.match = Match(self.win, False, Mock())
+        self.m.seen = True
+        self.m.on_table = Mock(return_value=True)
+        self.m.log = Mock()
+        self.t = self.m.zero
+
+    def exchange(self, count):
+        a = board()
+        stamp(a, "exchange", 373, 336)
+        put(a, f"已選{count}張", 454, 366, 15)
+        for x in self.m.tags[count:]:
+            stamp(a, "tag", x-15, 451)
+        if count == 3:
+            stamp(a, "exchange_ok", 578, 391)
+        return a
+
+    def test_second_tile_rejected_only_missing_tiles_are_sent(self):
+        self.m.begin_exchange(self.t)
+        self.m.tags = list(XS[3:6])
+        a, b, c, d = map(self.exchange, range(4))
+        self.win.frame = Mock(side_effect=[a, b, b.copy(), c, d])
+        self.mouse.down.side_effect = [None, False, None, None, None]
+        self.m.swap(a, self.t + 1)
+        self.assertEqual(self.mouse.up.call_count, 1)
+        self.assertIsNone(self.m.pending_confirm)
+        self.m.log.assert_any_call("exchange_recheck", (self.m.tags[1], 503))
+        self.m.swap(b, self.t + 3)
+        moves = [m.args[0] for m in self.win.move.call_args_list if m.args[1] == 503]
+        self.assertEqual(moves, [XS[3], XS[4], XS[4], XS[5]])
+        self.assertEqual(self.mouse.down.call_args_list, [call(button="left", stage="exchange")]*5)
+        self.assertEqual(self.mouse.up.call_count, 4)
+        self.assertEqual(self.m.confirm_attempts, 1)
+
+    def test_unpressed_confirmation_cannot_advance_or_press_changed_frame(self):
+        self.m.begin_exchange(self.t)
+        three = self.exchange(3)
+        self.win.frame = Mock(side_effect=[three, board(), three.copy()])
+        self.mouse.down.side_effect = [False, None]
+        self.m.swap(three, self.t + 1)
+        self.m.swap(three, self.t + 2)
+        self.assertEqual(self.mouse.down.call_count, 1)
+        self.mouse.up.assert_not_called()
+        self.assertIsNone(self.m.pending_confirm)
+        self.assertEqual(self.m.confirm_attempts, 0)
+        self.m.swap(three, self.t + 3)
+        self.mouse.up.assert_called_once()
+        self.assertEqual(self.m.confirm_attempts, 1)
+
+    def test_persistently_stale_selection_is_bounded(self):
+        self.m.begin_exchange(self.t)
+        self.m.tags = list(XS[3:6])
+        a = self.exchange(0)
+        self.win.frame = Mock(return_value=a)
+        self.mouse.down.return_value = False
+        for i in range(1, 12):
+            self.m.swap(a, self.t + i)
+        self.assertEqual(self.mouse.down.call_count, 3)
+        self.mouse.up.assert_not_called()
+        self.assertIsNone(self.m.pending_confirm)

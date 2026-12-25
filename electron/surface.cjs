@@ -283,7 +283,7 @@ class Surface{
     this.moved=true
     if(this.engine.preview)this.engine.emit('pointer',position)
   }
-  async button(down,settlement=false){
+  async button(down,settlement=false,stage){
     this.check()
     const start=performance.now()
     const r=this.run,p=r.position
@@ -299,9 +299,10 @@ class Surface{
       if(r.paint)reasons.push('paint')
       if(age>950)reasons.push('stale')
       if(reasons.length){
-        // 只允许未按下的结算操作撤回。视口或焦点异常仍立即停止。
-        const retry=settlement&&exact(viewport)
-        this.log('blocked_input',{viewport,position:p,content,ageMs:Math.round(age),reasons,retry})
+        // 只撤回尚未发送的按下。换牌只允许单一帧过期，不接管视口或刷新异常。
+        const staleOnly=!!this.lastFrame&&reasons.length===1&&reasons[0]==='stale'
+        const retry=(settlement&&exact(viewport))||(stage==='exchange'&&staleOnly)
+        this.log('blocked_input',{viewport,position:p,content,ageMs:Math.round(age),reasons,retry,stage})
         if(retry){
           this.lastFrame=0
           return false
