@@ -172,6 +172,51 @@ class Surface{
       return await Promise.race([result,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms)})])
     }finally{clearTimeout(timer)}
   }
+  async waitingShot(key,read,ms){
+    if(this.busy?.has(key))return {result:'busy'}
+    const start=performance.now()
+    let rejected=false,late=false
+    const img=await this.waitImage(key,()=>read().catch(()=>{
+      rejected=true
+      return null
+    }).finally(()=>{
+      if(late)this.log('capture_late',{key,durationMs:Math.round(performance.now()-start)})
+    }),ms)
+    late=this.busy.has(key)
+    return {img,result:late?'timeout':rejected?'rejected':img?'ok':'empty'}
+  }
+  async waitProbe(){
+    // 三个旧请求都还在途。仅失败后冷却，成功后逐帧新取，不阻塞原轮询频率。
+    const start=performance.now()
+    this.lastFrame=0
+    if(start<this.probeAfter)return null
+    const {img,result}=await this.waitingShot('waitProbe',()=>this.wc.capturePage(),350)
+    this.check()
+    const failed=reason=>{
+      this.probeAfter=performance.now()+350
+      this.log('capture_probe',{result:reason,durationMs:Math.round(performance.now()-start)})
+      return null
+    }
+    if(!img)return failed(result)
+    const r=this.run
+    if(!r.verified||r.down||r.matching||r.paint||this.moved||this.dirty||
+        this.win.getContentSize().join('x')!=='1152x720')return failed('cancelled')
+    const size=img.getSize()
+    if(img.isEmpty()||size.width!==width||size.height!==height)return failed('size')
+    const buf=img.toBitmap()
+    if(buf.length!==width*height*4)return failed('format')
+    let lit=0
+    for(let p=0;p<buf.length&&lit<64;p+=4*17){
+      if(Math.max(buf[p],buf[p+1],buf[p+2])>16)lit++
+    }
+    if(lit<64)return failed('black')
+    const now=performance.now()
+    if(now-start>=350)return failed('late')
+    this.lastFrame=now
+    this.frameMs=Math.round(now-start)
+    this.log('capture',{via:'waitProbe',durationMs:this.frameMs})
+    return img
+  }
   async capture(waiting=false){
     this.check()
     if(this.dirty||this.win.getContentSize().join('x')!==this.lastSize)await this.align()
@@ -185,12 +230,14 @@ class Surface{
       }
       if(this.run.paint)waiting=true
     }
+    if(waiting&&this.run?.verified&&!this.run.down&&!this.run.matching&&!this.run.paint&&
+       this.busy?.has(0)&&this.busy.has(1)&&this.busy.has('protocol'))return this.waitProbe()
     for(let i=0;i<3;i++){
-      let img
+      let img,result
       const started=performance.now()
       if(i<2){
         if(waiting){
-          img=await this.waitImage(i,()=>this.wc.capturePage().catch(()=>null),350)
+          ({img,result}=await this.waitingShot(i,()=>this.wc.capturePage(),350))
         }else{
           let timeout
           try{
@@ -199,17 +246,18 @@ class Surface{
           }finally{clearTimeout(timeout)}
         }
         this.check()
-        if(!img){this.log('capture_timeout',{attempt:i+1});continue}
+        if(!img){this.log('capture_timeout',{attempt:i+1,result});continue}
       }else{
         const capture=()=>this.command('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false})
-        const snap=waiting?await this.waitImage('protocol',()=>capture().catch(()=>null),1500):await capture()
+        const shot=waiting?await this.waitingShot('protocol',capture,1500):{img:await capture()}
         this.check()
-        if(!snap&&waiting){
-          this.log('capture_retry',{stage:'waiting'})
+        if(!shot.img&&waiting){
+          this.log('capture_retry',{stage:'waiting',result:shot.result})
+          this.probeAfter=performance.now()+350
           this.lastFrame=0
           return null
         }
-        img=nativeImage.createFromBuffer(Buffer.from(snap.data,'base64'))
+        img=nativeImage.createFromBuffer(Buffer.from(shot.img.data,'base64'))
       }
       const size=img.getSize()
       if(!img.isEmpty()&&size.width===width&&size.height===height&&!this.dirty){
