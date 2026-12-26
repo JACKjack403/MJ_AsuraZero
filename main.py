@@ -234,6 +234,7 @@ class Session:
         self.confirm_attempts = 0
         self.confirm_probes = 0
         self.selection_probes = {}
+        self.exchange_stale_until = None
         self.pending_confirm = None
         self.confirm_transition = False
         self.confirm_visible = 0
@@ -258,6 +259,17 @@ class Session:
         self.recheck_after_dark = False
         self.progress_sample = None
 
+    def stale_exchange(self):
+        # 只退回明确未下发的按下。普通复核失败和已发点击沿用原有上限。
+        if getattr(self.w, "stale_stage", None) != "exchange":
+            self.exchange_stale_until = None
+            return False
+        if self.exchange_stale_until is None:
+            self.exchange_stale_until = now() + 30
+        elif now() >= self.exchange_stale_until:
+            raise Halt("换牌截图连续 30 秒未能恢复，请检查牌桌")
+        return True
+
     def confirm(self):
         if self.exchange_submitted or self.confirm_attempts >= 2 or self.confirm_expired:
             return
@@ -270,12 +282,16 @@ class Session:
             submitted = self.actions.press(618, 414, exchange=True)
             self.actions.rest()
             if not submitted:
+                if self.stale_exchange():
+                    self.confirm_probes -= 1
+                    return
                 self.exchange_blocked(None, "尚未复核到选满三张和可用的确认按钮")
                 return
         elif not self.act(618, 414, verify=lambda a: self.on_table(a) and v.selected(a)
                           and not v.exchange_waiting(a)):
             self.exchange_blocked(None, "换牌确认条件已变化")
             return
+        self.exchange_stale_until = None
         self.report_count(3)
         self.exchange_issue = None
         self.last_confirm = now()
@@ -421,10 +437,16 @@ class Session:
 
             if not self.actions.press(x, 503, verify=still_available):
                 self.actions.rest()
+                if self.stale_exchange():
+                    self.selection_probes[x] = tries
+                    if expected == count:
+                        self.selection_tries -= 1
+                    return
                 self.log("exchange_changed", x)
                 if failure:
                     self.exchange_blocked(*failure)
                 return
+            self.exchange_stale_until = None
             self.log("exchange_click", expected + 1)
         self.select_at = now()
         self.log("select", pending)

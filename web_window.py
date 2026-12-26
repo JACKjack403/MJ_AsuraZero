@@ -374,6 +374,7 @@ class WebWindow:
         return frame, _DARK_LAMP
 
     def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
+        self.stale_stage = None
         target = (int(x), int(y))
         if not self.match or not (self.match.seen or self.match.awaiting_next):
             raise Halt("未确认修罗对局，禁止点击")
@@ -467,6 +468,9 @@ class WebWindow:
               and getattr(self.match, "exchange_active", False) is True
               and (exchange or (y == 503 and callable(verify) and x in self.match.tags))):
             stage = "exchange"
+            until = self.match.exchange_stale_until
+            if until is not None and perf_counter() >= until:
+                raise Halt("换牌截图连续 30 秒未能恢复，请检查牌桌")
         if settlement:
             if mouse.down(button="left", settlement=True) is False:
                 # 未按下，不松开、不沿用旧坐标。由结算流程限次重读并复核目标。
@@ -475,6 +479,7 @@ class WebWindow:
         elif stage:
             if mouse.down(button="left", stage=stage) is False:
                 # 尚未按下。退出本轮，下一帧重新判断通知、弹窗或已选张数。
+                self.stale_stage = stage
                 if stage == "rematch":
                     verify.stale = True
                 self.match.log(stage + "_recheck", target)

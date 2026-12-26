@@ -16,6 +16,7 @@ from test_traditional import rematch_over_result
 from test_turn_safety import XS, board
 from tools.check_web import stamp
 from web_window import WebWindow
+from window import Halt
 
 
 class StageRecheck(TestCase):
@@ -77,17 +78,64 @@ class StageRecheck(TestCase):
         self.mouse.up.assert_called_once()
         self.assertEqual(self.m.confirm_attempts, 1)
 
-    def test_persistently_stale_selection_is_bounded(self):
+    def test_third_tile_and_confirmation_recover_after_repeated_expiry(self):
         self.m.begin_exchange(self.t)
         self.m.tags = list(XS[3:6])
-        a = self.exchange(0)
-        self.win.frame = Mock(return_value=a)
-        self.mouse.down.return_value = False
-        for i in range(1, 12):
-            self.m.swap(a, self.t + i)
-        self.assertEqual(self.mouse.down.call_count, 3)
-        self.mouse.up.assert_not_called()
+        a, b, c, d = map(self.exchange, range(4))
+        self.win.frame = Mock(side_effect=[a, b] + [c]*6 + [d]*6)
+        self.mouse.down.side_effect = [None, None] + [False]*5 + [None] + [False]*5 + [None]
+        for i in range(5):
+            self.m.swap(c if i else a, self.t + 1 + i)
+            self.assertEqual(self.mouse.up.call_count, 2)
+            self.assertEqual(self.m.selection_probes[XS[5]], 0)
+        self.m.swap(c, self.t + 7)
+        for i in range(4):
+            self.m.swap(d, self.t + 8 + i)
+        self.assertEqual(self.m.confirm_probes, 0)
+        self.assertEqual(self.m.confirm_attempts, 0)
         self.assertIsNone(self.m.pending_confirm)
+        self.m.swap(d, self.t + 13)
+        self.assertEqual(self.mouse.up.call_count, 4)
+        self.assertEqual(self.m.confirm_attempts, 1)
+        self.assertEqual(self.m.selection_probes, {x: 1 for x in self.m.tags})
+        self.assertEqual(self.m.confirm_probes, 1)
+
+    def test_normal_failed_verification_keeps_caps(self):
+        self.m.begin_exchange(self.t)
+        self.m.tags = list(XS[3:6])
+        self.win.frame = Mock(side_effect=board)
+        for i in range(7):
+            self.m.swap(self.exchange(0), self.t + i + 1)
+        self.assertEqual(self.m.selection_probes[XS[3]], 3)
+        for i in range(7):
+            self.m.swap(self.exchange(3), self.t + 10 + i)
+        self.assertEqual(self.m.confirm_probes, 4)
+        self.mouse.down.assert_not_called()
+
+    def test_stale_third_tile_never_reclicked_after_count_advances(self):
+        self.m.begin_exchange(self.t)
+        self.m.tags = list(XS[3:6])
+        a, b, c, d = map(self.exchange, range(4))
+        self.win.frame = Mock(side_effect=[a, b, c, d])
+        self.mouse.down.side_effect = [None, None, False, None]
+        self.m.swap(a, self.t + 1)
+        self.m.swap(d, self.t + 2)
+        self.assertEqual(self.mouse.up.call_count, 3)
+        self.assertEqual(self.m.confirm_attempts, 1)
+        self.assertEqual([m.args[0] for m in self.win.move.call_args_list if m.args[1] == 503],
+                         list(XS[3:6]))
+
+    def test_confirm_still_stale_at_30s_stops_before_down(self):
+        self.m.begin_exchange(self.t)
+        three = self.exchange(3)
+        self.win.frame = Mock(side_effect=three.copy)
+        self.mouse.down.return_value = False
+        self.m.swap(three, self.t + 1)
+        with patch("web_window.perf_counter", return_value=self.m.exchange_stale_until):
+            with self.assertRaisesRegex(Halt, "30 秒"):
+                self.m.swap(three, self.t + 32)
+        self.mouse.down.assert_called_once()
+        self.mouse.up.assert_not_called()
 
     def test_same_popup_rechecked_once_per_frame_and_only_sent_after_retry(self):
         self.m.seen = False
