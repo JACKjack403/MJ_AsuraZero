@@ -385,9 +385,15 @@ def _reward_title(frame, top, *, electron_result=False):
         # 蓝白特效会淹没蓝通道中的「獎勵」。仅补读右半金字，仍须通过左半文字复核。
         b, g, r = cv2.split(area.astype(np.float32))
         gold = cv2.GaussianBlur(np.minimum(g, r) - .5 * b, (5, 5), 1)[14:70, 98:196]
-        if not any(cv2.matchTemplate(gold, ref[:, ref.shape[1] // 2:].astype(np.float32),
-                                     cv2.TM_CCOEFF_NORMED).max() > .75 for ref in _reward_titles()):
-            return False
+        def suffix_score(channel):
+            return max(cv2.matchTemplate(channel, ref[:, ref.shape[1] // 2:].astype(np.float32),
+                                         cv2.TM_CCOEFF_NORMED).max() for ref in _reward_titles())
+
+        score = suffix_score(gold)
+        if score <= .75:
+            # 仅补验金字接近门槛的右半标题。增强亮部以抑制半透明层的中亮背景。
+            if score <= .70 or suffix_score(cv2.GaussianBlur(g * g, (5, 5), 1)[14:70, 98:196]) <= .75:
+                return False
     prefix = label[:, :85]
     return any(word == "获得" and conf >= .90
                for word, conf in _read([prefix, cv2.cvtColor(prefix[:, :, 0], cv2.COLOR_GRAY2BGR)]))

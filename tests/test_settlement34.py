@@ -138,6 +138,28 @@ class SyntheticSettlement(TestCase):
                 with patch("end_text._read", return_value=[prefix]):
                     self.assertIsNone(end_text.notice(a, electron_result=True))
 
+    def test_electron_dim_title_requires_near_gold_and_independent_green_detail(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        ink = load(BASE / "samples" / "reward_title.png")[:, 78:, 0]
+        a[119:160, 459:537, 1] = ink
+        a[119:160, 459:537, 2] = np.maximum(ink.astype(int) - 135, 0)
+
+        def read(parts):
+            return [("获得", .94) if p.shape[1] == 85 else ("", 0) for p in parts]
+
+        with patch("end_text.labels", return_value=[]), patch("end_text._read", side_effect=read):
+            self.assertIsNone(end_text.notice(a))
+            self.assertEqual(end_text.notice(a, electron_result=True), (end_text.REWARD, (459, 426)))
+            with patch("end_text._read", return_value=[("领取", .99)]):
+                self.assertIsNone(end_text.notice(a, electron_result=True))
+            for row in (178, 372):
+                changed = a.copy()
+                changed[row:row+2] = 160
+                self.assertIsNone(end_text.notice(changed, electron_result=True))
+            a[119:160, 459:537, 2] = 0
+            self.assertIsNone(end_text.notice(a, electron_result=True))
+
     def test_reward_checks_full_contours_and_button_fill_at_landing(self):
         a = np.full((562, 918, 3), 160, np.uint8)
         a[178:180] = a[372:374] = (210, 255, 255)
