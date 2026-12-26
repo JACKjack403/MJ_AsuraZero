@@ -285,3 +285,73 @@ class StageRecheck(TestCase):
             self.mouse.up.assert_called_once()
             self.m.confirm_rematch(board(), self.t + 3.6)
             self.assertEqual(self.mouse.up.call_count, 2)
+
+    def test_failed_title_logged_once_without_clicking_or_saving_pixels(self):
+        self.m.ended = True
+        a = np.full((562, 918, 3), 45, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        with patch("end_text.labels", return_value=[]), patch("end_text._reward_title", return_value=False), \
+                patch("end_text.room.score", return_value=0), patch("web_window.v.controls", return_value=False), \
+                patch("end_text.v.exchange", return_value=False):
+            for dt in (0, 2, 4):
+                self.assertFalse(self.m.handle_notice(a, self.t + dt))
+        self.m.log.assert_called_once_with("reward_wait", "title")
+        self.mouse.down.assert_not_called()
+
+    def test_stale_reward_can_recover_after_five_failed_downs(self):
+        self.m.ended = True
+        gift = (end_text.REWARD, end_text.REWARD_BLANK)
+        self.win.frame = Mock(side_effect=board)
+        self.mouse.down.side_effect = [False]*6 + [None]
+        with patch("web_window.v.controls", return_value=False), patch("end_text.notice", return_value=gift):
+            for i in range(14):
+                self.m.handle_notice(board(), self.t + i)
+        self.assertEqual(self.m.move_attempts[end_text.REWARD], 1)
+        self.assertEqual(self.m.notice_clicks[end_text.REWARD], 1)
+        self.assertEqual(self.mouse.down.call_count, 7)
+        self.mouse.up.assert_called_once()
+        self.assertIsNone(self.m.reward_stale_until)
+
+    def test_fast_reward_original_frame_and_expired_retry_deadline(self):
+        self.m.ended = True
+        gift = (end_text.REWARD, end_text.REWARD_BLANK)
+        self.win.frame = Mock(side_effect=board)
+        self.mouse.down.return_value = False
+        with patch("web_window.v.controls", return_value=False), patch("end_text.notice", return_value=gift):
+            for i in range(2):
+                self.m.handle_notice(board(), self.t + i)
+            self.win.frame.assert_called_once()
+            self.m.reward_stale_until = self.t - 1
+            self.m.handle_notice(board(), self.t + 2)
+            with self.assertRaisesRegex(Halt, "30 秒"):
+                self.m.handle_notice(board(), self.t + 3)
+        self.mouse.down.assert_called_once()
+        self.mouse.up.assert_not_called()
+
+    def test_ordinary_rejection_breaks_stale_chain_before_next_reward(self):
+        self.m.ended = True
+        gift = (end_text.REWARD, end_text.REWARD_BLANK)
+        self.win.frame = Mock(side_effect=board)
+        self.mouse.down.side_effect = [False, None]
+        with patch("web_window.v.controls", return_value=False), \
+                patch("end_text.notice", side_effect=[gift]*5 + [None] + [gift]*3), \
+                patch("web_window.perf_counter", side_effect=[0, .1, 2, 33, 33.1]), \
+                patch("series.perf_counter", return_value=0):
+            for i in (0, 1, 2, 3):
+                self.m.handle_notice(board(), self.t + i)
+            self.assertIsNone(self.m.reward_stale_until)
+            self.assertEqual(self.m.move_attempts[end_text.REWARD], 1)
+            self.mouse.up.assert_not_called()
+            for i in (34, 35):
+                self.m.handle_notice(board(), self.t + i)
+        self.mouse.up.assert_called_once()
+
+    def test_small_reward_after_stale_rechecks_normally_when_fast(self):
+        self.m.ended = True
+        self.m.reward_stale_until = self.t + 30
+        gift = (end_text.REWARD, (269, 405))
+        self.win.frame = Mock(side_effect=board)
+        with patch("end_text.notice", return_value=gift):
+            self.assertTrue(self.win.click(*gift[1], notice=gift[0]))
+        self.win.frame.assert_called_once()
+        self.mouse.up.assert_called_once()

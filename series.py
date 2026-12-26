@@ -56,6 +56,8 @@ class Match(Session):
         self.next_prompt_log = 0
         self.notice = None
         self.next_notice = 0
+        self.reward_reason = None
+        self.reward_stale_until = None
         self.notice_clicks = {end_text.REWARD: 0, end_text.RECONNECT: 0}
         self.retry_notice = {}
         self.recovering = None
@@ -106,6 +108,7 @@ class Match(Session):
 
     def interrupt(self, t, reason):
         self.first_board = self.pending = self.notice = None
+        self.reward_stale_until = None
         self.identity = TableIdentity()
         self.title_key = self.unread_since = None
         if self.tactics and self.tactics.call_sent_at is None:
@@ -238,21 +241,36 @@ class Match(Session):
         # 移动后复核失败没有发出点击，也要限制同一按钮上的往返次数。
         return clicks < 3 and self.move_attempts[kind] < 5
 
+    def reward_wait(self, reason):
+        if reason != self.reward_reason:
+            self.log("reward_wait", reason)
+            self.reward_reason = reason
+
     def handle_notice(self, a, t):
         """通知不改变局数。正常牌桌不做文字识别，未知画面限频探测。"""
         if not (self.seen or self.awaiting_next):
             return False
         if t < self.next_notice:
             return self.notice is not None
+        result = self.ended and getattr(self.w, "electron", False) is True
         if v.controls(a) and not end_text.dialog_bounds(a):
+            if result:
+                self.reward_wait("table_controls")
             self.notice = None
+            self.reward_stale_until = None
             self.notice_clicks[end_text.REWARD] = 0
             self.move_attempts.pop(end_text.REWARD, None)
             self.retry_notice.pop(end_text.REWARD, None)
             self.next_notice = t + 0.55
             return False
-        target = end_text.notice(a, electron_result=self.ended and getattr(self.w, "electron", False) is True)
+        target = end_text.notice(a, electron_result=result, diagnose=self.reward_wait if result else None)
         previous = self.notice
+        if result and target and previous != target:
+            self.reward_reason = None
+            if target[0] == end_text.REWARD:
+                self.log("reward_candidate", target[1])
+        if not target or target[0] != end_text.REWARD:
+            self.reward_stale_until = None
         self.notice = target
         if not target:
             self.next_notice = t + 1.5
@@ -263,13 +281,22 @@ class Match(Session):
         kind, point = target
         available = self.button_available(kind, self.notice_clicks[kind])
         self.next_notice = t + (.45 if available else 1.5)
+        if result and kind == end_text.REWARD and not available:
+            self.reward_wait("attempt_limit")
         if previous != target or t < self.retry_notice.get(kind, 0) or not available:
             return True
 
         self.move_attempts[kind] += 1
         if not self.actions.press(*point, notice=kind):
+            if kind == end_text.REWARD and getattr(self.w, "stale_stage", None) == "reward":
+                self.move_attempts[kind] -= 1
+                if self.reward_stale_until is None:
+                    self.reward_stale_until = perf_counter() + 30
+            else:
+                self.reward_stale_until = None
             self.notice = None
             return True
+        self.reward_stale_until = None
         self.notice_clicks[kind] += 1
         self.clear_help(t)
         self.snapshot(a, "notice")
@@ -568,6 +595,7 @@ class Match(Session):
         if self.requeued:
             return
         if (self.awaiting_next or self.ended) and self.confirm_rematch(a, t):
+            self.reward_stale_until = None
             return
         if self.handle_notice(a, t):
             return
@@ -1002,6 +1030,7 @@ class Match(Session):
                             if not self.seen:
                                 self.first_board = None
                             self.pending = self.notice = None
+                            self.reward_stale_until = None
                             self.log("wait_capture_retry", str(exc))
                             self.emit("status", "等待画面恢复，暂不操作")
                         stop.wait(.85)

@@ -407,16 +407,21 @@ class WebWindow:
             result = self.electron and getattr(self.match, "ended", False) is True
             if result and notice == end_text.REWARD:
                 stage = "reward"
-                # 透明礼物页每次用按下前的新帧核实前景。其余通知仍按原期限处理。
+                # 全宽礼物识字慢时提前留出 100ms 传输余量。快速路径仍直接走按下前检查。
                 started = perf_counter()
             if right or discard or end_text.notice(fresh, electron_result=result) != (notice, target):
+                if stage == "reward":
+                    self.match.log("reward_target_changed", target)
                 return False
-            if stage == "reward" and (target == end_text.REWARD_BLANK or perf_counter() - started >= .95):
+            if stage == "reward" and (
+                (target == end_text.REWARD_BLANK and self.match.reward_stale_until is not None)
+                or perf_counter() - started >= (.85 if target == end_text.REWARD_BLANK else .95)
+            ):
                 latest = self.frame()
                 if (self.layout.uncertain or self.layout.mapping != mapping
                         or not (np.array_equal(latest, fresh)
                                 or end_text.same_reward_banner(fresh, latest, target))):
-                    self.match.log("reward_recheck", target)
+                    self.match.log("reward_frame_changed", target)
                     return False
         elif discard:
             reason = discard_gate(self.match, fresh, target, right)
@@ -477,6 +482,9 @@ class WebWindow:
                 self.match.log("result_recheck", target)
                 return False
         elif stage:
+            if stage == "reward" and self.match.reward_stale_until is not None:
+                if perf_counter() >= self.match.reward_stale_until:
+                    raise Halt("奖励页截图连续 30 秒未能恢复，请检查结算页")
             if mouse.down(button="left", stage=stage) is False:
                 # 尚未按下。退出本轮，下一帧重新判断通知、弹窗或已选张数。
                 self.stale_stage = stage

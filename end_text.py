@@ -473,7 +473,7 @@ def same_reward_banner(before, latest, target):
     return _same_reward_items(before, latest, top, bottom)
 
 
-def reward(frame, *, electron_result=False):
+def reward(frame, *, electron_result=False, diagnose=None):
     """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
     top = _reward_border(frame, 180)
     bottom = _reward_border(frame, 373) if top is not None else None
@@ -482,6 +482,8 @@ def reward(frame, *, electron_result=False):
     # 全宽浮层从上边线下方检查完整按钮轮廓。从 y=325 截断过曝立绘会造出矩形。
     start = top + 12 if banner else 325
     if any(lit(frame, p) for p, _ in _button_boxes(frame, start, include_wide=True)):
+        if diagnose:
+            diagnose("foreground_button")
         return None
     rows = labels(frame[36:550, 130:788], wide=True)
     heading = hint = False
@@ -495,6 +497,8 @@ def reward(frame, *, electron_result=False):
             )
             or word in NEXT
         ):
+            if diagnose:
+                diagnose("action_label")
             return None
         if confidence < 0.84 or abs(x - 329) > 107:
             continue
@@ -505,20 +509,28 @@ def reward(frame, *, electron_result=False):
     # 使用底部提示区的共同中心，避免边缘亮度造成一像素抖动而复核失败。
     if banner:
         if _dialog_outline(frame) or _reward_landing_blocked(frame):
+            if diagnose:
+                diagnose("overlay_or_landing")
             return None
         return (REWARD, REWARD_BLANK)
     if not (heading or hint):
+        if diagnose:
+            diagnose("title" if bottom is not None and 165 <= bottom - top <= 225 else "borders_or_text")
         return None
     # 避开手牌、物品图标、右下角的结算按钮以及两侧的开关。
     for x, y in ((269, 405), (649, 405), (459, 438)):
         patch = frame[y - 10 : y + 11, x - 22 : x + 23]
         if patch.mean() < 120 and patch.std(axis=(0, 1)).max() < 17:
             return (REWARD, (x, y))
+    if diagnose:
+        diagnose("no_clear_point")
     return None
 
 
-def notice(frame, *, electron_result=False):
+def notice(frame, *, electron_result=False, diagnose=None):
     if room.score(frame, "friend", 566, 353, 16) > 0.54:
+        if diagnose:
+            diagnose("room")
         return None
     bounds = dialog_bounds(frame)
     if bounds:
@@ -526,9 +538,13 @@ def notice(frame, *, electron_result=False):
         if target and target[0] == RECONNECT:
             return target
         if target or next(_button_boxes(frame, bounds[1] + bounds[3] // 2 - 26), None):
+            if diagnose:
+                diagnose("dialog")
             return None
     if not v.controls(frame) and not v.exchange(frame):
-        return reward(frame, electron_result=electron_result)
+        return reward(frame, electron_result=electron_result, diagnose=diagnose)
+    if diagnose:
+        diagnose("table_controls")
 
 
 def _progress_target(frame, rows):
