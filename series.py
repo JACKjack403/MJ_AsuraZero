@@ -108,7 +108,7 @@ class Match(Session):
 
     def interrupt(self, t, reason):
         self.first_board = self.pending = self.notice = None
-        self.reward_stale_until = None
+        self.rematch_deadline = self.reward_stale_until = self.exchange_stale_until = None
         self.identity = TableIdentity()
         self.title_key = self.unread_since = None
         if self.tactics and self.tactics.call_sent_at is None:
@@ -1030,7 +1030,7 @@ class Match(Session):
                             if not self.seen:
                                 self.first_board = None
                             self.pending = self.notice = None
-                            self.reward_stale_until = None
+                            self.rematch_deadline = self.reward_stale_until = self.exchange_stale_until = None
                             self.log("wait_capture_retry", str(exc))
                             self.emit("status", "等待画面恢复，暂不操作")
                         stop.wait(.85)
