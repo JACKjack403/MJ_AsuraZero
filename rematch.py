@@ -55,6 +55,7 @@ class ConfirmCheck:
     """一次按下前共用同一帧的续局识别结果。下一帧必须重新认弹窗。"""
 
     def __init__(self, target):
+        self.stale = False
         self.target = target
         self.frame = None
 

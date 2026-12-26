@@ -48,6 +48,7 @@ class Match(Session):
         self.blank_since = None
         self.next_click = 0
         self.next_rematch_click = 0
+        self.rematch_deadline = None
         self.rematch_clicks = 0
         self.result_clicks = Counter()
         self.move_attempts = Counter()
@@ -282,19 +283,26 @@ class Match(Session):
             self.emit("log", "已点击奖励通知空白处，继续检查画面。")
         return True
 
+    def check_rematch_deadline(self):
+        if self.rematch_deadline is not None and perf_counter() >= self.rematch_deadline:
+            raise Halt("续局确认截图连续 30 秒未恢复，已取消点击，请检查结算页")
+
     def confirm_rematch(self, a, t):
         """固定的四人东续局弹窗先于通用结算识别，只复核前景问题和确认按钮。"""
         probe = rematch.inspect(a)
         if not probe.foreground:
+            self.rematch_deadline = None
             return False
         self.pending = None
         target = probe.point
         if not target:
+            self.rematch_deadline = None
             if t >= self.next_prompt_log:
                 self.log("rematch_wait", probe.detail)
                 self.snapshot(a, "rematch_wait")
                 self.next_prompt_log = t + 4
             return True
+        self.check_rematch_deadline()
         if t < self.next_rematch_click or not self.button_available("rematch", self.rematch_clicks):
             return True
         self.next_rematch_click = t + .55
@@ -302,6 +310,7 @@ class Match(Session):
         verified = rematch.inspect(fresh)
         check = verified.point
         if not check or max(abs(x - y) for (x, y) in zip(target, check)) > 6:
+            self.rematch_deadline = None
             self.log("rematch_changed", (target, check, verified.detail))
             return True
         self.log("rematch_verified", (self.rematch_clicks + 1, check, verified.detail))
@@ -314,8 +323,17 @@ class Match(Session):
         verify = rematch.ConfirmCheck(check) if electron else still_rematch
         self.move_attempts["rematch"] += 1
         if not self.actions.press(*check, verify=verify):
+            if electron and verify.stale:
+                # 仅在 Electron 明确回执未发送按下时重读，不占移动失败和点击次数。
+                self.move_attempts["rematch"] -= 1
+                if self.rematch_deadline is None:
+                    self.rematch_deadline = perf_counter() + 30
+                    self.emit("log", "续局确认截图已过期，未点击，正在重新识别。")
+                return True
+            self.rematch_deadline = None
             self.log("rematch_changed", check)
             return True
+        self.rematch_deadline = None
         self.rematch_clicks += 1
         self.clear_help(t)
         if self.matching_at is None:

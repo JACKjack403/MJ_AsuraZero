@@ -455,6 +455,13 @@ class WebWindow:
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
         if self.electron and isinstance(verify, rematch.ConfirmCheck):
+            if self.match.rematch_deadline is not None:
+                # 慢识字后以新截图授权。像素有变化时在新图上重读完整问题和按钮。
+                latest = self.frame()
+                if (self.layout.uncertain or self.layout.mapping != mapping
+                        or not (np.array_equal(fresh, latest) or verify(latest))):
+                    return False
+                self.match.check_rematch_deadline()
             stage = "rematch"
         elif (self.electron and not discard and not right and notice is None
               and getattr(self.match, "exchange_active", False) is True
@@ -468,6 +475,8 @@ class WebWindow:
         elif stage:
             if mouse.down(button="left", stage=stage) is False:
                 # 尚未按下。退出本轮，下一帧重新判断通知、弹窗或已选张数。
+                if stage == "rematch":
+                    verify.stale = True
                 self.match.log(stage + "_recheck", target)
                 return False
         else:
