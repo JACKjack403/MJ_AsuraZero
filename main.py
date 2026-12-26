@@ -487,7 +487,7 @@ class Session:
         with open(self.folder / "events.csv", "a", encoding="utf-8", newline="") as f:
             csv.writer(f).writerow(row)
         print(*row, flush=True)
-        if name == "options":
+        if name in ("options", "tile_count_anomaly"):
             self.emit("log", info)
         elif name == "exchange_click":
             self.emit("log", f"换牌已点击第 {info}/3 张")
@@ -1000,6 +1000,8 @@ class Session:
         original = self.tactics.hand if self.tactics else ()
         centers = self.tactics.xs if self.tactics else ()
         def verify(frame):
+            if kind == "kan" and self.tactics and self.tactics.count_error(self.index):
+                return False
             if not self.on_table(frame) or not v.own(frame) or v.exchange(frame):
                 return False
             opts = buttons(frame, include_pon=True)
@@ -1302,10 +1304,11 @@ class Session:
             if self.tactics:
                 skipped = self.prompt_sent("skip")
                 self.tactics.response(self, a, t, status)
-                if (self.level == DAGUO and getattr(self.w, "electron", False) is True
+                if ((self.tactics.skip_calls or self.level == DAGUO and getattr(self.w, "electron", False) is True)
                         and not skipped and self.prompt_sent("skip")):
                     keys = set(self.prompt_options)
-                    if "skip" in keys and keys & {"chi", "pon"} and keys <= {"chi", "pon", "kan", "skip"}:
+                    opponent = keys & {"chi", "pon"} or (self.tactics.skip_calls and "kan" in keys)
+                    if "skip" in keys and opponent and keys <= {"chi", "pon", "kan", "skip"}:
                         self._opponent_skip = self.prompt_probes["skip"]
             elif t - self.last_skip > 0.75 and t - self.last_special > .3:
                 opts = buttons(a, include_pon=True)
