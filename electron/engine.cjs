@@ -5,6 +5,10 @@ const {Surface}=require('./surface.cjs')
 const readline=require('node:readline')
 const core=path.dirname(__dirname)
 const out=path.join(core,'out')
+const paintFailure='游戏画面连续 30 秒未能恢复刷新，已交还手动操作'
+function paintExpired(r){
+  return r.paint&&!r.matching&&performance.now()-r.paint.start>=30000
+}
 fs.mkdirSync(out,{recursive:true})
 const python=process.env.ASURAZERO_PYTHON||path.join(core,'.venv','Scripts','python.exe')
 const env={...process.env,PYTHONDONTWRITEBYTECODE:'1',PYTHONUTF8:'1',OPENCV_OPENCL_RUNTIME:'disabled'}
@@ -110,17 +114,20 @@ class Engine {
   }
   async hideWhenStable(active){
     if(!await this.prepareWindow(active)||!this.guard(active))return
-    active.watch=setInterval(()=>{
-      if(this.run!==active)return
-      if(!active.verified&&performance.now()-active.start>6500)
-        this.stop('未确认修罗牌桌，已恢复手动操作。请在牌桌出现后再开始。',true)
-      else if(Date.now()-active.last>5500)
-        this.stop('截图或识别超时，已恢复手动操作',true)
-    },300)
+    active.watch=setInterval(()=>this.watch(active),300)
     active.surface.align().then(()=>{
       if(this.guard(active))active.child.stdin.write(JSON.stringify(active.settings)+'\n')
     }).catch(e=>{if(this.run===active)this.stop(e.message,true)})
     return true
+  }
+  watch(r){
+    if(this.run!==r)return
+    if(!r.verified&&performance.now()-r.start>6500)
+      this.stop('未确认修罗牌桌，已恢复手动操作。请在牌桌出现后再开始。',true)
+    else if(r.verified&&r.paint&&!r.matching){
+      if(paintExpired(r))this.stop(paintFailure,true)
+    }else if(Date.now()-r.last>5500)
+      this.stop('截图或识别超时，已恢复手动操作',true)
   }
   guard(r){
     if(this.run!==r)return false
@@ -148,12 +155,37 @@ class Engine {
       return
     }
     if(op==='capture'){
-      const img=await r.surface.capture()
-      if(!this.guard(r))return
+      // 只对已核验过牌桌、没有按键在途的等待取图允许退回重读。
+      const waiting=r.verified&&!r.down&&p.waiting===true
+      r.matching=waiting&&p.matching===true
+      // 等待取图仍按原协议返回 RETRY_FRAME，匹配期限由识别端计算。
+      // 主动复核仅在双帧失败后重取，绝不重新执行 move、down 或 up。
+      let img
+      for(;;){
+        if(paintExpired(r))throw Error(paintFailure)
+        img=waiting?await r.surface.waitImage('frame',()=>r.surface.capture(true),3200)
+                   :await r.surface.capture(false)
+        if(!this.guard(r))return
+        if(paintExpired(r))throw Error(paintFailure)
+        if(img||waiting||!r.paint)break
+        await new Promise(resolve=>setTimeout(resolve,80))
+      }
+      if(waiting&&!img){
+        input.write('RETRY_FRAME\n')
+        return
+      }
       const {width,height}=img.getSize()
       if(width!==1152||height!==720||img.isEmpty())throw Error('截图尺寸异常')
       const buf=img.toBitmap()
       if(buf.length!==1152*720*4)throw Error('截图格式异常')
+      if(r.paint){
+        // 必须是本次实际交给识别端的新图，迟到的后台截图不能结束恢复。
+        if(paintExpired(r))throw Error(paintFailure)
+        r.surface.log('paint_recovered',{stage:r.paint.stage,durationMs:Math.round(performance.now()-r.paint.start)})
+        r.paint=null
+        r.last=Date.now()
+        this.emit('log','画面已恢复，正在重新识别。')
+      }
       r.frames++
       input.write('BGRA\n')
       input.write(buf)
@@ -169,7 +201,11 @@ class Engine {
         throw Error('鼠标位置异常')
       await r.surface.move({x:p.x,y:p.y})
     }else if(op==='down'||op==='up'){
-      await r.surface.button(op==='down')
+      const sent=await r.surface.button(op==='down',op==='down'&&p.settlement===true,p.stage)
+      if(sent===false){
+        if(this.guard(r))input.write('RECHECK\n')
+        return
+      }
     }else throw Error('未知操作')
     if(this.guard(r))input.write('OK\n')
   }

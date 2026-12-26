@@ -11,11 +11,12 @@ from window import OUT, Window, Halt, save
 import room
 import vision as v
 from handlayout import layout, bright_tiles
-from buttons import buttons, safe_to_skip, warmup
+from buttons import avatar_check, buttons, safe_to_skip, warmup
 from action_recovery import recover_special, remaining_tags
 import discard_priority
+import reserve_guard
 import tiles
-from strategy import LEVELS, ORIGINAL, CALL_LEVELS, SOUL_LEVELS
+from strategy import LEVELS, ORIGINAL, DAGUO, CALL_LEVELS, SOUL_LEVELS
 from tactics import Tactics
 from decision_core import engine_for
 from decision_log import DecisionLog
@@ -233,6 +234,7 @@ class Session:
         self.confirm_attempts = 0
         self.confirm_probes = 0
         self.selection_probes = {}
+        self.exchange_stale_until = None
         self.pending_confirm = None
         self.confirm_transition = False
         self.confirm_visible = 0
@@ -240,6 +242,9 @@ class Session:
         self.switch_attempts = [0, 0, 0]
         self.switch_seen = None
         self.prompt_probes = {}
+        self._opponent_skip = None
+        self.reserve_watch = reserve_guard.ReserveWatch()
+        self.reserve_due = None
         self.prompt_empty = 0
         self.prompt_win = False
 
@@ -254,6 +259,17 @@ class Session:
         self.recheck_after_dark = False
         self.progress_sample = None
 
+    def stale_exchange(self):
+        # 只退回明确未下发的按下。普通复核失败和已发点击沿用原有上限。
+        if getattr(self.w, "stale_stage", None) != "exchange":
+            self.exchange_stale_until = None
+            return False
+        if self.exchange_stale_until is None:
+            self.exchange_stale_until = now() + 30
+        elif now() >= self.exchange_stale_until:
+            raise Halt("换牌截图连续 30 秒未能恢复，请检查牌桌")
+        return True
+
     def confirm(self):
         if self.exchange_submitted or self.confirm_attempts >= 2 or self.confirm_expired:
             return
@@ -266,12 +282,16 @@ class Session:
             submitted = self.actions.press(618, 414, exchange=True)
             self.actions.rest()
             if not submitted:
+                if self.stale_exchange():
+                    self.confirm_probes -= 1
+                    return
                 self.exchange_blocked(None, "尚未复核到选满三张和可用的确认按钮")
                 return
         elif not self.act(618, 414, verify=lambda a: self.on_table(a) and v.selected(a)
                           and not v.exchange_waiting(a)):
             self.exchange_blocked(None, "换牌确认条件已变化")
             return
+        self.exchange_stale_until = None
         self.report_count(3)
         self.exchange_issue = None
         self.last_confirm = now()
@@ -408,14 +428,25 @@ class Session:
                     valid = v.tagged(frame, slot, hover=True)
                 if not valid:
                     failure = (frame, "移动后未能核实目标牌或推荐标记")
+                # 网页和 Electron 可在一次外层轮询内完成整个换牌。复用移动后
+                # 已核实牌桌、换牌计数和目标牌的新帧，补足两帧头像参照。
+                check = avatar_check.get()
+                if valid and check is not None:
+                    check.observe(frame, exchanging=True)
                 return valid
 
             if not self.actions.press(x, 503, verify=still_available):
                 self.actions.rest()
+                if self.stale_exchange():
+                    self.selection_probes[x] = tries
+                    if expected == count:
+                        self.selection_tries -= 1
+                    return
                 self.log("exchange_changed", x)
                 if failure:
                     self.exchange_blocked(*failure)
                 return
+            self.exchange_stale_until = None
             self.log("exchange_click", expected + 1)
         self.select_at = now()
         self.log("select", pending)
@@ -442,7 +473,14 @@ class Session:
         if self.prompt_empty >= 2:
             if not self.declared:
                 self.prompt_probes.clear()
+                self._opponent_skip = None
             self.prompt_win = False
+        self.reserve_due = None
+        if self.prompt_empty == 2:
+            self.reserve_watch = reserve_guard.ReserveWatch()
+        elif ("skip" in opts and not self.prompt_win and self.level in SOUL_LEVELS
+              and getattr(self.w, "electron", False) is True and not self.declared):
+            self.reserve_due = self.reserve_watch.due(frame, now(), reserve=self.timer.reserve_limit)
         if keys == self.prompt_options:
             return
         self.prompt_options = keys
@@ -471,7 +509,7 @@ class Session:
         with open(self.folder / "events.csv", "a", encoding="utf-8", newline="") as f:
             csv.writer(f).writerow(row)
         print(*row, flush=True)
-        if name == "options":
+        if name in ("options", "tile_count_anomaly"):
             self.emit("log", info)
         elif name == "exchange_click":
             self.emit("log", f"换牌已点击第 {info}/3 张")
@@ -536,6 +574,35 @@ class Session:
     def prompt_sent(self, kind):
         return self.prompt_probes.get(kind, (0, 0, 0))[1] > 0
 
+    def _begin_draw_prompt(self, frame, xs, opts):
+        """鸣牌跳过和摸牌立直或暗杠之间可能没有两帧空白。只解除上一笔跳过的回执。"""
+        old = self._opponent_skip
+        if (old is None or self.prompt_probes.get("skip") is not old
+                or opts.keys() not in ({"riichi", "skip"}, {"riichi", "kan", "skip"}, {"kan", "skip"})
+                or self.prompt_win or self.declared or self.riichi_active or self.special_started is not None
+                or self.clicked is not None or self.tactics.opened or self.tactics.declined
+                or self.tactics.call_sent_at is not None or self.tactics.kan
+                or any(self.prompt_sent(k) for k in ("call", "kan", "riichi", "win"))
+                or len(xs) != 14 or not 55 <= xs[-1] - xs[-2] <= 65):
+            return
+        if "riichi" not in opts:
+            # 单独的暗杠应紧邻跳过，不能把上一组按钮残留的第二格当作新提示。
+            x, y = opts["kan"]
+            if abs(opts["skip"][0] - x - 137) > 6 or abs(opts["skip"][1] - y) > 6:
+                return
+        hand = read_hand(frame, xs, verify=True)
+        if not readable(hand, 14) or ("riichi" in opts and not tiles.riichi_discards(hand)):
+            return
+        # 同屏的杠必须有暗杠牌形佐证，赤五与普通五按同种计数。
+        if "kan" in opts and 4 not in tiles._parse(hand)[1]:
+            return
+        # 保底跳过与普通跳过共用回执。新提示从本帧重新观察长考，不继承已耗秒数。
+        del self.prompt_probes["skip"]
+        if self.prompt_probes.get("reserve") is old:
+            del self.prompt_probes["reserve"]
+        self._opponent_skip = None
+        self.reserve_watch = reserve_guard.ReserveWatch()
+
     def prompt_available(self, kind):
         probes, sends, after = self.prompt_probes.get(kind, (0, 0, 0))
         if self.prompt_win and kind != "win":
@@ -584,6 +651,8 @@ class Session:
 
     def reserve_skip(self, frame, opts):
         """消耗长考时允许舍弃未能复核的鸣牌。仍需新帧确认读秒、跳过和无和牌。"""
+        if self.reserve_due and reserve_guard.respond(self, frame, opts, now()):
+            return True
         if self.prompt_win or not safe_to_skip(opts) or not reserve_active(frame):
             return False
         if self.skip(opts["skip"], reserve=True):
@@ -704,11 +773,15 @@ class Session:
         if not self.recovery.reported:
             self.log("discard_paused", self.recovery.rejections)
             self.recovery.reported = True
-        if self.recovery.exhausted or self.recovery.final_attempt or not xs:
+        # 仅普通摸牌且尚未按下时，允许在同巡次数上限内重新读牌。立直和鸣牌沿用原限制。
+        retry = (self.level == DAGUO and getattr(self.w, "electron", False) is True
+                 and not self.short_turn.after_meld and not self.declared and not self.riichi_active
+                 and self.sent_discard is None and self.clicked is None)
+        if self.recovery.exhausted or not xs or (self.recovery.final_attempt and not retry):
             return False
         forbidden = self.tactics.discard_forbidden if self.tactics else ()
         labels = read_hand(a, xs, forbidden=forbidden)
-        if not self.recovery.observe(t, xs, labels):
+        if not self.recovery.observe(t, xs, labels, verified_at=now() if retry else None):
             return False
         self.pick = self.discard_plan = self.retry_plan = None
         if self.tactics:
@@ -809,17 +882,22 @@ class Session:
                     or self.discard_sends >= 2 or plan != self.sent_discard):
                 return False
             self.retry_checked = True
-        unread = False
+        unread = glare = False
+        reread_until = None
 
         def blocked(frame, reason, detail):
-            nonlocal unread
+            nonlocal unread, glare
             unread = detail.get("target_unread", False)
+            glare = (unread and detail.get("layout_seen") and detail["lifts"][0] != 0
+                     and set(detail["reads"].values()) == {"?"})
             if web:
                 self.record_rejection(plan, frame, reason, detail)
             elif now() - self.shot_at > 1:
                 self.snapshot(frame, "discard_blocked")
 
         def still_current(frame):
+            if reread_until is not None and now() >= reread_until:
+                return False
             if plan.riichi and (self.riichi_cancelled or
                                 plan.xs.index(plan.pick) not in tiles.riichi_discards(plan.hand)):
                 return False
@@ -837,7 +915,22 @@ class Session:
         receipt = self.actions.discard(plan, still_current, blocked,
                                        strict=self.sent_discard is not None or (
                                            self.recovery.final_attempt and not plan.riichi))
-        started, checked = receipt.started, receipt.checked
+        started = receipt.started
+        # 跳过本巡立直/杠后，悬停闪光可能盖住唯一保听牌。未按下才允许同位严格复读一次。
+        if (not receipt.accepted and glare and web and self.level in SOUL_LEVELS
+                and self.tactics and self.tactics.declined and not plan.riichi
+                and self.sent_discard is None and self.clicked is None and not self.recovery.rejections
+                and not self.short_turn.after_meld and len(hand) == 14 and "?" not in hand
+                and self.timer.phase == "discard" and self.timer.deadline is not None):
+            t = now()
+            if self.timer.deadline > t + .5 and self.recovery.check(t + .5):
+                # 计入尝试上限。先不排除这个牌位，第二帧仍读不清再走原有恢复流程。
+                self.recovery.failed(plan, t, self.urgent, unread=False)
+                self.log("discard_recheck", "可选动作跳过后目标牌反光，原位核对整手")
+                unread = False
+                reread_until = min(t + .5, self.timer.deadline - .12)
+                receipt = self.actions.discard(plan, still_current, blocked, strict=True)
+        checked = receipt.checked
         if not receipt.accepted:
             self.actions.rest(after=pick)
             reason = receipt.reason
@@ -929,6 +1022,8 @@ class Session:
         original = self.tactics.hand if self.tactics else ()
         centers = self.tactics.xs if self.tactics else ()
         def verify(frame):
+            if kind == "kan" and self.tactics and self.tactics.count_error(self.index):
+                return False
             if not self.on_table(frame) or not v.own(frame) or v.exchange(frame):
                 return False
             opts = buttons(frame, include_pon=True)
@@ -1229,7 +1324,14 @@ class Session:
             if self.turn is not None and self.gone >= 2 and not packed:
                 self.finish_turn(a, verified=False)
             if self.tactics:
+                skipped = self.prompt_sent("skip")
                 self.tactics.response(self, a, t, status)
+                if ((self.tactics.skip_calls or self.level == DAGUO and getattr(self.w, "electron", False) is True)
+                        and not skipped and self.prompt_sent("skip")):
+                    keys = set(self.prompt_options)
+                    opponent = keys & {"chi", "pon"} or (self.tactics.skip_calls and "kan" in keys)
+                    if "skip" in keys and opponent and keys <= {"chi", "pon", "kan", "skip"}:
+                        self._opponent_skip = self.prompt_probes["skip"]
             elif t - self.last_skip > 0.75 and t - self.last_special > .3:
                 opts = buttons(a, include_pon=True)
                 self.report_options(opts, a)
@@ -1250,6 +1352,8 @@ class Session:
         else:
             xs = restored or layout(a)
         opts = buttons(a, include_pon=True) if self.level in CALL_LEVELS else buttons(a)
+        if self._opponent_skip is not None and not pending_meld and not packed:
+            self._begin_draw_prompt(a, xs, opts)
         self.report_options(opts, a)
         if "win" in opts:
             if t - self.last_special >= .3:
@@ -1271,6 +1375,8 @@ class Session:
                 return
             confirmed = self.kan_size or self.tactics.hand and self.tactics.matches(xs)
             self.observe_discard(a, t, after_meld=bool(confirmed))
+        if self.reserve_due and reserve_guard.respond(self, a, opts, t, xs):
+            return
         if not self.decision_seconds and self.short_skip(opts):
             return
         if (not self.declared and not self.prompt_sent("skip") and t - self.last_skip > .4
@@ -1289,6 +1395,8 @@ class Session:
             self.snapshot(a, "draw")
         if self.declared:
             if self.prompt_win:
+                return
+            if self.prompt_sent("reserve") and "skip" in opts:
                 return
             if recover_special(self, a, t, "riichi", opts):
                 return

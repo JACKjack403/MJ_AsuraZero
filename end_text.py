@@ -15,6 +15,7 @@ REPLAY = "再来一局"
 POPUP_OK = "弹窗确认"
 RECONNECT = "恢复对局"
 REWARD = "对局礼物"
+REWARD_BLANK = (459, 426)
 PROGRESS_OK = "任务进度确认"
 PROGRESS_BLANK = "任务进度空白"
 NEXT = {"确认", "继续", "下一步", "确定"}
@@ -122,7 +123,7 @@ def _button_boxes(frame, top=390, *, include_wide=False):
         (contours, _) = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             (x, y, w, h) = cv2.boundingRect(contour)
-            # 宽按钮只用于否决奖励页点击，不放宽其他页面的可点击目标。
+            # 宽按钮只用于否决点击，不放宽可点击目标。
             wide = include_wide and 216 < w <= 400 and 2.15 <= w / h <= 10
             if not (23 <= h <= 62 and (wide or (76 <= w <= 216 and 2.15 <= w / h <= 5.9))):
                 continue
@@ -363,7 +364,7 @@ def _reward_border(frame, center):
         return center - radius + row
 
 
-def _reward_title(frame, top):
+def _reward_title(frame, top, *, electron_result=False):
     area = frame[top-78:top-3, 354:572]
     blue = cv2.GaussianBlur(area[:, :, 0], (5, 5), 1)
     if any(cv2.matchTemplate(blue, ref, cv2.TM_CCOEFF_NORMED).max() > .70
@@ -371,13 +372,118 @@ def _reward_title(frame, top):
         return True
     label = area[18:66, 28:190]
     titles = ("获得奖励", "获得物品", "获得道具", "获得礼物", "獲得獎勵")
-    return any(conf >= .88 and word in titles
-               for word, conf in _read([label, cv2.cvtColor(label[:, :, 0], cv2.COLOR_GRAY2BGR)]))
+    if any(conf >= .88 and word in titles
+           for word, conf in _read([label, cv2.cvtColor(label[:, :, 0], cv2.COLOR_GRAY2BGR)])):
+        return True
+    # 网页繁体「獲」与整行模板差异大，OCR 字表又缺「獎勵」。仅在双横线
+    # 已确认时，分别核对标题右半字形和左半文字。左半留 4 像素缩放余量。
+    suffix = blue[14:70, 98:196]
+    if not any(cv2.matchTemplate(suffix, ref[:, ref.shape[1] // 2:], cv2.TM_CCOEFF_NORMED).max() > .75
+               for ref in _reward_titles()):
+        if not electron_result:
+            return False
+        # 蓝白特效会淹没蓝通道中的「獎勵」。仅补读右半金字，仍须通过左半文字复核。
+        b, g, r = cv2.split(area.astype(np.float32))
+        gold = cv2.GaussianBlur(np.minimum(g, r) - .5 * b, (5, 5), 1)[14:70, 98:196]
+        def suffix_score(channel):
+            return max(cv2.matchTemplate(channel, ref[:, ref.shape[1] // 2:].astype(np.float32),
+                                         cv2.TM_CCOEFF_NORMED).max() for ref in _reward_titles())
+
+        score = suffix_score(gold)
+        if score <= .75:
+            # 仅补验金字接近门槛的右半标题。增强亮部以抑制半透明层的中亮背景。
+            if score <= .70 or suffix_score(cv2.GaussianBlur(g * g, (5, 5), 1)[14:70, 98:196]) <= .75:
+                return False
+    prefix = label[:, :85]
+    return any(word == "获得" and conf >= .90
+               for word, conf in _read([prefix, cv2.cvtColor(prefix[:, :, 0], cv2.COLOR_GRAY2BGR)]))
 
 
-def reward(frame):
+def _reward_landing_blocked(frame):
+    # 按钮与背景粘连时轮廓可能不完整，落点被蓝色或金色按钮主体覆盖也不点。
+    hue, saturation, value = cv2.split(cv2.cvtColor(frame[414:439, 416:503], cv2.COLOR_BGR2HSV))
+    button = ((96 <= hue) & (hue <= 123)) | ((12 <= hue) & (hue <= 36))
+    return (button & (saturation >= 90) & (value > 152)).mean() > .6
+
+
+def _same_reward_items(before, latest, top, bottom):
+    # 物品框是不透明的正方形。按横线间距换算尺寸，不把框外透出的角色当作物品。
+    scale = (bottom - top) / 193
+    y = top + round(63 * scale)
+    half = round(33 * scale)
+    rows = slice(y - half + 5, y + half - 5)
+
+    def cards(frame):
+        edges = cv2.Canny(frame, 32, 83)
+
+        def square(x):
+            cols = slice(x - half + 5, x + half - 5)
+            for dx in (-half, half):
+                if edges[rows, x+dx-3:x+dx+4].any(axis=1).mean() < .85:
+                    return False
+                if edges[y+dx-3:y+dx+4, cols].any(axis=0).mean() < .85:
+                    return False
+            return True
+
+        # 奖励从中间向两边成对排布，不能将单侧立绘的边缘算作额外物品。
+        xs = [459] if square(459) else []
+        for i in range(2 if xs else 1, 6, 2):
+            step = round(i * 51.5 * scale)
+            if not (square(459-step) and square(459+step)):
+                break
+            xs.extend((459-step, 459+step))
+        return xs
+
+    xs = cards(before)
+    if xs != cards(latest):
+        return False
+    if not xs:
+        # 无标准物品框的旧样式仍要求中部及落点稳定，不能按动效放行。
+        panel = np.s_[top + 3:455, 306:612]
+        return cv2.blur(cv2.absdiff(before[panel], latest[panel]), (10, 8)).max() <= 24
+    for x in xs:
+        area = np.s_[rows, x-half+4:x+half-4]
+        if cv2.blur(cv2.absdiff(before[area], latest[area]), (10, 8)).max() > 24:
+            return False
+    return True
+
+
+def same_reward_banner(before, latest, target):
+    """只复核已完整识字的全宽奖励浮层，不能用来单独识别或选择落点。"""
+    if target != REWARD_BLANK or room.score(latest, "friend", 566, 353, 16) > .54:
+        return False
+    if v.controls(latest) or v.exchange(latest) or _reward_landing_blocked(latest):
+        return False
+    if dialog_bounds(latest) != dialog_bounds(before):
+        return False
+    top, bottom = (_reward_border(latest, y) for y in (180, 373))
+    if top is None or bottom is None or not 165 <= bottom - top <= 225:
+        return False
+    for y, line in ((180, top), (373, bottom)):
+        old = _reward_border(before, y)
+        if old is None or abs(old - line) > 1:
+            return False
+    if any(lit(latest, p) for p, _ in _button_boxes(latest, top + 12, include_wide=True)):
+        return False
+    # 用刚完成识字的标题作参照。逐半核对，末帧不再运行耗时的整页 OCR。
+    for x in (382, 460):
+        area = np.s_[top-60:top-14, x:x+78]
+        if cv2.matchTemplate(latest[area], before[area], cv2.TM_CCOEFF_NORMED)[0, 0] < .85:
+            return False
+    return _same_reward_items(before, latest, top, bottom)
+
+
+def reward(frame, *, electron_result=False, diagnose=None):
     """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
-    if any(lit(frame, p) for p, _ in _button_boxes(frame, 325, include_wide=True)):
+    top = _reward_border(frame, 180)
+    bottom = _reward_border(frame, 373) if top is not None else None
+    banner = (bottom is not None and 165 <= bottom - top <= 225
+              and _reward_title(frame, top, electron_result=electron_result))
+    # 全宽浮层从上边线下方检查完整按钮轮廓。从 y=325 截断过曝立绘会造出矩形。
+    start = top + 12 if banner else 325
+    if any(lit(frame, p) for p, _ in _button_boxes(frame, start, include_wide=True)):
+        if diagnose:
+            diagnose("foreground_button")
         return None
     rows = labels(frame[36:550, 130:788], wide=True)
     heading = hint = False
@@ -391,6 +497,8 @@ def reward(frame):
             )
             or word in NEXT
         ):
+            if diagnose:
+                diagnose("action_label")
             return None
         if confidence < 0.84 or abs(x - 329) > 107:
             continue
@@ -399,25 +507,30 @@ def reward(frame):
         hint |= y > 280 and bool(_TAP.fullmatch(word))
     # 全宽奖励浮层可能完全没有平整的暗区。核对标题、两条横线及前景按钮后，
     # 使用底部提示区的共同中心，避免边缘亮度造成一像素抖动而复核失败。
-    top = _reward_border(frame, 180)
-    if top is not None:
-        bottom = _reward_border(frame, 373)
-        if bottom is not None and 165 <= bottom - top <= 225 and _reward_title(frame, top):
-            if _dialog_outline(frame) or any(lit(frame, p) for p, _ in _button_boxes(frame, top + 12, include_wide=True)):
-                return None
-            return (REWARD, (459, 426))
+    if banner:
+        if _dialog_outline(frame) or _reward_landing_blocked(frame):
+            if diagnose:
+                diagnose("overlay_or_landing")
+            return None
+        return (REWARD, REWARD_BLANK)
     if not (heading or hint):
+        if diagnose:
+            diagnose("title" if bottom is not None and 165 <= bottom - top <= 225 else "borders_or_text")
         return None
     # 避开手牌、物品图标、右下角的结算按钮以及两侧的开关。
     for x, y in ((269, 405), (649, 405), (459, 438)):
         patch = frame[y - 10 : y + 11, x - 22 : x + 23]
         if patch.mean() < 120 and patch.std(axis=(0, 1)).max() < 17:
             return (REWARD, (x, y))
+    if diagnose:
+        diagnose("no_clear_point")
     return None
 
 
-def notice(frame):
+def notice(frame, *, electron_result=False, diagnose=None):
     if room.score(frame, "friend", 566, 353, 16) > 0.54:
+        if diagnose:
+            diagnose("room")
         return None
     bounds = dialog_bounds(frame)
     if bounds:
@@ -425,9 +538,13 @@ def notice(frame):
         if target and target[0] == RECONNECT:
             return target
         if target or next(_button_boxes(frame, bounds[1] + bounds[3] // 2 - 26), None):
+            if diagnose:
+                diagnose("dialog")
             return None
     if not v.controls(frame) and not v.exchange(frame):
-        return reward(frame)
+        return reward(frame, electron_result=electron_result, diagnose=diagnose)
+    if diagnose:
+        diagnose("table_controls")
 
 
 def _progress_target(frame, rows):
@@ -451,6 +568,85 @@ def _progress_target(frame, rows):
     patch = frame[445:466, 528:573]
     if patch.max() < 110 and patch.std(axis=(0, 1)).max() < 12:
         return PROGRESS_BLANK, (550, 455)
+
+
+def rank_effect_only(before, latest, target):
+    """仅在 Electron 标准结算底行区分左侧特效与选项变化。"""
+    word, (x, y) = target
+    if abs(y - 496) > 16 or not (
+        (word in NEXT and abs(x - 834) <= 16) or (word == REPLAY and abs(x - 699) <= 16)
+    ):
+        return False
+
+    def changed(left, right):
+        row = np.s_[y-28:y+29, left:right]
+        return cv2.blur(cv2.absdiff(before[row], latest[row]), (12, 8)).max() > 24
+
+    # 两个按钮约宽 120，左边的续局按钮即使尚未出现也必须保护。
+    if changed(620, None):
+        return False
+    for (cx, cy), _ in _button_boxes(latest, include_wide=True):
+        if x-375 <= cx < 620 and abs(cy-y) < 28 and lit(latest, (cx, cy)):
+            if changed(cx-46, cx+47):
+                return False
+
+    # 新选项与亮色特效粘连时，轮廓可能不闭合。按按钮高度找同时新增的上下长边。
+    def horizontal_edges(frame):
+        band = frame[y-47:y+49, x-375:620]
+        edge = cv2.absdiff(band[:-3], band[3:]).max(axis=2) > 32
+        return cv2.boxFilter(edge.astype(np.uint8), -1, (65, 1), normalize=False,
+                             borderType=cv2.BORDER_CONSTANT)
+
+    added = cv2.subtract(horizontal_edges(latest), horizontal_edges(before)) >= 48
+    return not any((added[:-h] & added[h:]).any() for h in range(23, 63))
+
+
+class ResultCheck:
+    """只在一次点击的两道复核之间共用同一帧的结算识字结果。"""
+
+    def __init__(self, verify):
+        self.verify = verify
+        self.frame = None
+
+    def read(self, frame):
+        if frame is not self.frame:
+            self.result = button(frame, allow_progress=True)
+            self.frame = frame
+        return self.result
+
+    def __call__(self, frame):
+        return self.verify(frame, self.read(frame))
+
+    def unchanged(self, latest):
+        """整页识字后再取一帧。只核对同次结算动作，不为新帧缓存旧字。"""
+        if self.frame is None or not self.result or latest.shape != self.frame.shape:
+            return False
+        word, (x, y) = self.result
+        bounds = dialog_bounds(self.frame)
+        if dialog_bounds(latest) != bounds:
+            return False
+        if bounds:
+            # 同一位置也可能换成另一条询问，弹窗正文必须保持一致。
+            l, t, w, h = bounds
+            area = np.s_[t:t+h, l:l+w]
+            if not np.array_equal(latest[area], self.frame[area]):
+                return False
+        elif word in (PROGRESS_OK, PROGRESS_BLANK):
+            # 任务进度、空白区和备选按钮都不能发生变化。
+            if not np.array_equal(latest[126:560, 335:], self.frame[126:560, 335:]):
+                return False
+        else:
+            # 只忽略远离按钮的角色动画。同排新出现的续局按钮必须交还完整识别。
+            row = np.s_[y-28:y+29, max(0, x-375):x+376]
+            if cv2.blur(cv2.absdiff(self.frame[row], latest[row]), (12, 8)).max() > 24:
+                if not rank_effect_only(self.frame, latest, self.result):
+                    return False
+            if not lit(latest, (x, y)):
+                return False
+        glyph = np.s_[y-13:y+14, x-46:x+47]
+        if cv2.blur(cv2.absdiff(self.frame[glyph], latest[glyph]), (4, 4)).max() > 16:
+            return False
+        return self.verify(latest, self.result)
 
 
 def button(frame, *, allow_progress=False):

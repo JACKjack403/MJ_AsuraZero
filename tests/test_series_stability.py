@@ -220,6 +220,23 @@ class SeriesStability(TestCase):
         self.w.click.assert_called_once()
         self.assertFalse(self.s.result_clicks)
 
+    def test_rank_effect_before_move_is_ignored_only_in_electron(self):
+        self.s.ended = True
+        before = np.zeros_like(board())
+        stamp(before, "view_record", 840, 76)
+        before[478:514, 774:894] = 210
+        glow = before.copy()
+        glow[432:550, 390:610] = 170
+        changed = glow.copy()
+        changed[478:514, 639:759] = 180
+        with patch("end_text.button", return_value=("确认", (834, 496))):
+            for t, electron, latest in ((1, False, glow), (3, True, changed), (5, True, glow)):
+                self.w.electron = electron
+                self.w.frame.side_effect = [before, latest]
+                self.s.settle(before, t)
+                self.s.settle(before, t + .5)
+                self.assertEqual(self.w.click.call_count, int(t == 5))
+
     def test_single_replay_misread_cannot_block_later_confirmation(self):
         s = self.s
         s.ended = True

@@ -66,6 +66,62 @@ class ShortTurns(TestCase):
                     self.assertEqual(s.wait_hint, warning)
             s.w.click.assert_not_called()
 
+    def test_closed_win_before_score_update_keeps_recheck_deadline_but_no_false_alert(self):
+        s = self.session(strategy.DAGUO)
+        s.w.electron = True
+        t = s.zero
+        s.recovery.deadline = t + 1
+        s.auto_win_at = t
+        self.assertFalse(s.action_overdue(board(), t))
+        s.finish_turn(board(()), verified=False)
+        self.assertIsNone(s.auto_win_at)
+        self.assertTrue(s.action_overdue(board(()), t + 2.998))
+        self.assertFalse(s.wait_hint)
+        self.assertEqual(s.recovery.deadline, t + 1)
+        # 等待不续期，若始终没有进展，照常提醒。
+        self.assertTrue(s.action_overdue(board(()), t + 7))
+        self.assertTrue(s.wait_hint)
+        s.w.click.assert_not_called()
+
+    def test_reveal_between_opponent_lights_does_not_confirm_a_turn_change(self):
+        s = self.session(strategy.DAGUO)
+        s.w.electron = True
+        t = s.zero
+        s.win_hint_until = t + 7
+        s.recovery.deadline = t + 1
+        a = board(())
+        with patch.object(s, "on_table", return_value=True), patch("series.lit_opponent") as lamp:
+            for dt, seat in ((2, "left"), (2.1, None), (2.2, "left")):
+                lamp.return_value = seat
+                s.action_overdue(a, t + dt)
+                self.assertEqual(s.recovery.deadline, t + 1)
+            s.action_overdue(a, t + 2.3)
+            self.assertIsNone(s.recovery.deadline)
+
+    def test_kan_win_hint_survives_expired_open_wait_but_never_masks_an_action(self):
+        for case in ("reveal", "tiles", "timer", "clock", "button", "other_mode"):
+            with self.subTest(case=case):
+                s = self.session(strategy.DAGUO)
+                s.w.electron = case != "other_mode"
+                t = s.zero
+                s.auto_win_at, s.open_win_until = t, t + 1
+                s.action_overdue(board(()), t)
+                s._clear_open_win()
+                s.start_animation(t + 3.578)
+                s.animation_since = None
+                s.own_at = s.turn = s.unread_since = t - .3
+                a = board() if case == "tiles" else board(())
+                a[263:273, 439:478] = (10, 230, 244)
+                if case == "timer":
+                    s.timer.deadline = t + 6
+                s.short_turn.clock_seen = case == "clock"
+                opts = {"win": (483, 414)} if case == "button" else {}
+                with patch("series.buttons", return_value=opts):
+                    if not s.action_overdue(a, t + 3.89):
+                        s.update_help(a, t + 3.89, False)
+                self.assertEqual(s.wait_hint, case != "reveal")
+                s.w.click.assert_not_called()
+
     def test_open_complete_shape_with_real_clock_still_discards(self):
         # 同一组牌普通巡无役，最后一巡可以海底自摸。不能只看牌形。
         frame = self.meld_draw("4m 5m 4p 0p 6p 8p 8p 2z 2z 2z 6m")

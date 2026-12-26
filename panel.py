@@ -15,18 +15,38 @@ from tkinter import ttk
 from strategy import LEVELS, ORIGINAL
 from login_fill import Account, load_account, save_account
 
-BG = "#f3f6fa"
-WHITE = "#ffffff"
-NAVY = "#152b45"
-TEXT = "#30445c"
-MUTED = "#647890"
-LINE = "#dce4ef"
-BLUE = "#0875df"
-LIGHT = "#eaf4ff"
-GREEN = "#087e69"
-RED = "#ba3849"
+BG = "#0d1420"
+SURFACE = "#172130"
+TITLE = "#edf4ff"
+TEXT = "#d2dded"
+MUTED = "#a0b3cc"
+LINE = "#314259"
+BLUE = "#78bfff"
+ON_BLUE = "#091d31"
+CONTROL = "#22334a"
+HOVER = "#304862"
+SELECTED = "#1f548a"
+DISABLED = "#91a5bf"
+GREEN = "#5ae1b4"
+RED = "#ff90a0"
+STOP_BG = "#452532"
 MAX_GAMES = 99
 APP_TITLE = "AsuraZero · 修罗助手"
+
+
+def _dark_title(window):
+    """只设置当前窗口的标题栏，旧版 Windows 保留系统默认颜色。"""
+    try:
+        user = ctypes.windll.user32
+        user.GetAncestor.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(user.GetAncestor(ctypes.c_void_p(window.winfo_id()), 2))
+        enabled = ctypes.c_int(1)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 20, ctypes.byref(enabled), ctypes.sizeof(enabled)
+        )
+    except (AttributeError, OSError):
+        pass
 
 
 def _sound():
@@ -123,6 +143,7 @@ class Panel:
         self._write("请先进入友人场或比赛场的「修罗之战」，再点击「开始」。")
         self._mode_changed()
         root.update_idletasks()
+        _dark_title(root)
         width = max(p(884), root.winfo_reqwidth())
         height = max(p(656), root.winfo_reqheight())
         root.minsize(width, height)
@@ -153,7 +174,7 @@ class Panel:
             **kw,
         )
 
-    def _button(self, parent, text, command, color=BLUE, bg=LIGHT, size=14):
+    def _button(self, parent, text, command, color=BLUE, bg=CONTROL, size=14):
         return tk.Button(
             parent,
             text=text,
@@ -161,9 +182,9 @@ class Panel:
             fg=color,
             bg=bg,
             activeforeground=color,
-            activebackground="#0759b8" if bg == BLUE else "#ddeafa",
+            activebackground="#a1d5ff" if bg == BLUE else STOP_BG if color == RED else HOVER,
             font=self.font(size, True),
-            disabledforeground="#99a7b7",
+            disabledforeground=DISABLED,
             cursor="hand2",
             bd=0,
             relief="flat",
@@ -175,7 +196,7 @@ class Panel:
     def _card(self, parent):
         return tk.Frame(
             parent,
-            bg=WHITE,
+            bg=SURFACE,
             highlightbackground=LINE,
             highlightthickness=1,
             padx=self.pad,
@@ -187,33 +208,34 @@ class Panel:
 
     def _header(self):
         p = self.px
-        bar = tk.Frame(self.root, bg=WHITE, padx=p(23), pady=p(16))
+        bar = tk.Frame(self.root, bg=SURFACE, padx=p(23), pady=p(16))
         bar.pack(fill="x")
-        mark = tk.Canvas(bar, bg=WHITE, highlightthickness=0, width=p(39), height=p(42))
+        mark = tk.Canvas(bar, bg=SURFACE, highlightthickness=0, width=p(39), height=p(42))
         mark.pack(side="left", padx=(0, p(10)))
-        for x, y, fill, line in ((6, 6, BLUE, BLUE), (2, 2, LIGHT, BLUE)):
+        for x, y, fill, line in ((6, 6, BLUE, BLUE), (2, 2, CONTROL, BLUE)):
             mark.create_rectangle(
                 p(x), p(y), p(x + 27), p(y + 34), fill=fill, outline=line, width=p(1.5)
             )
         mark.create_text(p(15.5), p(18), text="中", fill=BLUE, font=self.font(21, True))
-        self._label(bar, APP_TITLE, 21, NAVY, True).pack(side="left")
+        self._label(bar, APP_TITLE, 21, TITLE, True).pack(side="left")
         self.badge = self._label(bar, "●  待机", 13, BLUE, True)
-        self.badge.configure(bg=LIGHT, padx=p(13), pady=p(5))
+        self.badge.configure(bg=CONTROL, padx=p(13), pady=p(5))
         self.badge.pack(side="right")
         tk.Frame(self.root, bg=LINE, height=1).pack(fill="x")
 
     def _mode_bar(self):
         p = self.px
-        row = tk.Frame(self.root, bg=WHITE, padx=p(23), pady=p(10))
+        row = tk.Frame(self.root, bg=SURFACE, padx=p(23), pady=p(10))
         row.pack(fill="x")
-        self._label(row, "操作方式", 14, NAVY, True).pack(side="left", padx=(0, p(14)))
+        self._label(row, "操作方式", 14, TITLE, True).pack(side="left", padx=(0, p(14)))
         self.mode_buttons = []
         for value, title in (("desktop", "客户端前台"), ("web", "网页版后台"),
                              ("electron", "Electron 隐藏")):
             item = tk.Radiobutton(
                 row, text=title, value=value, variable=self.mode, command=self._mode_changed,
-                indicatoron=False, bd=0, bg=BG, fg=NAVY, selectcolor="#a9d6ff",
-                activebackground=LIGHT, font=self.font(14, True), cursor="hand2",
+                indicatoron=False, bd=0, bg=BG, fg=TITLE, selectcolor=SELECTED,
+                activebackground=HOVER, activeforeground=TITLE, disabledforeground=TEXT,
+                font=self.font(14, True), cursor="hand2",
                 highlightthickness=0, padx=p(10), pady=p(7),
             )
             item.pack(side="left")
@@ -301,23 +323,24 @@ class Panel:
         if self.busy or self.electron or self.connection not in ("off", "ready"):
             return
         hidden = self.mode.get() == "electron"
-        win = tk.Toplevel(self.root, bg=WHITE)
+        win = tk.Toplevel(self.root, bg=SURFACE)
         win.withdraw()
         win.title("AsuraZero · 网页账号")
         win.transient(self.root)
         win.resizable(False, False)
         p = self.px
-        box = tk.Frame(win, bg=WHITE, padx=p(24), pady=p(22))
+        box = tk.Frame(win, bg=SURFACE, padx=p(24), pady=p(22))
         box.pack(fill="both")
-        self._label(box, "登录时自动填写", 19, NAVY, True).pack(anchor="w")
+        self._label(box, "登录时自动填写", 19, TITLE, True).pack(anchor="w")
         self._label(box, "网页版后台和 Electron 隐藏共用，由你点击「进入游戏」。",
                     13, MUTED).pack(anchor="w", pady=(p(6), p(18)))
 
         def field(label, hidden=False):
-            self._label(box, label, 14, NAVY, True).pack(anchor="w")
+            self._label(box, label, 14, TITLE, True).pack(anchor="w")
             border = tk.Frame(box, bg=BG, highlightbackground=LINE, highlightthickness=1)
             border.pack(fill="x", pady=(p(5), p(14)))
-            entry = tk.Entry(border, bg=BG, fg=NAVY, font=self.font(15), bd=0,
+            entry = tk.Entry(border, bg=BG, fg=TITLE, font=self.font(15), bd=0,
+                             insertbackground=TITLE, selectbackground=SELECTED, selectforeground=TITLE,
                              show="●" if hidden else "", exportselection=False)
             entry.pack(fill="x", padx=p(10), pady=p(9))
             entry.bind("<FocusIn>", lambda _: border.configure(highlightbackground=BLUE))
@@ -330,13 +353,14 @@ class Panel:
             email.insert(0, self.account.email)
         remember = tk.BooleanVar(win, value=self.remember)
         tk.Checkbutton(box, text="在这台电脑上记住账号和密码", variable=remember,
-                       font=self.font(14), bg=WHITE, fg=TEXT, activebackground=WHITE,
+                       font=self.font(14), bg=SURFACE, fg=TEXT, activebackground=SURFACE,
+                       activeforeground=TITLE, selectcolor=CONTROL,
                        highlightthickness=0, bd=0).pack(anchor="w")
         self._label(box, "勾选后保存到 Windows 凭据管理器，取消勾选并保存后仅本次有效。",
                     12, MUTED, wraplength=p(390), justify="left").pack(anchor="w", pady=p(5))
         note = self._label(box, "", 13, RED, wraplength=p(390), justify="left")
         note.pack(anchor="w", pady=(0, p(9)))
-        buttons = tk.Frame(box, bg=WHITE)
+        buttons = tk.Frame(box, bg=SURFACE)
         buttons.pack(fill="x")
 
         def close(*_):
@@ -373,10 +397,10 @@ class Panel:
                 self._toggle_web()
 
         if self.account:
-            self._button(buttons, "清除账号", lambda: apply(clear=True), RED, WHITE).pack(side="left")
+            self._button(buttons, "清除账号", lambda: apply(clear=True), RED, SURFACE).pack(side="left")
         if self.connection == "off":
             self._button(buttons, "保存并打开 Electron" if hidden else "保存并打开网页", lambda: apply(launch=True),
-                         WHITE, BLUE).pack(side="right")
+                         ON_BLUE, BLUE).pack(side="right")
         self._button(buttons, "保存", apply).pack(side="right", padx=p(8))
         win.protocol("WM_DELETE_WINDOW", close)
         win.bind("<Escape>", close)
@@ -384,6 +408,7 @@ class Panel:
         x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
         y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 2
         win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        _dark_title(win)
         win.deiconify()
         win.grab_set()
         (password if self.account else email).focus_set()
@@ -429,7 +454,7 @@ class Panel:
         row.pack(side="bottom", fill="x", padx=self.pad, pady=(0, self.px(16)))
         key = self._label(row, "F12", 12, TEXT, True)
         key.configure(
-            bg=WHITE,
+            bg=SURFACE,
             padx=self.px(7),
             pady=self.px(2),
             highlightbackground=LINE,
@@ -443,13 +468,13 @@ class Panel:
 
     def _settings(self, box):
         p = self.px
-        self._label(box, "任务设置", 17, NAVY, True).pack(anchor="w")
+        self._label(box, "任务设置", 17, TITLE, True).pack(anchor="w")
         self.room_label = self._label(box, "修罗之战  ·  自动识别房间", 13, MUTED)
         self.room_label.pack(
             anchor="w", pady=(p(5), p(12))
         )
-        self._label(box, "打牌策略", 14, NAVY, True).pack(anchor="w")
-        mode = tk.Frame(box, bg=WHITE)
+        self._label(box, "打牌策略", 14, TITLE, True).pack(anchor="w")
+        mode = tk.Frame(box, bg=SURFACE)
         mode.pack(fill="x", pady=(p(6), p(4)))
         self.level_buttons = []
         for column in range(4):
@@ -461,10 +486,12 @@ class Panel:
                 value=name,
                 variable=self.level,
                 indicatoron=False,
-                bg=LIGHT,
-                fg=NAVY,
-                selectcolor="#a9d6ff",
-                activebackground="#cde7ff",
+                bg=CONTROL,
+                fg=TITLE,
+                selectcolor=SELECTED,
+                activebackground=HOVER,
+                activeforeground=TITLE,
+                disabledforeground=TEXT,
                 bd=0,
                 highlightthickness=0,
                 pady=p(6),
@@ -489,8 +516,8 @@ class Panel:
 
         self.level.trace_add("write", describe)
         describe()
-        self._label(box, "目标局数", 14, NAVY, True).pack(anchor="w")
-        counter = tk.Frame(box, bg=WHITE, highlightthickness=1, highlightbackground=LINE)
+        self._label(box, "目标局数", 14, TITLE, True).pack(anchor="w")
+        counter = tk.Frame(box, bg=SURFACE, highlightthickness=1, highlightbackground=LINE)
         counter.pack(fill="x", pady=(p(9), p(7)))
         self.minus = self._button(counter, "−", lambda: self._adjust(-1), size=17)
         self.minus.pack(side="left", fill="y", ipadx=p(4))
@@ -502,8 +529,13 @@ class Panel:
             textvariable=self.count,
             justify="center",
             font=self.font(18, True),
-            fg=NAVY,
+            fg=TITLE,
+            bg=BG,
+            insertbackground=TITLE,
+            selectbackground=SELECTED,
+            selectforeground=TITLE,
             disabledbackground=BG,
+            disabledforeground=TEXT,
             highlightthickness=0,
             bd=0,
             relief="flat",
@@ -513,9 +545,12 @@ class Panel:
         self._label(box, "包含首局，达到目标后自动停止", 13, MUTED).pack(anchor="w")
         self._line(box)
         options = {
-            "bg": WHITE,
+            "bg": SURFACE,
             "fg": TEXT,
-            "activebackground": WHITE,
+            "activebackground": SURFACE,
+            "activeforeground": TITLE,
+            "disabledforeground": DISABLED,
+            "selectcolor": CONTROL,
             "font": self.font(14),
             "bd": 0,
             "padx": 0,
@@ -523,7 +558,7 @@ class Panel:
             "highlightthickness": 0,
             "cursor": "hand2",
         }
-        mouse_row = tk.Frame(box, bg=WHITE)
+        mouse_row = tk.Frame(box, bg=SURFACE)
         mouse_row.pack(fill="x")
         self.mouse = tk.Checkbutton(
             mouse_row, text=" 随机鼠标操作", variable=self.random_mouse, **options
@@ -541,17 +576,17 @@ class Panel:
         self._label(box, "截图保存在本地，可能包含昵称", 12, MUTED).pack(
             anchor="w", pady=(p(5), p(18))
         )
-        buttons = tk.Frame(box, bg=WHITE)
+        buttons = tk.Frame(box, bg=SURFACE)
         buttons.pack(side="bottom", fill="x")
-        self.halt = self._button(buttons, "停止", self.cancel, RED, "#fcebee", 15)
+        self.halt = self._button(buttons, "停止", self.cancel, RED, STOP_BG, 15)
         self.halt.pack(side="right", ipadx=p(8), ipady=p(6))
-        self.go = self._button(buttons, "开始", self.start, WHITE, BLUE, 15)
+        self.go = self._button(buttons, "开始", self.start, ON_BLUE, BLUE, 15)
         self.go.pack(side="left", expand=True, fill="x", ipady=p(6), padx=(0, p(8)))
 
     def _details(self, box):
         p = self.px
-        self._label(box, "本次进度", 17, NAVY, True).pack(anchor="w")
-        stats = tk.Frame(box, bg=WHITE)
+        self._label(box, "本次进度", 17, TITLE, True).pack(anchor="w")
+        stats = tk.Frame(box, bg=SURFACE)
         stats.pack(fill="x", pady=(p(17), p(11)))
         values = []
         for i, (label, initial) in enumerate(
@@ -560,11 +595,11 @@ class Panel:
             stats.grid_columnconfigure(i, weight=1, uniform="stat")
             heading = self._label(stats, label, 13, MUTED)
             heading.grid(row=0, column=i, sticky="w")
-            val = self._label(stats, initial, 23, BLUE if i == 0 else NAVY, True)
+            val = self._label(stats, initial, 23, BLUE if i == 0 else TITLE, True)
             val.grid(row=1, column=i, sticky="w", pady=(p(3), 0))
             values.append(val)
         (self.progress_text, self.latest, self.peak) = values
-        self.bar = tk.Canvas(box, bg="#e8eff7", height=p(5), highlightthickness=0)
+        self.bar = tk.Canvas(box, bg=LINE, height=p(5), highlightthickness=0)
         self.bar.pack(fill="x")
         self.bar.bind("<Configure>", lambda event: self._progress())
         self.status = self._label(
@@ -578,22 +613,30 @@ class Panel:
         )
         self.status.pack(fill="x", pady=(p(10), 0))
         self._line(box)
-        line = tk.Frame(box, bg=WHITE)
+        line = tk.Frame(box, bg=SURFACE)
         line.pack(fill="x")
-        self._label(line, "运行日志", 16, NAVY, True).pack(side="left")
+        self._label(line, "运行日志", 16, TITLE, True).pack(side="left")
         self.clock = self._label(line, "", 13, BLUE, True)
         self.clock.pack(side="left", padx=p(10))
-        self.open_logs = self._button(line, "打开日志目录", self._open, BLUE, WHITE, 13)
+        self.open_logs = self._button(line, "打开日志目录", self._open, BLUE, SURFACE, 13)
         self.open_logs.pack(side="right")
-        area = tk.Frame(box, bg=WHITE)
+        area = tk.Frame(box, bg=SURFACE)
         area.pack(fill="both", expand=True, pady=(p(8), 0))
-        scroll = ttk.Scrollbar(area, orient="vertical")
+        style = ttk.Style(area)
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+        style.configure("Dark.Vertical.TScrollbar", background="#455d78", troughcolor=BG,
+                        bordercolor=BG, lightcolor=BG, darkcolor=BG, arrowcolor=TEXT)
+        style.map("Dark.Vertical.TScrollbar", background=[("pressed", BLUE), ("active", "#587797")])
+        scroll = ttk.Scrollbar(area, orient="vertical", style="Dark.Vertical.TScrollbar")
         self.log = tk.Text(
             area,
             wrap="char",
+            selectbackground=SELECTED,
+            selectforeground=TITLE,
             state="disabled",
             bd=0,
-            bg=WHITE,
+            bg=SURFACE,
             fg=TEXT,
             font=self.font(13),
             width=38,
@@ -604,7 +647,7 @@ class Panel:
             padx=0,
             pady=p(3),
         )
-        self.log.tag_configure("time", foreground="#7388a2", font=("Consolas", -p(13)))
+        self.log.tag_configure("time", foreground=MUTED, font=("Consolas", -p(13)))
         for tag, color in (("hint", MUTED), ("ok", GREEN), ("error", RED)):
             self.log.tag_configure(tag, foreground=color)
         scroll.configure(command=self.log.yview)
@@ -660,11 +703,11 @@ class Panel:
         popup.overrideredirect(True)
         popup.attributes("-topmost", True)
         p = self.px
-        box = tk.Frame(popup, bg=WHITE, padx=p(18), pady=p(15))
+        box = tk.Frame(popup, bg=SURFACE, padx=p(18), pady=p(15))
         box.pack(padx=p(2), pady=p(2))
         title = "请手动检查 · 任务仍在运行" if running else "请手动处理 · 自动操作已停止"
         self._label(box, f"AsuraZero  ·  {title}", 16, RED, True).pack(anchor="w")
-        self._label(box, str(message)[:240], 14, NAVY, wraplength=p(335), justify="left").pack(
+        self._label(box, str(message)[:240], 14, TITLE, wraplength=p(335), justify="left").pack(
             anchor="w", pady=(p(10), p(6))
         )
         hint = (
@@ -672,10 +715,10 @@ class Panel:
             if running else "请切回游戏手动处理，确认后再启动助手。"
         )
         self._label(box, hint, 13, MUTED, wraplength=p(335), justify="left").pack(anchor="w")
-        row = tk.Frame(box, bg=WHITE)
+        row = tk.Frame(box, bg=SURFACE)
         row.pack(fill="x", pady=(p(14), 0))
         if running:
-            self._button(row, "停止并手动接管", self.cancel, WHITE, BLUE).pack(side="right")
+            self._button(row, "停止并手动接管", self.cancel, ON_BLUE, BLUE).pack(side="right")
         self._button(row, "知道了", self._dismiss).pack(side="left")
         popup.update_idletasks()
         x = max(0, popup.winfo_screenwidth() - popup.winfo_reqwidth() - p(20))
@@ -722,7 +765,7 @@ class Panel:
             item.configure(state="disabled" if running else "normal")
         self._refresh_web()
         self.halt.configure(
-            state="normal" if running else "disabled", bg="#fcebee" if running else BG
+            state="normal" if running else "disabled", bg=STOP_BG if running else BG
         )
 
     def start(self):
@@ -749,8 +792,8 @@ class Panel:
         (self.completed, self.target, self.worst) = (0, games, 0.0)
         self._progress()
         for label in (self.latest, self.peak):
-            label.configure(text="—", fg=NAVY)
-        self.badge.configure(text="●  运行中", fg=GREEN, bg="#e2f6ef")
+            label.configure(text="—", fg=TITLE)
+        self.badge.configure(text="●  运行中", fg=GREEN, bg="#153c38")
         mode = "Electron 隐藏" if hidden else "网页版后台" if web else "客户端前台"
         self.clock.configure(text="")
         self.status.configure(text=f"正在检查{mode}…")
@@ -883,7 +926,7 @@ class Panel:
                 if elapsed >= 0:
                     self.worst = max(self.worst, elapsed)
                     for label, seconds in ((self.latest, elapsed), (self.peak, self.worst)):
-                        label.configure(text=f"{seconds:.2f} 秒", fg=RED if seconds >= 4 else NAVY)
+                        label.configure(text=f"{seconds:.2f} 秒", fg=RED if seconds >= 4 else TITLE)
                     if elapsed >= 4:
                         self._write(f"本次出牌耗时 {elapsed:.2f} 秒，达到或超过 4 秒。", "error")
         elif kind == "error":
@@ -897,7 +940,7 @@ class Panel:
             success = not self.failed and self.completed >= self.target
             self._lock(False)
             title = "已完成" if success else "已停止"
-            self.badge.configure(text="●  " + title, fg=BLUE, bg=LIGHT)
+            self.badge.configure(text="●  " + title, fg=BLUE, bg=CONTROL)
             msg = f"任务{title}，共完成 {self.completed} 局。"
             self.status.configure(text=msg)
             self._write(msg, "ok" if success else "hint")

@@ -255,34 +255,75 @@ avatar_check = ContextVar("avatar_check", default=None)
 
 
 class AvatarCheck:
-    def __init__(self):
-        self.reference = self.candidate = None
+    def __init__(self, *, recover_draw=False):
+        self.recover_draw = recover_draw
+        self.reference = self.candidate = self.candidate_seat = None
+        self.candidate_exchange = False
 
-    def observe(self, frame, *, exchanging=False):
+    def observe(self, frame, *, exchanging=False, seat=None):
         # 已有参照只允许在换牌阶段更新，避免把先于「跳过」出现的按钮学成头像。
         previous, self.candidate = self.candidate, None
+        last_seat, self.candidate_seat = self.candidate_seat, None
+        last_exchange, self.candidate_exchange = self.candidate_exchange, False
         if self.reference is not None and (not exchanging or self.unchanged(frame)):
             return
-        if cv2.countNonZero(cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
+        if exchanging and self._covered_by_exchange(frame):
             return
+        # 真实动作（包括无跳过的和牌）不参与背景学习。只看绝对颜色
+        # 会把红头像当和牌、把偏亮的桌布纹理当成文字。
+        if buttons(frame, include_pon=True):
+            return
+        current = self._gray(frame)
+        same = last_exchange == exchanging and previous is not None and self._same(previous, current)
+        # 已核实换牌计数时，右侧「确定」和亮纹不阻止两帧核验。
+        # 中途接入时，任何可疑亮点或暖色块都必须跨不同座位亮灯保持不变。
+        if not exchanging and self._needs_turn_change(frame):
+            if same and last_seat is not None:
+                # 灯闪烁时保留原帧，不让连续淡入的小变化逐帧累积。
+                self.candidate, self.candidate_seat = previous, last_seat
+                if seat is not None and seat != last_seat:
+                    self.reference = current
+            else:
+                self.candidate, self.candidate_seat = current, seat
+            return
+        self.candidate, self.candidate_exchange = current, exchanging
+        if same:
+            self.reference = current
+
+    @staticmethod
+    def _covered_by_exchange(frame):
+        # 头像取自 x=159..258。悬停和选牌都会把推荐标签抬到 y≈428，
+        # 即便连续多帧一致也不能当成头像。优先看牌的高度，不依赖标签颜色。
+        from handlayout import HAND, tile_height
+        from room import score
+
+        for x in HAND:
+            if x + 15 <= 159 or x - 15 >= 259:
+                continue
+            height = tile_height(frame, x)
+            if height == 23:
+                return True
+            # 过渡帧的牌缝可能还看不清，单独核对高位标签。
+            if height is None and any(score(frame, key, x-15, 428, 4) > .51 for key in ("tag", "tag2")):
+                return True
+        return False
+
+    @staticmethod
+    def _needs_turn_change(frame):
+        if cv2.countNonZero(cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
+            return True
         for x in (483, 346):
             slot = frame[389:439, x-50:x+50]
             if _glyphs(slot, 121) or _glyphs(slot):
-                return
-        if buttons(frame, include_pon=True):
-            return
-        # 中途接入时只接受空白或零碎亮点。第三格单独出现时 buttons 可能返回空。
-        if not exchanging:
-            slot = frame[389:439, 159:259]
-            if _warm_button(slot):
-                return
-            for cutoff in (121, 178):
-                stats = cv2.connectedComponentsWithStats(_ink(slot, cutoff))[2][1:]
-                if len(stats) > 4 or any(h > 8 for h in stats[:, cv2.CC_STAT_HEIGHT]):
-                    return
-        self.candidate = self._gray(frame)
-        if previous is not None and self._same(previous, self.candidate):
-            self.reference = self.candidate
+                return True
+        slot = frame[389:439, 159:259]
+        if _warm_button(slot):
+            return True
+        for cutoff in (121, 178):
+            stats = cv2.connectedComponentsWithStats(_ink(slot, cutoff))[2][1:]
+            if len(stats) > 4 or any(h > 8 for h in stats[:, cv2.CC_STAT_HEIGHT]):
+                return True
+        return False
 
     @staticmethod
     def _gray(frame):
@@ -323,18 +364,22 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
     else:
         x += 550
         y += 383
+    first = brush_text.single(a) if brush else None
+    if brush and not first and _warm_button(a[390:440, 433:533]) and brush_text.matches(a, "riichi"):
+        first = "riichi"
+    if not first and value < .73 and include_pon and avatar_check.get() is not None:
+        first = brush_text.moving_action(a, warm=_warm_button(a[390:440, 433:533]))
+        if first:
+            brush = True
+            x, y = 620, 414
     result = {"skip": (x, y)}
     for index in range(1, 4):
         cx = x - 137 * index
         crop = a[y - 24 : y + 26, cx - 50 : cx + 50]
-        if brush and index == 1:
-            kind = brush_text.single(a)
-            if not kind and _warm_button(crop) and brush_text.matches(a, "riichi"):
-                kind = "riichi"
-            if kind:
-                if include_pon or kind not in ("chi", "pon"):
-                    result[kind] = (cx, y)
-                continue
+        if index == 1 and first:
+            if include_pon or first not in ("chi", "pon"):
+                result[first] = (cx, y)
+            continue
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         pon_score = _match(gray, "pon")[0]
         if pon_score >= 0.82:
@@ -356,6 +401,16 @@ def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
                 crop = a[389:439, cx-50:cx+50]
             beside_pon = (brush and index == 2 and "pon" in result and avatar_check.get() is not None)
             name = _word(crop, beside_pon=beside_pon) or "uncertain"
+            if (name == "uncertain" and index == 1 and brush and include_pon
+                    and getattr(avatar_check.get(), "recover_draw", False) is True
+                    and avatar_check.get().unchanged(a)):
+                other = a[389:439, 296:396]
+                if not (_glyphs(other) or _glyphs(other, 121)):
+                    name = brush_text.draw_over_river(a, warm=_warm_button(crop)) or name
+            if (name == "uncertain" and index == 2 and brush and first == "riichi"
+                    and include_pon and getattr(avatar_check.get(), "recover_draw", False) is True
+                    and brush_text.kan_beside_riichi(a)):
+                name = "kan"
             if (include_pon and index == 3 and name == "uncertain"
                     and abs(cx-209) <= 5 and abs(y-414) <= 5
                     and len(result) > 1 and result.keys() <= {"skip", "chi", "pon", "kan", "riichi"}):

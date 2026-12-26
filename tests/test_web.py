@@ -278,6 +278,39 @@ class TestWeb(unittest.TestCase):
         m.ended = True
         self.assertGreater(period(m, 12), idle)
 
+    def test_electron_active_still_after_slow_capture_waits_for_new_pixels(self):
+        self.win.electron = True
+        still = np.full((720, 1152, 3), 92, np.uint8)
+        self.browser.capture.side_effect = [still, still, still, still + 12]
+        with patch("web_window.monotonic", side_effect=[1, 21, 23, 26]), patch.object(self.win, "_wait"):
+            self.win.frame()
+            self.assertEqual(self.win.frame().max(), 104)
+        self.mouse.down.assert_not_called()
+        self.assertEqual(self.browser.capture.call_count, 4)
+
+    def test_electron_continuous_stall_stops_at_30_seconds(self):
+        self.win.electron = True
+        self.browser.capture.return_value = np.full((720, 1152, 3), 92, np.uint8)
+        with patch("web_window.monotonic", side_effect=[1, 21, 30.1, 31]), patch.object(self.win, "_wait"):
+            self.win.frame()
+            with self.assertRaisesRegex(Halt, "30 秒"):
+                self.win.frame()
+        self.mouse.down.assert_not_called()
+
+    def test_electron_waiting_keeps_existing_outer_deadline(self):
+        self.win.electron = True
+        self.browser.capture.return_value = np.full((720, 1152, 3), 92, np.uint8)
+        for queued, matching_at in [(True, None), (False, 12), (False, None)]:
+            self.win.match = fake_match(awaiting_next=queued, matching_at=matching_at)
+            self.win.last = None
+            self.win.sampled = 0
+            with patch("web_window.monotonic", side_effect=[1, 40]):
+                self.win.frame(waiting=True)
+                with self.assertRaises(web.Interrupted):
+                    self.win.frame(waiting=True)
+            self.browser.capture.assert_called_with(waiting=True, matching=queued or matching_at is not None)
+        self.mouse.down.assert_not_called()
+
     def test_stalled_and_black_screens(self):
         self.browser.capture.return_value = cv2.imencode(
             ".png", np.full((720, 1152, 3), 92, np.uint8)

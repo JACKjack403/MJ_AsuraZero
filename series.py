@@ -14,10 +14,13 @@ from handlayout import layout
 from main import Session
 from play_state import RoomState
 from river_log import Observer
-from strategy import ORIGINAL, SOUL_LEVELS
+from strategy import DAGUO, ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
 from play_read import lit_opponent
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
+
+
+TABLE_WAIT = 180
 
 
 class Match(Session):
@@ -35,6 +38,7 @@ class Match(Session):
         self.ended = False
         self.requeued = False
         self.awaiting_next = False
+        self.matching_at = None
         self.retry_replay_after = 0
         self.replay_seen = False
         self.finishing = False
@@ -44,6 +48,7 @@ class Match(Session):
         self.blank_since = None
         self.next_click = 0
         self.next_rematch_click = 0
+        self.rematch_deadline = None
         self.rematch_clicks = 0
         self.result_clicks = Counter()
         self.move_attempts = Counter()
@@ -51,6 +56,8 @@ class Match(Session):
         self.next_prompt_log = 0
         self.notice = None
         self.next_notice = 0
+        self.reward_reason = None
+        self.reward_stale_until = None
         self.notice_clicks = {end_text.REWARD: 0, end_text.RECONNECT: 0}
         self.retry_notice = {}
         self.recovering = None
@@ -101,6 +108,7 @@ class Match(Session):
 
     def interrupt(self, t, reason):
         self.first_board = self.pending = self.notice = None
+        self.rematch_deadline = self.reward_stale_until = self.exchange_stale_until = None
         self.identity = TableIdentity()
         self.title_key = self.unread_since = None
         if self.tactics and self.tactics.call_sent_at is None:
@@ -233,21 +241,36 @@ class Match(Session):
         # 移动后复核失败没有发出点击，也要限制同一按钮上的往返次数。
         return clicks < 3 and self.move_attempts[kind] < 5
 
+    def reward_wait(self, reason):
+        if reason != self.reward_reason:
+            self.log("reward_wait", reason)
+            self.reward_reason = reason
+
     def handle_notice(self, a, t):
         """通知不改变局数。正常牌桌不做文字识别，未知画面限频探测。"""
         if not (self.seen or self.awaiting_next):
             return False
         if t < self.next_notice:
             return self.notice is not None
+        result = self.ended and getattr(self.w, "electron", False) is True
         if v.controls(a) and not end_text.dialog_bounds(a):
+            if result:
+                self.reward_wait("table_controls")
             self.notice = None
+            self.reward_stale_until = None
             self.notice_clicks[end_text.REWARD] = 0
             self.move_attempts.pop(end_text.REWARD, None)
             self.retry_notice.pop(end_text.REWARD, None)
             self.next_notice = t + 0.55
             return False
-        target = end_text.notice(a)
+        target = end_text.notice(a, electron_result=result, diagnose=self.reward_wait if result else None)
         previous = self.notice
+        if result and target and previous != target:
+            self.reward_reason = None
+            if target[0] == end_text.REWARD:
+                self.log("reward_candidate", target[1])
+        if not target or target[0] != end_text.REWARD:
+            self.reward_stale_until = None
         self.notice = target
         if not target:
             self.next_notice = t + 1.5
@@ -258,17 +281,28 @@ class Match(Session):
         kind, point = target
         available = self.button_available(kind, self.notice_clicks[kind])
         self.next_notice = t + (.45 if available else 1.5)
+        if result and kind == end_text.REWARD and not available:
+            self.reward_wait("attempt_limit")
         if previous != target or t < self.retry_notice.get(kind, 0) or not available:
             return True
 
         self.move_attempts[kind] += 1
         if not self.actions.press(*point, notice=kind):
+            if kind == end_text.REWARD and getattr(self.w, "stale_stage", None) == "reward":
+                self.move_attempts[kind] -= 1
+                if self.reward_stale_until is None:
+                    self.reward_stale_until = perf_counter() + 30
+            else:
+                self.reward_stale_until = None
             self.notice = None
             return True
+        self.reward_stale_until = None
         self.notice_clicks[kind] += 1
         self.clear_help(t)
         self.snapshot(a, "notice")
         self.log("notice", target)
+        if kind == end_text.REWARD and self.ended and getattr(self.w, "electron", False) is True:
+            t = perf_counter()
         self.retry_notice[kind] = t + (5 if kind == end_text.RECONNECT else 1.6)
         if kind == end_text.RECONNECT:
             self.interrupt(t, "已点击重连")
@@ -276,19 +310,26 @@ class Match(Session):
             self.emit("log", "已点击奖励通知空白处，继续检查画面。")
         return True
 
+    def check_rematch_deadline(self):
+        if self.rematch_deadline is not None and perf_counter() >= self.rematch_deadline:
+            raise Halt("续局确认截图连续 30 秒未恢复，已取消点击，请检查结算页")
+
     def confirm_rematch(self, a, t):
         """固定的四人东续局弹窗先于通用结算识别，只复核前景问题和确认按钮。"""
         probe = rematch.inspect(a)
         if not probe.foreground:
+            self.rematch_deadline = None
             return False
         self.pending = None
         target = probe.point
         if not target:
+            self.rematch_deadline = None
             if t >= self.next_prompt_log:
                 self.log("rematch_wait", probe.detail)
                 self.snapshot(a, "rematch_wait")
                 self.next_prompt_log = t + 4
             return True
+        self.check_rematch_deadline()
         if t < self.next_rematch_click or not self.button_available("rematch", self.rematch_clicks):
             return True
         self.next_rematch_click = t + .55
@@ -296,6 +337,7 @@ class Match(Session):
         verified = rematch.inspect(fresh)
         check = verified.point
         if not check or max(abs(x - y) for (x, y) in zip(target, check)) > 6:
+            self.rematch_deadline = None
             self.log("rematch_changed", (target, check, verified.detail))
             return True
         self.log("rematch_verified", (self.rematch_clicks + 1, check, verified.detail))
@@ -304,16 +346,30 @@ class Match(Session):
             current = rematch.inspect(frame).point
             return current and max(abs(x-y) for x, y in zip(current, check)) <= 6
 
+        electron = getattr(self.w, "electron", False) is True
+        verify = rematch.ConfirmCheck(check) if electron else still_rematch
         self.move_attempts["rematch"] += 1
-        if not self.actions.press(*check, verify=still_rematch):
+        if not self.actions.press(*check, verify=verify):
+            if electron and verify.stale:
+                # 仅在 Electron 明确回执未发送按下时重读，不占移动失败和点击次数。
+                self.move_attempts["rematch"] -= 1
+                if self.rematch_deadline is None:
+                    self.rematch_deadline = perf_counter() + 30
+                    self.emit("log", "续局确认截图已过期，未点击，正在重新识别。")
+                return True
+            self.rematch_deadline = None
             self.log("rematch_changed", check)
             return True
+        self.rematch_deadline = None
         self.rematch_clicks += 1
         self.clear_help(t)
+        if self.matching_at is None:
+            self.matching_at = t
         self.log("popup_ok", check)
         self.actions.rest()
         self.replay_seen = True
-        self.next_rematch_click = t + 1.5
+        # 慢识字不能吃掉已送达点击后的等待时间。
+        self.next_rematch_click = (perf_counter() if electron else t) + 1.5
         self.next_click = t + 1.35
         self.retry_replay_after = t + 5
         self.emit(
@@ -452,10 +508,21 @@ class Match(Session):
 
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
+        # 摊牌可能先清掉自摸状态，随后才出现演出或更新分数。只记原有提醒窗口，
+        # 不重置出牌复核期限，也不延长自动和牌等待。
+        electron_draw = self.level == DAGUO and getattr(self.w, "electron", False) is True
+        if electron_draw and self.auto_win_at is not None:
+            self.win_hint_until = self.auto_win_at + 7
         if (t < self.win_hint_until and not self.short_turn.clock_seen
                 and not (self.sent_discard or self.meld_pending or self.declared or self.exchange_active)
-                and v.own(a) and not layout(a) and not buttons(a, include_pon=True)):
+                and (not electron_draw or (self.auto_win_at is None and self.timer.deadline is None
+                                           and self.clicked is None and self.tactics.call_sent_at is None))
+                and (v.own(a) or (electron_draw and not lit_opponent(a)
+                                  and (self.recovery.deadline is not None or self.unread_since is not None)))
+                and not layout(a) and not buttons(a, include_pon=True)):
             # 摊牌后计分时回合灯可能短暂亮起，没有可出的手牌。
+            if electron_draw:
+                self.opponent_sample = None  # 过场两侧的亮灯不能算连续两帧。
             self.own_at = self.unread_since = None
             self.clear_help(t)
             return True
@@ -528,6 +595,7 @@ class Match(Session):
         if self.requeued:
             return
         if (self.awaiting_next or self.ended) and self.confirm_rematch(a, t):
+            self.reward_stale_until = None
             return
         if self.handle_notice(a, t):
             return
@@ -640,8 +708,9 @@ class Match(Session):
                 self.exchange_candidate = t
                 return
             check = avatar_check.get()
-            if check is not None:
-                check.observe(a, exchanging=exchanging)
+            if check is not None and (exchanging or check.reference is None):
+                seat = None if exchanging else ("self" if v.own(a) else lit_opponent(a))
+                check.observe(a, exchanging=exchanging and v.exchange_count(a) is not None, seat=seat)
             self.identity.remember(a)
             if not self.room.kind and t >= self.room.next_check:
                 if self.room.observe(v.room_kind(a), t):
@@ -708,6 +777,7 @@ class Match(Session):
             self.resume_after = None
         if self.seen and self.awaiting_next:
             self.log("next_table", self.rematch_clicks)
+            self.matching_at = None
             self.awaiting_next = False
             self.replay_seen = False
             self.result_clicks.clear()
@@ -803,7 +873,10 @@ class Match(Session):
             row = (slice(y - 16, y + 17), span)
             change = cv2.absdiff(fresh[row], latest[row])
             if cv2.blur(change, (52, 20)).max() > 42:
-                return
+                if getattr(self.w, "electron", False) is not True or not end_text.rank_effect_only(
+                    fresh, latest, target
+                ):
+                    return
             fresh = latest
         else:
             current = end_text.button(fresh)
@@ -816,11 +889,10 @@ class Match(Session):
         if cv2.absdiff(a[target_area], fresh[target_area]).mean() > 16:
             return
         self.snapshot(fresh, "result_button")
-        def still_result(frame):
+        def still_result(frame, current):
             # 移动途中可能弹出四人东询问，此时背景仍能读到“再来一局”。
             if rematch.inspect(frame).foreground:
                 return False
-            current = end_text.button(frame, allow_progress=True)
             if (not current or current[0] != text
                     or max(abs(x-current[1][0]), abs(y-current[1][1])) > 6):
                 return False
@@ -832,7 +904,12 @@ class Match(Session):
 
         self.next_click = t + 1.35
         self.move_attempts[stage] += 1
-        if not self.actions.act(x, y, verify=still_result):
+        if getattr(self.w, "electron", False) is True:
+            verify = end_text.ResultCheck(still_result)
+        else:
+            def verify(frame):
+                return still_result(frame, end_text.button(frame, allow_progress=True))
+        if not self.actions.act(x, y, verify=verify):
             self.log("result_changed", text)
             return
         self.result_clicks[stage] += 1
@@ -850,6 +927,8 @@ class Match(Session):
             return
         if text == end_text.POPUP_OK:
             self.retry_replay_after = t + 5
+            if self.matching_at is None:
+                self.matching_at = t
             self.log("popup_ok", (x, y))
             self.emit("log", "已确认局间弹窗。")
             return
@@ -887,7 +966,8 @@ class Match(Session):
     def run_game(self, position, target, stop):
         observer = Observer(self.folder, self.emit)
         observer.connect(self.tactics)
-        token = avatar_check.set(AvatarCheck() if self.level in SOUL_LEVELS else None)
+        recover_draw = self.level == DAGUO and getattr(self.w, "electron", False) is True
+        token = avatar_check.set(AvatarCheck(recover_draw=recover_draw) if self.level in SOUL_LEVELS else None)
         try:
             return self._run_game(position, target, stop, observer)
         finally:
@@ -904,10 +984,27 @@ class Match(Session):
             self.log("await_rematch", (position, target))
         reported = False
         initial_failures = 0
+        players_at = stalled_at = opponent_at = seat = None
+
+        def check_wait(now):
+            if matching and now - queued_at >= TABLE_WAIT:
+                raise Halt("等待续局匹配或新牌桌已达 180 秒，请检查当前画面。")
+            if any(at is not None and now - at >= TABLE_WAIT for at in (players_at, opponent_at, stalled_at)):
+                raise Halt("等待同桌玩家或牌桌画面恢复已达 180 秒，请检查当前画面。")
+
         while not stop.is_set():
             if (self.folder / "stop").exists():
                 raise ManualStop("收到停止指令")
             t = perf_counter()
+            # 续局确认和已交换牌分别计时，正常轮询、截图重试或重复确认不能续期。
+            matching = self.awaiting_next or self.matching_at is not None
+            queued_at = self.matching_at if self.matching_at is not None else start
+            if self.exchange_submitted and not self.ended:
+                if players_at is None:
+                    players_at = t
+            else:
+                players_at = None
+            check_wait(t)
             if self.recovering is not None and t - self.recovering >= 120:
                 raise Halt("等待恢复超时，请检查网络和游戏登录状态")
             if self.recovering is not None and t - self.recovering >= 12:
@@ -918,8 +1015,37 @@ class Match(Session):
                     stop.wait(0.5)
                     continue
                 self.wait_client = False
+            # 仅外层被动等候可以重试。点击前的截图、己方读秒和手动接管不借用等待时限。
+            waiting = (getattr(self.w, "electron", False) is True and self.recovering is None
+                       and (matching or players_at is not None or opponent_at is not None))
             try:
-                a = self.w.frame()
+                if waiting:
+                    try:
+                        a = self.w.frame(waiting=True)
+                    except ClientClosed:
+                        raise
+                    except Interrupted as exc:
+                        if stalled_at is None:
+                            stalled_at = t
+                            if not self.seen:
+                                self.first_board = None
+                            self.pending = self.notice = None
+                            self.rematch_deadline = self.reward_stale_until = self.exchange_stale_until = None
+                            self.log("wait_capture_retry", str(exc))
+                            self.emit("status", "等待画面恢复，暂不操作")
+                        stop.wait(.85)
+                        continue
+                    # 取图可能跨过截止时间。保留原采集起点，避免少算下一次操作耗时。
+                    if stop.is_set():
+                        return False
+                    arrived = perf_counter()
+                    check_wait(arrived)
+                    if stalled_at is not None:
+                        self.log("wait_capture_resumed", round(arrived - stalled_at, 2))
+                        self.emit("status", "截图已恢复，重新核验画面")
+                        stalled_at = None
+                else:
+                    a = self.w.frame()
                 initial_failures = 0
                 self.grab = perf_counter() - t
                 if stop.is_set():
@@ -933,6 +1059,16 @@ class Match(Session):
                 if isinstance(effect, tuple) and effect[0] == self.index:
                     self.effect_at = self.zero + effect[1]
                 self.advance(a, t, prev)
+                # 只对明确在等对手的空档放宽取图等待。提示出现或换手立即结束这段等待。
+                current = None
+                if (getattr(self.w, "electron", False) is True and self.playing and not self.ended
+                        and self.last_board == t and self.turn is None and not self.sent_discard
+                        and not self.declared and not self.prompt_options and not self.meld_pending
+                        and not (self.tactics and self.tactics.prompt)):
+                    current = lit_opponent(a)
+                if current != seat:
+                    seat = current
+                    opponent_at = t if current else None
                 idle_time = 0
                 if getattr(self.w, "web_mode", False) is True and not stop.is_set():
                     self.w.idle_motion(a, t)
@@ -998,14 +1134,15 @@ class Match(Session):
                 return True
             animation = ((self.animation_since is not None and t - self.animation_since < 30)
                          or (self.dimmed_at is not None and t - self.dimmed_at < 15))
-            if self.seen and not animation and not self.wait_hint and t - max(start, self.progress_at) > 10:
+            if (self.seen and self.matching_at is None and not animation and not self.wait_hint
+                    and t - max(start, self.progress_at) > 10):
                 self.snapshot(a, "waiting_screen")
                 if self.tactics and self.tactics.prompt and self.last_board == t:
                     reason = self.tactics.prompt.issue or "按钮或牌面复核未通过"
                     self.need_help(f"鸣牌提示未处理，{reason}，请检查牌桌。")
                 else:
                     self.need_help("连续 10 秒未能识别下一步操作，请检查游戏弹窗或网络。")
-            if not self.seen and t - max(start, self.progress_at) > 45:
+            if not self.seen and not self.awaiting_next and t - max(start, self.progress_at) > 45:
                 self.need_help("等待修罗牌桌超过 45 秒，请检查是否已进入对局或仍在匹配。")
             elif not self.seen and t - start > 4 and position == 1:
                 if getattr(getattr(self.w, "layout", None), "uncertain", False) is True:
@@ -1027,17 +1164,15 @@ class Match(Session):
                     self.emit("log", reason + "，将继续核验。")
                     self.emit("status", reason + "，暂不点击。")
             if self.ended:
-                if t - self.ending_since > 60:
+                if self.matching_at is None and t - self.ending_since > 60:
                     self.snapshot(a, "missing_replay")
                     raise Halt("未识别到续局按钮，已停止。请检查结算页。")
             elif not self.seen:
-                if t - start > 180:
-                    if self.awaiting_next:
-                        self.snapshot(a, "waiting_next")
-                        raise Halt("等待续局确认或新牌桌超时，请检查当前画面。")
+                if not self.awaiting_next and t - start > TABLE_WAIT:
                     raise Halt("等待修罗之战牌桌超时，请先手动匹配")
             # 排名页第一帧恰好到达超时线时，让下一帧完成终局复核。
-            elif (t - self.last_board > 90 and self.ending_since is None) or t - start > 2400:
+            elif (t - self.last_board > 90 and self.ending_since is None
+                  and players_at is None and not self.exchange_submitted) or t - start > 2400:
                 self.snapshot(a, "unknown")
                 raise Halt("牌桌状态长时间没有更新，已停止")
             if self.record and self.seen and t - self.shot_at > 1:

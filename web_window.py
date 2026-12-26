@@ -10,6 +10,7 @@ import numpy as np
 
 import end_text
 import idle_motion
+from reserve_guard import ReserveCheck
 import rematch
 import vision as v
 from buttons import buttons, safe_to_skip
@@ -108,13 +109,16 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
             return False
         if getattr(match, "finishing", False):
             return match.ended and verify is not None and _near(target, end_text.progress_confirm(frame))
+        if isinstance(verify, rematch.ConfirmCheck):
+            return target == verify.target and verify(frame)
         check = rematch.inspect(frame)
         if check.foreground:
             return _near(target, check.point)
         # 续局入口只允许出现在已核实的结算流程中，禁用大厅区域的点击。
         if v.controls(frame) and not v.result_page(frame):
             return False
-        result = end_text.button(frame, allow_progress=True)
+        result = (verify.read(frame) if isinstance(verify, end_text.ResultCheck)
+                  else end_text.button(frame, allow_progress=True))
         if not result or not _near(target, result[1]):
             return False
         word = result[0]
@@ -155,6 +159,10 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     opts = buttons(frame, include_pon=True)
     if "win" in opts:
         return not right and _near(target, opts["win"])
+    if isinstance(verify, ReserveCheck):
+        # 只有这个调用仍会复核金色读秒及实际动作，普通输入不放宽。
+        return (not right and verify.session is match and target == verify.target
+                and verify.matches(opts))
     if _near(target, opts.get("skip")):
         return safe_to_skip(opts)
     if "uncertain" in opts:
@@ -207,14 +215,27 @@ class WebWindow:
             self.stop.wait(seconds)
         self.check()
 
-    def frame(self):
+    def frame(self, *, waiting=False):
+        while True:
+            frame = self._read_frame(waiting)
+            if frame is not None:
+                return frame
+            # 超过采样间隔再取图，避免未重采样的旧画面进入点击复核。
+            self._wait(.75)
+
+    def _read_frame(self, waiting):
         from playwright.sync_api import TimeoutError as CaptureTimeout
 
         self.check()
         if self.pointer:
             self.pointer.show(self.pos)
         try:
-            raw = self.browser.capture()
+            if waiting and self.electron:
+                matching = self.match is not None and (
+                    self.match.awaiting_next or getattr(self.match, "matching_at", None) is not None)
+                raw = self.browser.capture(waiting=True, matching=matching)
+            else:
+                raw = self.browser.capture()
         except CaptureTimeout as exc:
             self.check()
             raise Interrupted("网页截图超时") from exc
@@ -240,6 +261,14 @@ class WebWindow:
                 self.changed = now
                 self.last = patch.copy()
             elif now - self.changed > 15 and (self.match is None or self.match.on_table(a)):
+                # 双帧恢复后网络画面仍可能静止。局内先只读重试，避免触发网页重载。
+                # 匹配和同桌等待仍由外层的 180 秒期限控制。
+                if (self.electron and not waiting and self.match is not None
+                        and self.match.seen and self.match.playing and not self.match.ended
+                        and not self.match.awaiting_next and getattr(self.match, "matching_at", None) is None):
+                    if now - self.changed >= 30:
+                        raise Halt("游戏画面连续 30 秒未更新，已交还手动操作")
+                    return None
                 raise Interrupted("网页画面长时间未更新")
             self.bad_frames = self.bad_frames + 1 if patch.max() < 15 else 0
             if self.bad_frames >= 3:
@@ -345,6 +374,7 @@ class WebWindow:
         return frame, _DARK_LAMP
 
     def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
+        self.stale_stage = None
         target = (int(x), int(y))
         if not self.match or not (self.match.seen or self.match.awaiting_next):
             raise Halt("未确认修罗对局，禁止点击")
@@ -372,9 +402,27 @@ class WebWindow:
         ):
             return False
         accepted = True
+        stage = None
         if notice is not None:
-            if right or discard or end_text.notice(fresh) != (notice, target):
+            result = self.electron and getattr(self.match, "ended", False) is True
+            if result and notice == end_text.REWARD:
+                stage = "reward"
+                # 全宽礼物识字慢时提前留出 100ms 传输余量。快速路径仍直接走按下前检查。
+                started = perf_counter()
+            if right or discard or end_text.notice(fresh, electron_result=result) != (notice, target):
+                if stage == "reward":
+                    self.match.log("reward_target_changed", target)
                 return False
+            if stage == "reward" and (
+                (target == end_text.REWARD_BLANK and self.match.reward_stale_until is not None)
+                or perf_counter() - started >= (.85 if target == end_text.REWARD_BLANK else .95)
+            ):
+                latest = self.frame()
+                if (self.layout.uncertain or self.layout.mapping != mapping
+                        or not (np.array_equal(latest, fresh)
+                                or end_text.same_reward_banner(fresh, latest, target))):
+                    self.match.log("reward_frame_changed", target)
+                    return False
         elif discard:
             reason = discard_gate(self.match, fresh, target, right)
             if reason == _DARK_LAMP and verify is not None:
@@ -400,10 +448,52 @@ class WebWindow:
             if switch or exchange or verify is not None:
                 return False
             raise Halt("网页目标已变化，已取消本次点击并停止。请检查牌桌")
+        # 结算识字偶尔慢于 Electron 的 950ms 限制。用刚取到的画面复核原目标，
+        # 不复用旧帧授权，变化时直接交还外层限次识别。
+        settlement = self.electron and isinstance(verify, end_text.ResultCheck)
+        if settlement:
+            latest = self.frame()
+            if (self.layout.uncertain or self.layout.mapping != mapping or is_lobby(latest)
+                    or (v.controls(latest) and not v.result_page(latest))
+                    or not verify.unchanged(latest)):
+                return False
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
-        mouse.down(button="left")
+        if self.electron and isinstance(verify, rematch.ConfirmCheck):
+            if self.match.rematch_deadline is not None:
+                # 慢识字后以新截图授权。像素有变化时在新图上重读完整问题和按钮。
+                latest = self.frame()
+                if (self.layout.uncertain or self.layout.mapping != mapping
+                        or not (np.array_equal(fresh, latest) or verify(latest))):
+                    return False
+                self.match.check_rematch_deadline()
+            stage = "rematch"
+        elif (self.electron and not discard and not right and notice is None
+              and getattr(self.match, "exchange_active", False) is True
+              and (exchange or (y == 503 and callable(verify) and x in self.match.tags))):
+            stage = "exchange"
+            until = self.match.exchange_stale_until
+            if until is not None and perf_counter() >= until:
+                raise Halt("换牌截图连续 30 秒未能恢复，请检查牌桌")
+        if settlement:
+            if mouse.down(button="left", settlement=True) is False:
+                # 未按下，不松开、不沿用旧坐标。由结算流程限次重读并复核目标。
+                self.match.log("result_recheck", target)
+                return False
+        elif stage:
+            if stage == "reward" and self.match.reward_stale_until is not None:
+                if perf_counter() >= self.match.reward_stale_until:
+                    raise Halt("奖励页截图连续 30 秒未能恢复，请检查结算页")
+            if mouse.down(button="left", stage=stage) is False:
+                # 尚未按下。退出本轮，下一帧重新判断通知、弹窗或已选张数。
+                self.stale_stage = stage
+                if stage == "rematch":
+                    verify.stale = True
+                self.match.log(stage + "_recheck", target)
+                return False
+        else:
+            mouse.down(button="left")
         try:
             if self.pointer:
                 self.pointer.show(self.pos, click=True)

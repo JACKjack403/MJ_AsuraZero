@@ -47,6 +47,70 @@ class Recovery(TestCase):
         self.s.pick = pick
         return self.s.click_discard(XS, pick)
 
+    def post_skip_glare(self, next_frame, *, budget=2, declined=True):
+        self.s.tactics.declined = declined
+        self.s.timer.phase = "discard"
+        self.s.timer.deadline = self.s.zero + budget
+        self.s.urgent = self.w.urgent = True
+        x = XS[-1]
+        glare = board(HAND, x)
+        glare[458:504, x-18:x+19] = 65
+        frames = iter((glare, next_frame))
+
+        def click(px, py, *, discard, verify):
+            self.assertEqual((px, py, discard), (x, 502, True))
+            ok = verify(next(frames))
+            if ok:
+                self.pressed.append(px)
+            return ok
+
+        self.w.click.side_effect = click
+        with patch("main.now", return_value=self.s.zero):
+            return self.attempt(x)
+
+    def test_post_skip_glare_rechecks_same_slot_before_one_press(self):
+        self.assertTrue(self.post_skip_glare(board(HAND, XS[-1])))
+        self.assertEqual(self.w.click.call_count, 2)
+        self.assertEqual(self.pressed, [XS[-1]])
+        self.assertEqual(self.s.discard_sends, 1)
+        self.assertEqual(self.s.sent_discard.hand, HAND)
+
+    def test_post_skip_recheck_requires_strictly_identical_hand(self):
+        different = board(("6p",) + HAND[1:], XS[-1])
+        self.assertFalse(self.post_skip_glare(different))
+        self.assertEqual(self.w.click.call_count, 2)
+        self.assertFalse(self.pressed)
+
+    def test_post_skip_recheck_rejects_one_unknown_neighbor(self):
+        partial = board(HAND, XS[-1])
+        partial[472:527, XS[2]-18:XS[2]+19] = 65
+        self.assertFalse(self.post_skip_glare(partial))
+        self.assertEqual(self.w.click.call_count, 2)
+        self.assertFalse(self.pressed)
+
+    def test_post_skip_dark_recheck_does_not_lock_out_clear_frame(self):
+        dark = board(HAND, XS[-1])
+        dark[263:273, 439:478] = 0
+        self.assertFalse(self.post_skip_glare(dark))
+        self.assertEqual(self.w.click.call_count, 2)
+        self.assertFalse(self.pressed)
+        self.assertEqual(self.s.recovery.rejections, 2)
+        self.failed_x = None
+        self.w.click.side_effect = self.click
+        with patch("main.now", return_value=self.s.zero+.4):
+            self.assertTrue(self.attempt(XS[-1]))
+        self.assertEqual(self.pressed, [XS[-1]])
+
+    def test_no_extra_glare_check_without_decline(self):
+        self.assertFalse(self.post_skip_glare(board(HAND, XS[-1]), declined=False))
+        self.assertEqual(self.w.click.call_count, 1)
+        self.assertFalse(self.pressed)
+
+    def test_no_extra_glare_check_at_deadline(self):
+        self.assertFalse(self.post_skip_glare(board(HAND, XS[-1]), budget=.3))
+        self.assertEqual(self.w.click.call_count, 1)
+        self.assertFalse(self.pressed)
+
     def test_same_tile_moves_slot_before_mouse_down(self):
         self.w.click.side_effect = self.click
         self.failed_x = XS[5]

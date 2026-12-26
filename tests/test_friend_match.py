@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import end_text
 import play_read
+from countdown import Reading
 from handlayout import layout
 from series import Match
 from strategy import DAGUO
@@ -40,6 +41,80 @@ class FriendMatch(TestCase):
         self.w.frame = Mock(return_value=frame)
         with patch("main.now", return_value=t):
             self.s.advance(frame, t, t-.1)
+
+    def recovery_frame(self, start, grab, seconds, *, verify_delay=0, fresh=None):
+        s = self.s
+        t = s.zero + start
+        s.grab = grab
+        with patch("main.now", return_value=t+grab) as clock, \
+                patch("countdown.read", return_value=Reading(seconds, None)), \
+                patch("countdown._gold_digits", return_value=len(str(seconds))):
+            def verify_frame():
+                clock.return_value = t + grab + verify_delay
+                return board() if fresh is None else fresh
+
+            self.w.frame = Mock(side_effect=verify_frame)
+            s.advance(board(), t, t-.15)
+
+    def expired_discard(self):
+        self.w.electron = True
+        s = self.s
+        s.turn = s.first = s.zero-5
+        s.recovery.failed(Discard(XS, HAND, XS[2]), s.zero-2, True, unread=False)
+
+    def test_electron_slow_capture_does_not_consume_the_recheck(self):
+        self.expired_discard()
+        self.recovery_frame(0, .353, 13)
+        self.mouse.down.assert_not_called()
+        self.recovery_frame(.52, .704, 12, verify_delay=.93)
+        self.mouse.down.assert_called_once()
+        self.mouse.up.assert_called_once()
+
+    def test_electron_rejected_recheck_can_recover_from_two_new_reads(self):
+        self.expired_discard()
+        self.recovery_frame(0, .05, 13)
+        self.recovery_frame(.4, .05, 12, fresh=board(HAND[:-1]+("1z",)))
+        self.assertEqual(self.s.recovery.rejections, 2)
+        self.recovery_frame(1.8, .05, 10)
+        self.mouse.down.assert_not_called()
+        self.recovery_frame(2.2, .05, 10)
+        self.mouse.down.assert_called_once()
+        self.assertIsNotNone(self.s.sent_discard)
+
+    def test_electron_late_verification_requires_another_pair_before_press(self):
+        self.expired_discard()
+        self.recovery_frame(0, .05, 13)
+        self.recovery_frame(.4, .05, 12, verify_delay=1.2)
+        self.mouse.down.assert_not_called()
+        self.assertEqual(self.s.recovery.rejections, 2)
+        self.recovery_frame(1.9, .05, 10)
+        self.recovery_frame(3, .05, 9)  # 间隔过长，不能复用前一次读牌
+        self.mouse.down.assert_not_called()
+        self.recovery_frame(3.3, .05, 9)
+        self.mouse.down.assert_called_once()
+        self.mouse.up.assert_called_once()
+
+    def test_electron_recovery_keeps_the_turn_rejection_limit(self):
+        self.expired_discard()
+        changed = board(HAND[:-1]+("1z",))
+        for i in range(4):
+            self.recovery_frame(i, .05, 13-i)
+            self.recovery_frame(i+.4, .05, 13-i, fresh=changed)
+        self.assertEqual(self.s.recovery.rejections, 5)
+        for t in (4, 4.4, 4.8):
+            self.recovery_frame(t, .05, 8)
+        self.mouse.down.assert_not_called()
+        self.assertIsNone(self.s.sent_discard)
+
+    def test_browser_still_stops_after_last_recheck(self):
+        self.expired_discard()
+        self.w.electron = False
+        self.recovery_frame(0, .05, 13)
+        self.recovery_frame(.4, .05, 12, fresh=board(HAND[:-1]+("1z",)))
+        for t in (1.8, 2.2, 2.6):
+            self.recovery_frame(t, .05, 10)
+        self.assertEqual(self.s.recovery.rejections, 2)
+        self.mouse.down.assert_not_called()
 
     def test_lamp_recovery_requires_fresh_hand_and_no_opponent(self):
         self.s.turn = self.s.last_light = self.s.zero

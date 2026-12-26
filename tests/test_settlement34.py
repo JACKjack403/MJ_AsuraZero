@@ -18,6 +18,27 @@ DATA = Path(os.environ.get("ASURA34_TESTDATA", BASE / "out" / "settlement34"))
 
 
 class SyntheticSettlement(TestCase):
+    def test_reward_recheck_tracks_centered_items_through_character_animation(self):
+        for count in (1, 2, 3, 4):
+            with self.subTest(count=count):
+                a = np.full((562, 918, 3), 45, np.uint8)
+                a[179:181] = a[372:374] = (210, 255, 255)
+                a[119:160, 381:537] = load(BASE / "samples" / "reward_title.png")
+                for i in range(count):
+                    x = round(459 + (i - (count-1)/2) * 103)
+                    a[210:275, x-32:x+33] = (80, 125, 72)
+                b = a.copy()
+                # 单侧立绘里即使有方框也不是物品。文字和底部透明区域会透出动效。
+                b[210:275, 169:234] = 135
+                if count <= 2:
+                    b[210:275, 272:337] = 135
+                b[286:354, 315:486] = 109
+                b[391:449, 365:560] = (72, 69, 109)
+                self.assertTrue(end_text.same_reward_banner(a, b, (459, 426)))
+                self.assertTrue(end_text.same_reward_banner(b, a, (459, 426)))
+                b[222:260, x-13:x+17] = 230
+                self.assertFalse(end_text.same_reward_banner(a, b, (459, 426)))
+
     def test_bright_confirm_and_cyan_icons_require_three_rows(self):
         a = np.zeros((562, 918, 3), np.uint8)
         a[477:515, 775:894] = (190, 255, 255)
@@ -67,6 +88,90 @@ class SyntheticSettlement(TestCase):
             self.assertIsNone(end_text.notice(b))
         cv2.rectangle(a, (245, 202), (680, 354), (123, 170, 236), 3)
         self.assertIsNone(end_text.notice(a))
+
+    def test_web_reward_needs_both_title_halves_and_clear_foreground(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        # 繁体首字与简体模板不同，整行 OCR 又缺「獎勵」。仅右半保留真实笔画。
+        a[119:160, 459:537] = load(BASE / "samples" / "reward_title.png")[:, 78:]
+
+        def read(parts):
+            return [("获得", .99) if part.shape[1] < 100 else ("获得与", .72) for part in parts]
+
+        with patch("end_text.labels", return_value=[]), patch("end_text._read", side_effect=read):
+            self.assertEqual(end_text.notice(a), (end_text.REWARD, (459, 426)))
+            for start, end in ((119, 160), (178, 180), (372, 374)):
+                b = a.copy()
+                b[start:end] = 160
+                self.assertIsNone(end_text.notice(b))
+        with patch("end_text.labels", return_value=[]):
+            for prefix in (("领取", .99), ("获得", .65)):
+                with patch("end_text._read", return_value=[prefix, prefix]):
+                    self.assertIsNone(end_text.notice(a))
+
+    def test_electron_result_recovers_gold_title_only_with_both_halves_and_no_actions(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        # 整幅蓝通道没有字，仅红绿分量可见右半标题。
+        ink = load(BASE / "samples" / "reward_title.png")[:, 78:, 0]
+        a[119:160, 459:537, 1:] = ink[:, :, None]
+        target = (end_text.REWARD, (459, 426))
+
+        def read(parts):
+            return [("获得", .94) if p.shape[1] == 85 else ("获得与", .70) for p in parts]
+
+        with patch("end_text.labels", return_value=[]) as rows, patch("end_text._read", side_effect=read):
+            self.assertIsNone(end_text.notice(a))
+            self.assertEqual(end_text.notice(a, electron_result=True), target)
+            for start, end in ((119, 160), (178, 180), (372, 374)):
+                b = a.copy()
+                b[start:end] = 160
+                self.assertIsNone(end_text.notice(b, electron_result=True))
+            b = a.copy()
+            b[396:468, 340:579] = (77, 210, 255)
+            self.assertIsNone(end_text.notice(b, electron_result=True))
+            for word in ("确认", "自选", "领取", "购买", "网络连接", "取消"):
+                rows.return_value = [(word, .98, (329, 350))]
+                self.assertIsNone(end_text.notice(a, electron_result=True))
+            rows.return_value = []
+            for prefix in (("获得", .89), ("选择", .99)):
+                with patch("end_text._read", return_value=[prefix]):
+                    self.assertIsNone(end_text.notice(a, electron_result=True))
+
+    def test_electron_dim_title_requires_near_gold_and_independent_green_detail(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        ink = load(BASE / "samples" / "reward_title.png")[:, 78:, 0]
+        a[119:160, 459:537, 1] = ink
+        a[119:160, 459:537, 2] = np.maximum(ink.astype(int) - 135, 0)
+
+        def read(parts):
+            return [("获得", .94) if p.shape[1] == 85 else ("", 0) for p in parts]
+
+        with patch("end_text.labels", return_value=[]), patch("end_text._read", side_effect=read):
+            self.assertIsNone(end_text.notice(a))
+            self.assertEqual(end_text.notice(a, electron_result=True), (end_text.REWARD, (459, 426)))
+            with patch("end_text._read", return_value=[("领取", .99)]):
+                self.assertIsNone(end_text.notice(a, electron_result=True))
+            for row in (178, 372):
+                changed = a.copy()
+                changed[row:row+2] = 160
+                self.assertIsNone(end_text.notice(changed, electron_result=True))
+            a[119:160, 459:537, 2] = 0
+            self.assertIsNone(end_text.notice(a, electron_result=True))
+
+    def test_reward_checks_full_contours_and_button_fill_at_landing(self):
+        a = np.full((562, 918, 3), 160, np.uint8)
+        a[178:180] = a[372:374] = (210, 255, 255)
+        a[119:160, 381:537] = load(BASE / "samples" / "reward_title.png")
+        # 过曝背景只在从 y=325 截取后才像一个宽按钮。
+        a[235:370, 120:400] = 245
+        with patch("end_text.labels", return_value=[]):
+            self.assertEqual(end_text.notice(a), (end_text.REWARD, (459, 426)))
+            for color in ((245, 125, 35), (77, 210, 255)):
+                b = a.copy()
+                b[396:468, 340:579] = color  # 模拟按钮粘连背景，超出常规轮廓高度
+                self.assertIsNone(end_text.notice(b))
 
 
 @skipUnless(DATA.is_dir(), "缺少本地 3.4 结算回归素材")
