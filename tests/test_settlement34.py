@@ -18,6 +18,27 @@ DATA = Path(os.environ.get("ASURA34_TESTDATA", BASE / "out" / "settlement34"))
 
 
 class SyntheticSettlement(TestCase):
+    def test_reward_recheck_tracks_centered_items_through_character_animation(self):
+        for count in (1, 2, 3, 4):
+            with self.subTest(count=count):
+                a = np.full((562, 918, 3), 45, np.uint8)
+                a[179:181] = a[372:374] = (210, 255, 255)
+                a[119:160, 381:537] = load(BASE / "samples" / "reward_title.png")
+                for i in range(count):
+                    x = round(459 + (i - (count-1)/2) * 103)
+                    a[210:275, x-32:x+33] = (80, 125, 72)
+                b = a.copy()
+                # 单侧立绘里即使有方框也不是物品。文字和底部透明区域会透出动效。
+                b[210:275, 169:234] = 135
+                if count <= 2:
+                    b[210:275, 272:337] = 135
+                b[286:354, 315:486] = 109
+                b[391:449, 365:560] = (72, 69, 109)
+                self.assertTrue(end_text.same_reward_banner(a, b, (459, 426)))
+                self.assertTrue(end_text.same_reward_banner(b, a, (459, 426)))
+                b[222:260, x-13:x+17] = 230
+                self.assertFalse(end_text.same_reward_banner(a, b, (459, 426)))
+
     def test_bright_confirm_and_cyan_icons_require_three_rows(self):
         a = np.zeros((562, 918, 3), np.uint8)
         a[477:515, 775:894] = (190, 255, 255)

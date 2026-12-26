@@ -406,12 +406,11 @@ class WebWindow:
             result = self.electron and getattr(self.match, "ended", False) is True
             if result and notice == end_text.REWARD:
                 stage = "reward"
-                # 全宽奖励页为截图传输和按下前检查预留余量，Electron 仍执行 950ms 硬限制。
-                refresh_after = .80 if target == end_text.REWARD_BLANK else .95
+                # 透明礼物页每次用按下前的新帧核实前景。其余通知仍按原期限处理。
                 started = perf_counter()
             if right or discard or end_text.notice(fresh, electron_result=result) != (notice, target):
                 return False
-            if stage == "reward" and perf_counter() - started >= refresh_after:
+            if stage == "reward" and (target == end_text.REWARD_BLANK or perf_counter() - started >= .95):
                 latest = self.frame()
                 if (self.layout.uncertain or self.layout.mapping != mapping
                         or not (np.array_equal(latest, fresh)

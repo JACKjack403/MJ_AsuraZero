@@ -400,6 +400,48 @@ def _reward_landing_blocked(frame):
     return (button & (saturation >= 90) & (value > 152)).mean() > .6
 
 
+def _same_reward_items(before, latest, top, bottom):
+    # 物品框是不透明的正方形。按横线间距换算尺寸，不把框外透出的角色当作物品。
+    scale = (bottom - top) / 193
+    y = top + round(63 * scale)
+    half = round(33 * scale)
+    rows = slice(y - half + 5, y + half - 5)
+
+    def cards(frame):
+        edges = cv2.Canny(frame, 32, 83)
+
+        def square(x):
+            cols = slice(x - half + 5, x + half - 5)
+            for dx in (-half, half):
+                if edges[rows, x+dx-3:x+dx+4].any(axis=1).mean() < .85:
+                    return False
+                if edges[y+dx-3:y+dx+4, cols].any(axis=0).mean() < .85:
+                    return False
+            return True
+
+        # 奖励从中间向两边成对排布，不能将单侧立绘的边缘算作额外物品。
+        xs = [459] if square(459) else []
+        for i in range(2 if xs else 1, 6, 2):
+            step = round(i * 51.5 * scale)
+            if not (square(459-step) and square(459+step)):
+                break
+            xs.extend((459-step, 459+step))
+        return xs
+
+    xs = cards(before)
+    if xs != cards(latest):
+        return False
+    if not xs:
+        # 无标准物品框的旧样式仍要求中部及落点稳定，不能按动效放行。
+        panel = np.s_[top + 3:455, 306:612]
+        return cv2.blur(cv2.absdiff(before[panel], latest[panel]), (10, 8)).max() <= 24
+    for x in xs:
+        area = np.s_[rows, x-half+4:x+half-4]
+        if cv2.blur(cv2.absdiff(before[area], latest[area]), (10, 8)).max() > 24:
+            return False
+    return True
+
+
 def same_reward_banner(before, latest, target):
     """只复核已完整识字的全宽奖励浮层，不能用来单独识别或选择落点。"""
     if target != REWARD_BLANK or room.score(latest, "friend", 566, 353, 16) > .54:
@@ -417,11 +459,12 @@ def same_reward_banner(before, latest, target):
             return False
     if any(lit(latest, p) for p, _ in _button_boxes(latest, top + 12, include_wide=True)):
         return False
-    # 角色和粒子可动。对物品、文字、空白点击区逐小块检查，避免整屏平均掩盖新选项。
-    panel = np.s_[top + 3:455, 306:612]
-    if cv2.blur(cv2.absdiff(before[panel], latest[panel]), (10, 8)).max() > 24:
-        return False
-    return _reward_title(latest, top, electron_result=True)
+    # 用刚完成识字的标题作参照。逐半核对，末帧不再运行耗时的整页 OCR。
+    for x in (382, 460):
+        area = np.s_[top-60:top-14, x:x+78]
+        if cv2.matchTemplate(latest[area], before[area], cv2.TM_CCOEFF_NORMED)[0, 0] < .85:
+            return False
+    return _same_reward_items(before, latest, top, bottom)
 
 
 def reward(frame, *, electron_result=False):
