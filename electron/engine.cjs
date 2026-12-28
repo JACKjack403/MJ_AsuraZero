@@ -137,6 +137,7 @@ class Engine {
     }
     return true
   }
+  // 子进程消息属于启动时的任务对象。先核对身份，再处理取图或按键，避免旧任务操作新牌桌。
   async handle(r,p){
     if(!this.guard(r))return
     r.last=Date.now()

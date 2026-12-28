@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from soul_defense import Plan
 
 ORIGINAL, STANDARD, EXPERT, SOUL, DAGUO = LEVELS = ("昏天", "浑天", "混天", "魂天", "大果模式")
+# 两个集合按能力分组。共用搜索入口的档位仍可有不同估值，允许鸣牌也不等于每次都要鸣牌。
 SOUL_LEVELS = (SOUL, DAGUO)
 CALL_LEVELS = (EXPERT, *SOUL_LEVELS)
 # 只在东风战中使用。未知自风不计入确定有役的牌。
@@ -21,6 +22,7 @@ NAMES = tuple(k for k in tiles._IDS if not k.startswith("0"))
 SEARCH_SECONDS = 0.085
 
 
+# 返回一次搜索能用的秒数。外层还会按本巡剩余时间收紧，不能和屏幕倒计时相加。
 def search_seconds(level):
     if level in SOUL_LEVELS:
         from soul import BUDGET
@@ -204,6 +206,7 @@ def decide(
     low = min(scores.values())
     # 送出的三张不会再从牌山摸入，但对手仍可能打出供荣和。
     drawable = left
+    # 换出的牌可能已出现在对方牌河或副露中。只扣尚未公开的部分，避免把同一张牌从可摸数中减两次。
     if level in CALL_LEVELS and sent:
         # 送牌可能已在他家牌河或副露中现身，同种牌只减尚未解释的部分。
         sent_counts = tiles._parse(sent)[1]
@@ -216,6 +219,7 @@ def decide(
 
         if modules is None:
             modules = Modules()
+        # 大果复用候选生成，在这里换用进攻估值和专用搜索。共用牌形代码的变化会同时影响多个档位。
         if level == DAGUO:
             from daguo import Attack
             from daguo_search import select_discard

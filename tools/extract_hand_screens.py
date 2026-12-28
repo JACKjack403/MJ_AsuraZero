@@ -26,6 +26,7 @@ TRAIN = ("114306", "114341", "114410", "114430", "114629", "114636", "114753",
 RED_MAN = ("143251",)
 
 
+# 按实战来源保留整场留出集，避免把同一手牌相邻帧分散到训练与验收两边。
 def extract(times, name):
     legacy = FaceReader(TILES)
     refs = defaultdict(list)

@@ -238,6 +238,7 @@ class Progress(TestCase):
             put(frame, "榮和", 209, 414, 28)
             self.assertIn("win", buttons.buttons(frame, include_pon=True))
 
+    # 抬高的换牌可能占到头像附近。这里检查牌面外观不能替代座位身份。
     def test_raised_exchange_tiles_cannot_replace_avatar(self):
         check = buttons.AvatarCheck()
         self.addCleanup(buttons.avatar_check.reset, buttons.avatar_check.set(check))

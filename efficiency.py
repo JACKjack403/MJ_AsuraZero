@@ -51,6 +51,7 @@ def _combine(a, b):
     return _best({(m + x, t + y, p or q) for m, t, p in a for x, y, q in b})
 
 
+# 各花色共用拆解缓存。合并后再扣雀头、限制可用搭子数量，避免每门花色各算一个雀头。
 @lru_cache(maxsize=8192)
 def shanten(c, needed):
     suits = _combine(_suit(c[:9]), _suit(c[9:18]))

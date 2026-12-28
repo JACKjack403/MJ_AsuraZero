@@ -87,6 +87,7 @@ class RecordedMelds(TestCase):
             self.state.record(tile)
             self.state.reset_turn()
 
+    # 先加杠再吃牌会连续改变暗手。验证每一步只确认一次，并使用当时的手牌。
     def test_added_kan_then_chi_uses_each_new_hand_and_confirms_only_once(self):
         self.replay_previous_pon()
         self.observe(8935, 8940)

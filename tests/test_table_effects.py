@@ -180,6 +180,7 @@ class EffectsInPlay(TestCase):
         np.testing.assert_array_equal(guard.clean["self"],
                                       cv2.resize(real, (77, 80), interpolation=cv2.INTER_AREA))
 
+    # 单家遮挡只暂停该区域，不能清空历史或把恢复时重新出现的牌当成新弃牌。
     def test_one_glowing_river_never_erases_history_or_claims_a_discard(self):
         strips = {s: row() for s in river.SEATS}
         strips["left"] = row("1m", "2p")

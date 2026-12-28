@@ -30,6 +30,7 @@ KAN = "1m 1m 1m 1m 2p 3p 4p 3s 4s 5s 9s 9s 6p 7p".split()
 
 
 class Decisions(TestCase):
+    # 用独立的向听算法核对花色缓存，避免用优化后的算法给自己生成期望值。
     def test_cached_suit_distance_matches_reference(self):
         rng = Random(425)
         for needed in range(5):

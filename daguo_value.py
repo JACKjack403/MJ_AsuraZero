@@ -31,6 +31,7 @@ def _price(table, han, fu, tsumo):
     return table.tsumo(main, other)
 
 
+# 先把各档加番结果换成点数再取期望。满贯等上限使平均番数直接计价产生偏差。
 def _expected(points, han, fu, tsumo, table, odds):
     if not points or not han or not fu or han >= 13 or len(odds) == 1:
         return points
@@ -42,6 +43,7 @@ def _expected(points, han, fu, tsumo, table, odds):
     return points + extra
 
 
+# 按每种指示牌能增加的番数分桶，再做不放回组合计数。返回值的下标是增加的番数。
 @lru_cache(maxsize=2048)
 def _ura(bins, draws):
     """按每枚里指示能增加的番数分五组，不放回抽取，最多五张指示。"""

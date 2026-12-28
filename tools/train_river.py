@@ -42,6 +42,7 @@ def samples(archive):
     return (220 - images) / 150, torch.tensor(labels)
 
 
+# 训练增强用于模拟牌河小图的外观变化。标签仍来自原样本，增强图不能充当独立实战验收素材。
 def augment(images):
     n = len(images)
     theta = torch.zeros(n, 2, 3)

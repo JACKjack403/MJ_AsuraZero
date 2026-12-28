@@ -13,6 +13,8 @@ _ORPHANS = (0, 8, 9, 17, 18, 26, *range(27, 34))
 _HAND_SIZES = (14, 11, 8, 5, 2)
 
 
+# ids 与屏幕位置一一对应，counts 按 34 种牌归并。
+# 赤五和普通五算同类，计算打点时仍要取原牌名。
 def _parse(hand):
     ids = [_IDS.get(label, -1) for label in hand]
     counts = [0] * 34
@@ -56,6 +58,7 @@ def _normal(counts, needed, blocks=0, pair=False):
     return best
 
 
+# needed 表示暗手还需组成的面子数。已经副露时，不能再把七对子当作可达路线。
 @lru_cache(maxsize=8192)
 def _shanten(counts, needed):
     value = _normal(counts, needed)
@@ -181,6 +184,7 @@ def possible_draws(base):
     return tuple(label for (label, tile) in _IDS.items() if counts[tile] < 4)
 
 
+# 返回分组后的手牌下标。排序时比较牌种，落到可点击位置时还要区分同名牌及亮牌范围。
 def discard_order(hand, discarded=()):
     """按优先级分组。立直时可在同一份排序里只取仍然亮起的牌。"""
     if len(hand) not in _HAND_SIZES:

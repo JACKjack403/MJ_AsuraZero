@@ -64,6 +64,7 @@ class RiverEffects(TestCase):
             self.assertEqual(river._identify([(tile, False)])[0].name, "?")
         self.assertEqual(river._identify([(crop("6p"), False)])[0].name, "6p")
 
+    # 使用高亮中的实际弃牌，验证特效处理不会把仍可见的牌当作空格。
     @skipUnless((RUN / "0000.31_frame.jpg").is_file(), "本机未安装上家发光舍牌截图")
     def test_actual_highlighted_discards(self):
         # 沿用起始计分盘与当帧重新定位可能相差一像素。

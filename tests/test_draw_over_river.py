@@ -52,6 +52,7 @@ class DrawOverRiver(TestCase):
                 self.assertIsNone(brush_text.draw_over_river(frame, warm=True))
             reread.assert_not_called()
 
+    # 只有已确认头像、第一槽未读清且第二槽为空时才尝试复读。第二槽出现和牌仍要优先处理。
     def test_only_unread_first_slot_with_known_avatar_and_empty_second_slot(self):
         frame = prompt()
         check = buttons.AvatarCheck()

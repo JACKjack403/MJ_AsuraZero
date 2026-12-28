@@ -107,6 +107,7 @@ class Match(Session):
         elif t - self.changed_at >= 15 and self.on_table(a):
             raise Interrupted("客户端画面长时间未更新")
 
+    # 暂停输入并记住中断时点。重连后若仍在原桌，应先辨认换牌或出牌进度，避免再次提交。
     def interrupt(self, t, reason):
         self.first_board = self.pending = self.notice = None
         self.rematch_deadline = self.reward_stale_until = self.exchange_stale_until = None
@@ -315,6 +316,7 @@ class Match(Session):
         if self.rematch_deadline is not None and perf_counter() >= self.rematch_deadline:
             raise Halt("续局确认截图连续 30 秒未恢复，已取消点击，请检查结算页")
 
+    # 此处核实续局弹窗。普通小局结束的确认按钮和任务奖励页各有独立的识别与复核条件。
     def confirm_rematch(self, a, t):
         """固定的四人东续局弹窗先于通用结算识别，只复核前景问题和确认按钮。"""
         probe = rematch.inspect(a)
@@ -443,6 +445,7 @@ class Match(Session):
             self.tactics and self.tactics.position and "self" in self.tactics.position.retired
         )
 
+    # 提醒用户和终止输入使用不同条件。清除提醒不代表动作成功，也不应重开出牌预算。
     def update_help(self, a, t, exchanging):
         # 在处理本帧后判断，避免刚完成动作时仍弹出旧提醒。
         if self.auto_win_at is not None:
@@ -535,6 +538,7 @@ class Match(Session):
         else:
             self.riichi_rest_sample = self.turn, rest, t
 
+    # 例如七万打出后恰好又摸七万，单看牌名会混淆两巡。这里还要排除实际可操作的新布局。
     def verified_rest_only(self, a, t):
         """仅在普通读牌提醒到期时复核已确认的余牌，不结束巡次或授权操作。"""
         if (self.turn is not None or not self.tactics or not self.tactics.rest_image
@@ -689,6 +693,8 @@ class Match(Session):
             self.settle(a, t)
             return
         result = v.result_page(a)
+        # 跨场时旧成绩页、弹窗和加载页都可能反复出现。
+        # 新 Match 在这里消化残留画面，不能提前计为新场。
         if self.awaiting_next:
             if result or end_text.dialog_bounds(a) or (not self.on_table(a)):
                 self.first_board = None
@@ -845,6 +851,7 @@ class Match(Session):
     def can_confirm(a):
         return v.result_page(a) or (v.yellow_confirm(a) and (not v.controls(a)))
 
+    # 结算页可多次出现同一按钮。候选位置只用于定位，真正按下前仍需确认页面和按钮身份。
     def settle(self, a, t):
         """处理局间画面。只有验过新牌桌，才会开始新一局的计数。"""
         if self.requeued or t < self.next_click or t - self.last_read < 0.25:
@@ -1018,6 +1025,7 @@ class Match(Session):
                 return
             previous = point
 
+    # 观察线程属于这一场，退出时先收尾，不能把上一桌的识别缓存交给下一桌。
     def run_game(self, position, target, stop):
         observer = Observer(self.folder, self.emit, record=self.record)
         observer.connect(self.tactics)

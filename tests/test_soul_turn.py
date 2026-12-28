@@ -66,6 +66,7 @@ class SoulTurn(TestCase):
         self.assertEqual(refreshed.plan.by_seat[0][1], 0.)
         self.assertFalse(t.intentional_fold(HAND, original.index))
 
+    # 取消立直后只有同一份桌面和手牌才能复用估值，单纯牌数一样不足以命中缓存。
     @skipUnless(FRAME.exists() and LOG.exists(), "缺少本机 19:48 实战截图和记录")
     def test_cancelled_riichi_keeps_scored_choice_on_exact_reread(self):
         rows = [json.loads(line) for line in LOG.read_text(encoding="utf-8").splitlines()]

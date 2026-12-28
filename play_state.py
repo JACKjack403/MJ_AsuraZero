@@ -114,6 +114,7 @@ class RoundState:
             return self._planned_call.plan
         return None
 
+    # 鸣牌后牌位会重排。按确认的余牌和预案牌名重新定位，不能沿用鸣牌前的数字下标。
     def planned_index(self, hand) -> int | None:
         """只在吃碰后的实测余牌完全一致时，按完整牌名重找本巡可出的牌位。"""
         plan = self.call_plan
@@ -127,6 +128,7 @@ class RoundState:
             return None
         return hand.index(plan.tile)
 
+    # 此时才把待确认的吃碰计入已公开牌。先记账会在按钮取消或组合选择失败时污染后续向听计算。
     def accept_call(self, hand):
         call = self.pending_call
         if call is None or len(hand) != len(call.rest) + (call.kind == "kan"):
@@ -164,6 +166,7 @@ class RoundState:
         self.reset_turn()
         return True
 
+    # 杠可能来自暗手，也可能升级原来的碰。确认时要同时处理补张和已公开牌组。
     def accept_kan(self, size, hand):
         if not self.kan or size != len(self.kan.rest) + 1:
             return False
@@ -315,6 +318,7 @@ class CallPrompt:
             return None
         return candidate
 
+    # 在同一提示的基线上寻找新增舍牌。重读牌河是为了补证据，不能跨提示借用上一次的来源。
     def resolve(self, current, elapsed, read_rows):
         if current is None:
             self.confirmed = None

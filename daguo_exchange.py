@@ -80,6 +80,7 @@ def exchange(table, recommended, deadline):
         prospect = Development(hand, score_table, stock, depth, p).value(base, red)
         merit = value + .055 * prospect + .08 * (picks == official)
         scored[picks] = (merit - depth, base, merit)
+    # 先把换出三张的组合缩到少量候选，再用相同的摸回样本比较，避免对每种组合展开完整搜索。
     finalists = sorted(scored, key=lambda picks: scored[picks][0], reverse=True)[:6]
     if official and official not in finalists:
         finalists.append(official)

@@ -39,6 +39,7 @@ def launch(*args, pipe=None):
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log)
 
 
+# 管道名称只用于找到端点。发送预填信息前还要确认服务端进程属于这次启动的 Electron。
 def owned_pipe(stream, pid):
     """仅允许向本次启动的 Electron 进程提供凭据。"""
     server = ctypes.c_ulong()
@@ -83,6 +84,7 @@ class ElectronSession:
         self.filling = False
         self.send("cancelFill")
 
+    # 截图只用于内存中的登录区域判断。读到空白表单后取走一次性账号，避免页面刷新后重复填写。
     def _login_probe(self, png):
         if self._account is None or self.closing:
             return
@@ -111,6 +113,7 @@ class ElectronSession:
                 sleep(.08)
         raise TimeoutError
 
+    # 后台监听与面板事件循环分离。管道断开属于连接状态变化，不能把它当作本场正常完成。
     def _listen(self):
         reason = "Electron 窗口已关闭。"
         try:

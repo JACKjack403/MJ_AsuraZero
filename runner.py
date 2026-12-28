@@ -11,6 +11,7 @@ from strategy import LEVELS, ORIGINAL
 from diagnostics import task_log
 
 
+# 这里保护整个任务，包括两桌之间的等待。若只锁点击，两份面板仍可能交替操作同一牌桌。
 @contextmanager
 def exclusive():
     kernel = C.WinDLL("kernel32", use_last_error=True)
@@ -54,6 +55,8 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
                     return
         w.check()
         warmup()
+        # position 是任务内第几场，
+        # Match.index 才是场内第几小局。新场复用窗口，重新建立牌局状态。
         for position in range(1, games + 1):
             state.update(position=position, stage="checking", session=None)
             if stop.is_set():

@@ -12,6 +12,7 @@ from soul_score import Table, previous, red_tiles
 from table_state import Position
 
 
+# 返回的是假设开杠后的牌组，供收益比较。找不到原碰就放弃该假设，不能提交到实际牌局。
 def _with_kan(melds, call):
     if call.kind != "kakan":
         return (*melds, (call.kind, call.meld))
@@ -51,6 +52,7 @@ def _replacement(wait, base, groups, stock):
     return direct / total, 1 - wait.drawable / total
 
 
+# 杠是可放弃的动作。到达内部截止时刻后保留不杠选项，不占用后续按钮复核时间。
 def consider(table, call, wall, deadline):
     """杠只占用少量原决策预算，超时即跳过，仍给同帧的立直选择留时间。"""
     stop = min(deadline - .006, perf_counter() + .032)

@@ -108,6 +108,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(self.m.playing)
         self.w.click.assert_not_called()
 
+    # 等待繁体标题出现和恢复原桌使用不同证据，不能只因标题暂时消失就新建小局。
     def test_traditional_title_wait_then_resume(self):
         frame = board()
         frame[77:140, :220] = 0

@@ -109,6 +109,7 @@ def respond(request, deadline):
     return Action(call.kind if call else "pass", call=call, comparison=comparison)
 
 
+# 魂天在出牌评估中注入残局比较。预留时间属于既有预算，不能再叠加到外部截止时刻。
 class StageFour(Current):
     version = "soul-v3"
 
@@ -132,6 +133,7 @@ class StageFour(Current):
         return super().decide(request, deadline)
 
 
+# 大果继承请求分派，换牌、杠和出牌分别有自己的比较入口。不能只看父类判断最终走哪条路径。
 class Daguo(StageFour):
     version = "daguo-v1"
 

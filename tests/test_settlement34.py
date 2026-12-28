@@ -109,6 +109,7 @@ class SyntheticSettlement(TestCase):
                 with patch("end_text._read", return_value=[prefix, prefix]):
                     self.assertIsNone(end_text.notice(a))
 
+    # 标题上半部和下半部是独立证据。牌桌动作仍可见时，金色背景不能单独证明已经结算。
     def test_electron_result_recovers_gold_title_only_with_both_halves_and_no_actions(self):
         a = np.full((562, 918, 3), 160, np.uint8)
         a[178:180] = a[372:374] = (210, 255, 255)

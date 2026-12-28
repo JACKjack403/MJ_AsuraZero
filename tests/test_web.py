@@ -233,6 +233,7 @@ class TestWeb(unittest.TestCase):
             self.assertFalse(self.win.click(618, 414, exchange=True))
         self.mouse.down.assert_not_called()
 
+    # 空闲轨迹只允许移动，提示出现时要停止移动，避免影响后续按下前复核。
     def test_idle_motion_is_move_only_and_skips_prompts(self):
         frame = blank()
         m = fake_match(last_board=10, recovering=None, animation_since=None, notice=None,

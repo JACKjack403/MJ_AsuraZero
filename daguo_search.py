@@ -80,6 +80,7 @@ def _pair_routes(battle, base, outs):
     return seven, normal
 
 
+# 名额有限时保留不同发展方向，避免几个相似的普通牌形挤掉对子路线的比较机会。
 def _shortlist(battle, options):
     pool = [d for d in options if d.copies]
     paired = (battle.need == 4 and not battle.table.melds and battle.depth <= 3
@@ -266,6 +267,7 @@ def _switch(battle, best, started, until, modules):
     return battle.choose([(ai.Decision(j, 2, outs, width, False, width, forecast=f), False)])
 
 
+# 深算与路线切换共享截止时刻。后者是窄条件下的额外比较，不能为它重新开一轮搜索。
 def select_discard(hand, options, *args, deep, started, deadline, battle, modules):
     """只从大果分支进入。保留共用的合法性检查、整层提交及超时处理。"""
     if deep and 1 <= battle.depth <= 4 and options[0].copies:

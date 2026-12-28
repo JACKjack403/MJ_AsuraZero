@@ -17,6 +17,7 @@ class Mapping:
     dx: float = 0.
     dy: float = 0.
 
+    # source 将标准牌桌点投到来源画面，inverse 做反向换算。两者必须取自同一次校准。
     def source(self, x, y):
         return self.scale*x + self.dx, self.scale*y + self.dy
 
@@ -70,6 +71,7 @@ class TableLayout:
         self.uncertain = False
         self.reference = ()
 
+    # 标记位置改变后旧映射不再可靠。识别使用的标准化画面和点击时的坐标变换要同步更新。
     def align(self, frame):
         points = v.toolbar(frame)
         if points:

@@ -91,6 +91,7 @@ class RiverReading(unittest.TestCase):
                 self.assertEqual(len(reader.read(frame, b)["right"]), 2)
                 self.assertTrue(net.called)
 
+    # 在同一读取器上依次追加、替换和缩短，才能发现行缓存是否错误保留旧尾牌。
     def test_incremental_append_replace_shorten_and_verify(self):
         board = river.Board(459, 220, .717, .717)
         frame = np.zeros((562, 918, 3), np.uint8)

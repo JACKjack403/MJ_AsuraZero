@@ -10,6 +10,19 @@
 2. [Engine.resolve](../decision_core.py) 接收 `Request`，返回 `Result`。其中 `Action` 表达出牌、立直、换三张、吃碰杠、主动放弃或等待。出牌下标从零开始。省略 `allowed` 时按当前牌面筛选，空元组表示无可选牌。提示和最新舍牌不符时返回 `wait`，执行层继续核实，不能点跳过。
 3. [Tactics](../tactics.py) 负责缓存、复读和坐标转换。和牌优先、紧急跳过、无观察器时的役牌碰、少量未知牌的保底出牌和点击前复核仍由现有流程处理。副露和出牌都要核实结果后才写入牌局状态。
 
+## 读一条决策记录
+
+| 字段 | 看什么 |
+|---|---|
+| `request.kind` | `exchange` 换三张、`response` 响应他家舍牌、`own_kan` 自家杠、`riichi` 立直或 `discard` 出牌 |
+| `request.table` | 本次计算时的原始顺序、公开信息和限制。回放时保留赤五、换出牌、食替及已确认牌河 |
+| `requested_version`、`version`、`fallback` | 原始算法、实际返回结果的算法和引擎内部回退原因。前台丢弃的迟到任务另查场次事件 |
+| `budget_ms`、`elapsed_ms` | 引擎解析请求时可用的预算和计算耗时，均以毫秒记录。不能覆盖移动、重新取图和客户端响应 |
+| `action`、`evaluation` | 推荐动作及可选的评估。存在出牌下标时，按 `request.table.hand[action.index]` 还原牌名 |
+| `call_plan`、`call_comparison` | 可选的鸣牌后预案和各路线比较。只有之后的实际余牌匹配，预案才可能被执行 |
+
+例如 `action.kind` 是 `discard` 且 `index` 为 3，先看当时手牌数组第 4 项。若 `events.csv` 记录的确认牌名不同，依次找复读、亮牌限制、改选和旧动作回执，详见[保护与恢复](PROTECTION.md)。不能用下一帧重排后的第 4 张反推原选择。
+
 ## 只换一个算法
 
 [魂天模块](../soul.py) 分为对手模型 `model`、攻守判断 `defense`、推演 `search` 和计分 `score`。以下离线示例使用原有模型，换成实现 `read` 和 `risk` 的新模块即可单独比较对手判断。也可继承 `Current` 只覆盖 `discard` 或 `declare`。

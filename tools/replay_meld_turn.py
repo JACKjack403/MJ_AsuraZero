@@ -268,6 +268,7 @@ class Trial:
         return dict(history=history, kakan=result)
 
 
+# 先恢复鸣牌前的状态，再检查碰后出牌和杠后补张。只读最终手牌会遗漏预案是否跨阶段残留。
 def replay(events, journal):
     segment = [e for e in events if 361.4 <= float(e["elapsed_s"]) <= 371.84]
     history = {e["event"]: e for e in reversed(segment)}

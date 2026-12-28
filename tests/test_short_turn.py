@@ -98,6 +98,7 @@ class ShortTurns(TestCase):
             s.action_overdue(a, t + 2.3)
             self.assertIsNone(s.recovery.deadline)
 
+    # 自摸等待提示可以跨过普通等待窗口，但不能挡住新出现的真实操作。
     def test_kan_win_hint_survives_expired_open_wait_but_never_masks_an_action(self):
         for case in ("reveal", "tiles", "timer", "clock", "button", "other_mode"):
             with self.subTest(case=case):

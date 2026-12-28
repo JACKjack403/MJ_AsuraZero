@@ -15,6 +15,7 @@ def _can_back(frame):
             and not vision.action_ok(frame) and not buttons(frame, include_pon=True))
 
 
+# 特殊操作可能已经进入二级选牌。先辨别当前界面，再决定等待、返回或接着选牌。
 def recover_special(s, frame, t, kind, opts):
     """返回 True 表示本帧已经处理完毕。确认失败时下一帧重新读牌。"""
     if s.special_started is None:

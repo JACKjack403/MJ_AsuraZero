@@ -18,6 +18,7 @@ SLOTS = {
 }
 
 
+# 书法字的粗细和底纹会变化。保留局部笔画方向，供字形模板比较，结果仍需结合按钮所在区域。
 def directions(frame, name):
     x, y, right, bottom = SLOTS[name]
     gray = cv2.cvtColor(frame[y:bottom, x:right], cv2.COLOR_BGR2GRAY)

@@ -14,6 +14,7 @@ def detail(image):
     return cv2.absdiff(gray, cv2.GaussianBlur(gray, (5, 5), 1.2))
 
 
+# 从当前画面的桌布估计底色范围，后续占位判断才能区分浅色桌布、牌底和真实牌缝。
 def cloth_bounds(sample):
     """从牌区尾部学习纯色或双色底纹。分布不集中时不做颜色排除。"""
     mean, std = cv2.meanStdDev(sample)
@@ -210,6 +211,7 @@ def face_at(row, seat, index, side):
     return start, patch
 
 
+# 分行定位只回答哪一格有牌、是否横置。牌名交由分类器判断，不能用猜出的牌名倒推格数。
 def cells_in(row, seat, cloth):
     count, side = _layout(row, seat, cloth)
     row = align_row(row, seat, count)

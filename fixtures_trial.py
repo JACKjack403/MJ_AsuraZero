@@ -21,6 +21,7 @@ class Collected(Exception):
 class Fixture:
     base = None
 
+    # 这是离线页面的素材入口，测试把受控画面送给正常识别流程，不能据此推断真实网络延迟。
     def set_content(self, html):
         waiting = self.base.copy()
         waiting[354:386, 413:510] = (60, 100, 30)

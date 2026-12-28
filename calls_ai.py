@@ -101,6 +101,7 @@ def _can_kan(position, attack=False):
     )
 
 
+# 检查手牌和来源舍牌能否产生屏幕提示。这里失败说明证据不匹配，策略层应等待读清。
 def matches_offer(hand, opts, position):
     """识别出的舍牌应能组成屏幕上每种鸣牌。多种吃法也算匹配，留给策略判断。"""
     if not position or not position.last or len(hand) not in (13, 10, 7, 4) or not ai.valid(hand):
@@ -121,6 +122,7 @@ def matches_offer(hand, opts, position):
     return True
 
 
+# 吃牌受上家方向约束。枚举组合和决定是否鸣牌分开，便于按下前用新画面重验同一个组合。
 def offers(hand, opts, position, *, attack=False):
     """对已核对的提示，列出无需二次选择的组合和对应余牌。"""
     seat, code, _ = position.last

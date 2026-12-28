@@ -24,6 +24,7 @@ function scene(){
   return {down,messages,calls,logs,r,s,viewport}
 }
 
+// 在按下前切换帧的新鲜度。退回复核和按键成功的回执必须区分，否则结算步骤会被提前记账。
 test('过期结算帧只退回，绝不发按键或成功回执',async()=>{
   const {down,messages,calls,logs,r}=scene()
   await down(true)

@@ -59,6 +59,7 @@ class CrossCheck(TestCase):
 
 @skipUnless(CLIENT.is_dir(), "本机未安装实战手牌截图")
 class ClientFaces(TestCase):
+    # 单帧样本没有历史上下文，用来隔离模板和分类器自身的判断。
     def test_single_frame_without_history(self):
         # 对照原图标注。第四张二筒和第十一张七索有多帧不同程度的反光。
         for index, expected in (

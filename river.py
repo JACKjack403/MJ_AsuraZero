@@ -29,6 +29,7 @@ def _anchor():
         return data["gray"]
 
 
+# 以计分盘定位牌桌。内圈与外缘的可见性不同，找到的坐标和缩放必须配套传给各个区域。
 def locate(frame, *, inner=False):
     h, w = frame.shape[:2]
     if h < 240 or w < 400:
@@ -340,6 +341,7 @@ class Reader:
         self.board, self.shape = board, frame.shape
         return board
 
+    # 前台鸣牌复核使用独立读取器，避免强制复读目标牌时改写后台正在复用的行缓存。
     def fork(self):
         """行缓存只替换不修改，前台取独立字典，复核不写回观察线程。"""
         other = Reader()
@@ -398,6 +400,7 @@ def _clear(tile):
     return tile.name != "?" and tile.confidence >= .88
 
 
+# 先按占位和方向确定每格，再决定哪些牌心可以复用。位置改变和未知格需要重新分类。
 def _read_row(region, i, seat, cloth, previous, force):
     row = region[i*H:(i+1)*H]
     stamp = cv2.resize(row, (77, 16), interpolation=cv2.INTER_AREA)

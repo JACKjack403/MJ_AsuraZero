@@ -75,6 +75,7 @@ class TableIdentity:
             if self.center is None or self.center.std() < 8:
                 self.center = self._center(a)
 
+    # 仅在已有牌桌参照时判断连续性。副露后暗手越短，偶然同牌的机会越大，因此还要核对计分盘。
     def continues(self, a, session):
         if not self.hand or v.scoring_animation(a):
             return False

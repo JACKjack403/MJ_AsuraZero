@@ -124,6 +124,7 @@ class RecordedRiichi(OfflineMatch):
         self.assertFalse(vision.choosing_discard(fading))
         self.assertFalse(Discard(xs, HAND, legal[0], True).matches(fading))
 
+    # 宣言后的灯光变化可能早于亮牌显示。检查选牌和余牌回执是否仍对应同一巡。
     def test_pulsing_lamp_then_guarded_choice_and_feedback(self):
         def press(x, y, *, verify, **kwargs):
             self.assertIn((x, y), ((483, 414), (219, 502)))

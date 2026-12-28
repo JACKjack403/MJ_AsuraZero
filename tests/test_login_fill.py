@@ -94,6 +94,7 @@ class LoginTests(unittest.TestCase):
             login.save_account(None)
             store.CredDelete.assert_called_once_with(login.TARGET, store.CRED_TYPE_GENERIC)
 
+    # 预填凭据和选择运行模式是两件事。复用已保存账号不能顺带切换当前模式。
     def test_electron_reuses_saved_account_and_keeps_selected_mode(self):
         root = tk.Tk()
         root.withdraw()

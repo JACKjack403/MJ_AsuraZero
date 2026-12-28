@@ -5,6 +5,7 @@ module.exports=async ({game,ui,engine,hotkey,loaded})=>{
   const wc=game.webContents
   assert(loaded&&hotkey,'官网地址或接管热键不可用')
   const start=performance.now()
+  // 等待画布和引擎就绪期间持续确认任务没有启动，避免把在线启动检查误当成离线自检。
   while(performance.now()-start<180000){
     await new Promise(r=>setTimeout(r,2500))
     assert(!engine.run&&!game.isVisible())

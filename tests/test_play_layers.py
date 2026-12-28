@@ -96,6 +96,7 @@ class Layers(TestCase):
                 self.assertTrue(any(abs(a[0]-b[0]) > 150 for path in paths
                                     for a, b in zip(path[1:], path[2:])))
 
+    # 待机移动优先级低于提示处理与用户接管，两种情况都要检查是否及时让出输入。
     def test_desktop_idle_yields_to_prompt_and_user(self):
         window = Window.__new__(Window)
         window.random_mouse = True

@@ -78,6 +78,7 @@ class ModelTests(TestCase):
 @skipUnless(EFFECT.exists() and (CLIENT/"4140.png").exists() and (CLIENT/"4230.png").exists(),
             "本机未安装该组点击特效原图")
 class ClickReference(TestCase):
+    # 点击前裁片和确认后的余牌是两份证据。缺少任意一份时不能凭旧牌名填空。
     def test_uncovered_pre_click_and_confirmed_rest_are_both_required(self):
         pre = load(CLIENT/"4140.png")
         clear = load(CLIENT/"4230.png")

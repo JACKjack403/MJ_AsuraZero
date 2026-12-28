@@ -81,6 +81,8 @@ class Journal:
         with (self.folder / "river_events.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
+    # previous 保存可供下一帧比较的观察值，
+    # stable 保存已确认的牌河。候选先独立合并，通过四张上限才提交。
     def update(self, round_no, elapsed, rivers, table=None, status=None):
         if self.round != round_no:
             self.round = round_no
@@ -235,6 +237,7 @@ class AnomalyFrames:
         finally:
             self.lock.release()
 
+    # 这里的文件名由 offer 按取图时的局内时间生成。写盘完成时间不能用来对齐点击日志。
     def _write(self, name, frame, board):
         try:
             ok, png = cv2.imencode(".png", frame, [cv2.IMWRITE_PNG_COMPRESSION, 1])
@@ -286,6 +289,7 @@ class Observer:
                              track_ippatsu=tactics.level == DAGUO)
             tactics.feed = self.feed
 
+    # 同一工作线程依次完成读图、更新记录和发布快照。前台只读发布结果，不等待这里的推理结束。
     def _process(self, frame, number, elapsed, recheck=False):
         try:
             # 不同小局的画面可能被缩放到同一尺寸，计分盘对齐也不代表宝牌框对齐。

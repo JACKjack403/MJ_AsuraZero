@@ -42,6 +42,7 @@ ipcRenderer.once('login-start',async ()=>{
     const r=nodes[0].getBoundingClientRect()
     return r.x===0&&r.y===36&&r.width===1152&&r.height===648
   }
+  // 登录表单可能在等待期间被用户修改。凭据只用于当前页面的预填，提交动作留给用户。
   async function fill(secret,text){
     if(!safe()||!canvasReady())return false
     expectedY=secret?291:222

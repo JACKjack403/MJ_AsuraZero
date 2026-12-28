@@ -76,6 +76,7 @@ class RealLamps(TestCase):
                     self.assertIsNone(lit_opponent(a))
                     self.assertEqual(weak_seats(a), (seat,))
 
+    # 同一提示内短暂变暗可以延续原座位，但亮灯转移后不能把证据移给另一家。
     @skipUnless((OUT / "run_20261222_154732_724768").is_dir(), "未保留历史对局")
     def test_seat_stays_fixed_across_pulses(self):
         for folder, seat, bright, weak in (

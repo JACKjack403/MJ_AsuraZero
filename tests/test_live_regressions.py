@@ -44,6 +44,7 @@ class LiveRegressions(TestCase):
         self.addCleanup(observer.close)
         return observer
 
+    # 旧碰牌机会失效后进入储备时间，核对跳过是否仍绑定当前提示。
     def test_reserve_skip_after_missed_pon(self):
         shots = self.samples("154732")
         white, gold, fresh = (load(shots[t]) for t in (163.73, 165.21, 166.62))

@@ -163,6 +163,7 @@ def _raised_tail(a, xs):
     return any(hover_center(a, x) is not None for x in HAND + DRAWS if 35 < x-xs[-1] < 72)
 
 
+# 输出手牌中心的横坐标，顺序与后续切图一致。packed 用来约束紧排手牌可能的长度。
 def layout(a: np.ndarray, *, packed=(), hover=None) -> list[int]:
     """默认要求独立摸牌。换牌、碰牌时可指定连续手牌的合法张数。"""
     if a is None or a.shape != (562, 918, 3) or a.dtype != np.uint8:
@@ -207,6 +208,7 @@ def _top_layout(a, packed, hover):
     return best
 
 
+# 立直选牌按当前画面的亮度筛选位置。牌面能认出和该位置能打出是两项独立检查。
 def bright_tiles(a: np.ndarray, xs: list[int], *, hover=None) -> list[int]:
     """仅在立直候选有明确明暗分组时，返回高亮牌的横坐标。"""
     if (

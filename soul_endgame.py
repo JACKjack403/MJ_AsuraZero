@@ -48,6 +48,7 @@ def wall_left(position, river=(), melds=(), *, discarding=True):
     return min(70, max(0, 70 - used + free - extra - int(discarding)))
 
 
+# 流局收支随听牌人数变化。这里比较的是牌局结束时的分数影响，与本巡进张枚数分开计算。
 def draw_values(rivals, payers, scores):
     """枚举至多三家的听牌组合。只知道退场人数时，对所有可能座位等权取平均。"""
     groups = tuple(combinations(rivals, payers))

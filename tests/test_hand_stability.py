@@ -32,6 +32,7 @@ def appearance(back, cloth, hover):
 
 
 class HandStability(TestCase):
+    # 皮肤变化可能让边框看起来像牌缝。先核对牌位数，避免整手读数错位。
     def test_skin_cannot_hide_or_add_a_slot(self):
         rng = np.random.default_rng(1701)
         patterned = rng.integers(90, 255, (9, 45, 3), dtype=np.uint8)

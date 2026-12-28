@@ -40,6 +40,7 @@ class ActionStability(TestCase):
         with patch("play_input.perf_counter", return_value=s.zero):
             self.assertTrue(s.click_discard(XS, XS[4]))
 
+    # 阻塞图和缺少回执是连续发生的。单独测试最后一帧会丢掉前面已累计的等待时间。
     def test_154121_all_blocked_frames_and_missing_feedback(self):
         folder = Path(__file__).resolve().parents[1] / "out" / "run_20261222_154121_485022"
         times = ("0305.53", "0307.39", "0310.35", "0311.38", "0312.43", "0313.45",

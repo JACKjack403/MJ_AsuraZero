@@ -195,6 +195,7 @@ class Comparison:
             yield call.with_discard(d), line, cost, d
 
 
+# 把不鸣牌也作为一条路线。吃碰的收益要计入鸣牌后必须打出的一张牌及后续牌形。
 def compare(t, calls, wall, deadline):
     need = (len(t.hand) - 1) // 3
     if (not wall or len(t.melds) != 4 - need

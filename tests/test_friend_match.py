@@ -116,6 +116,7 @@ class FriendMatch(TestCase):
         self.assertEqual(self.s.recovery.rejections, 2)
         self.mouse.down.assert_not_called()
 
+    # 灯恢复只能提示重新观察，仍需确认新手牌和对方回合状态。
     def test_lamp_recovery_requires_fresh_hand_and_no_opponent(self):
         self.s.turn = self.s.last_light = self.s.zero
         plan = Discard(XS, HAND, XS[2])

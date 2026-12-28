@@ -19,6 +19,7 @@ from web_session import VIEW, light_worker
 from window import Halt, Interrupted, ManualStop
 
 
+# 标准流是协议通道，每条控制消息占一行。并发事件需在同一把锁内写完并刷新，防止两行交错。
 def send(op, **data):
     packet = (json.dumps(dict(op=op, **data), ensure_ascii=False) + "\n").encode("utf-8")
     with lock:
@@ -36,6 +37,7 @@ def read_reply():
     return line
 
 
+# 回复先读一行标记。BGRA 后按视口尺寸读定长字节，图像内容可能含换行，不能继续逐行读取。
 def rpc(op, **data):
     send(op, **data)
     reply = read_reply()

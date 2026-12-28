@@ -31,6 +31,7 @@ class RematchTimeout(TestCase):
         self.m.log = Mock()
         self.t = self.m.zero
 
+    # 多次旧帧只代表没有取得新证据，测试恢复与否要看实际经过时间以及之后的新帧。
     def test_stale_for_more_than_five_frames_can_still_recover(self):
         self.m.awaiting_next = True
         self.m.seen = False

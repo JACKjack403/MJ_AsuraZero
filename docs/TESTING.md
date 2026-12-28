@@ -10,6 +10,28 @@
 | 防误触 | ` .\.venv\Scripts\python.exe tools\check_web.py --guard ` 用独立离线 Chrome 验证窗口禁用、页面点击、抓图及正常和异常解锁 |
 | 发布前 | 在获准的测试环境分别验证客户端和网页的启动、停止、异常恢复及连续运行。记录时长和异常次数 |
 
+## 按问题挑选回归测试
+
+在仓库根目录运行单个模块可用 `.\.venv\Scripts\python.exe -m unittest tests.test_meld_guard -v`。改为表中相应文件名时去掉 `.py`。完整检查用 `.\check.cmd`，其中不包含 Node 的测试命令。
+
+| 现象 | 第一组证据 | 相邻条件 |
+|---|---|---|
+| 换牌选错张或重复确认 | [选中数量与恢复](../tests/test_action_recovery.py)、[连续阻塞](../tests/test_action_stability.py) | [简繁体识别](../tests/test_traditional.py)、[阶段过期](../tests/test_stage_recheck.py) |
+| 手牌少一张、抬起位置读错 | [手牌布局](../tests/test_hand_stability.py)、[模型与历史参考](../tests/test_hand_model.py) | [模板交叉验证](../tests/test_face_crosscheck.py)、[按下前复核](../tests/test_turn_safety.py) |
+| 立直和杠同时出现 | [第二槽位](../tests/test_riichi_second_kan.py)、[立直流程](../tests/test_riichi_stability.py) | [和牌优先与禁鸣](../tests/test_call_to_riichi.py)、[撤销后复算](../tests/test_electron_friend_regression.py) |
+| 不鸣牌或鸣牌后迟迟不出 | [提示稳定性](../tests/test_offer_stability.py)、[舍牌来源](../tests/test_position_ai.py) | [鸣牌预案](../tests/test_call_plan.py)、[补张计时](../tests/test_meld_timing.py)、[提示限时](../tests/test_call_deadline.py) |
+| 公开牌超限 | [牌河](../tests/test_river.py)、[暗杠和副露](../tests/test_meld_guard.py) | [保护解除条件](../tests/test_count_recovery.py)、[异常留图](../tests/test_anomaly_frames.py) |
+| 选择结果或耗时异常 | [分派与回退](../tests/test_decision_core.py)、[快速候选](../tests/test_fast_shape.py)、[前台超时](../tests/test_decision_wait.py) | [共同规则](../tests/test_strategy.py)、[魂天](../tests/test_soul_stage4.py)、[大果](../tests/test_daguo.py) |
+| 局间卡住、奖励误点 | [续局等待](../tests/test_rematch_timeout.py)、[结算前复核](../tests/test_settlement_recheck.py) | [长等待](../tests/test_waiting_table.py)、[场次与提醒](../tests/test_series_stability.py) |
+| 连接、窗口或接管问题 | [网页校准](../tests/test_web_layout.py)、[预览窗口](../tests/test_preview_surface.py) | [接管提醒](../tests/test_alerts.py)、[诊断记录](../tests/test_diagnostics.py)、[Electron 协议测试](TRANSPORT.md) |
+
+### 选择实战素材
+
+- 要回答“当时程序看到了什么”，先用 [replay_hands](../tools/replay_hands.py)、[replay_toolbar](../tools/replay_toolbar.py) 或 [replay_hover](../tools/replay_hover.py) 核对留存截图和人工标注。保留原图，记录是否做过人为偏移、裁切或亮度处理。
+- 要回答“为什么没有按下”，查看 [replay_offers](../tools/replay_offers.py) 的提示与新帧复核，或用 [replay_meld_turn](../tools/replay_meld_turn.py) 跟踪碰后出牌和补张。按存图重建的牌河可能比实际采样稀疏。
+- 要回答“连续运行中有没有丢状态”，用 [replay_stability](../tools/replay_stability.py) 按顺序推进完整录像。只使用 [client_replay](../tools/client_replay.py) 抽出的固定片段时，验收记录要注明覆盖区间。
+- 要比较性能，分开记录 [策略基准](../benchmark.py)、[手牌读取](../tools/benchmark_hand.py) 和实战 `events.csv` 中的截图及操作时间。报告样本数、冷启动、P95 和最慢场景。同一批图推理更快不能证明真实输入不会超时。
+
 ### Electron
 
 需要先安装[可选运行环境](../README.md#安装与启动)。以下命令依次运行，避免多个任务争用互斥锁。

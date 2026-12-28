@@ -161,6 +161,7 @@ class Surface{
       return finish('changed',img)
     }
   }
+  // 为每种取图请求保留独立的在途标记。等待超时只结束本次等待，底层请求仍可能稍后返回。
   async waitImage(key,read,ms){
     // 超时的图永远不回填。每个取图通道最多留一个未返回的请求。
     const busy=this.busy??=new Set()
@@ -217,6 +218,7 @@ class Surface{
     this.log('capture',{via:'waitProbe',durationMs:this.frameMs})
     return img
   }
+  // 鼠标移动后先等待页面重绘。取图失败可以等新帧，已经送达的输入则不能随着取图重试再发一次。
   async capture(waiting=false){
     this.check()
     if(this.dirty||this.win.getContentSize().join('x')!==this.lastSize)await this.align()

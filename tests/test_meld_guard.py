@@ -79,6 +79,7 @@ class TestAnkan(unittest.TestCase):
         with patch.object(river, "_identify", return_value=[river.Tile("4s", .94)] * 4):
             self.assertIs(tr._aligned_ankan(tr.rect(f, b, "top"), 0, g), g)
 
+    # 短暂跳变不能改写暗杠，但初读也可能错。中断后重新给足连续帧才允许纠正。
     def test_flicker_then_correction(self):
         history = TableHistory()
 

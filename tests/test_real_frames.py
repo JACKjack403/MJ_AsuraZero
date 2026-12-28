@@ -110,6 +110,7 @@ class RealFrames(TestCase):
         frame, = self.frames("114636_0025*frame.jpg", 1)
         self.assertIn(Reader().read(frame)["top"][4].name, ("?", "2z"))
 
+    # 连续画面会积累牌河和提示状态，拆成独立截图后无法检验重复确认。
     @patch("main.reserve_active", return_value=False)
     def test_real_call_sequence(self, _normal_time):
         # 固定为常规时间，单独验证特效复读，长考应急另用原始读秒测试。

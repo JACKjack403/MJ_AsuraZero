@@ -44,6 +44,7 @@ class Logs(TestCase):
         end = self.logs()
         self.assertEqual((end["stage"], end["reason"]), ("startup", "网页未打开"))
 
+    # 模拟取图后才出错，核对日志能定位故障阶段，同时避免记录敏感的原始异常内容。
     def test_failure_after_capture(self):
         def fail(s, *args):
             s.seen = True

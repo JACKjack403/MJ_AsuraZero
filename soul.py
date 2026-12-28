@@ -143,6 +143,7 @@ def routes(base, table, depth):
     return tuple(name for name, _ in plans) or ("普通形",), sum(v for _, v in plans)
 
 
+# 从后向前更新各阶段概率，防止同一张摸牌先推进向听、又在这一巡被当成和牌张。
 def distribution(sizes, total, turns=5):
     """逐巡推进。sizes 是这条路径各次有效摸牌的张数，末项为自摸张数。"""
     p = [1.0] + [0.0] * len(sizes)
@@ -472,6 +473,7 @@ class Modules:
     reserve_seconds: float = 0.0
 
 
+# 搜索比较使用同一手牌和可见信息。给后续判断预留时间，避免最后一个候选耗尽整个操作窗口。
 def select_discard(
     hand,
     options,

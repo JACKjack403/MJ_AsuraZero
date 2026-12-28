@@ -71,6 +71,7 @@ class Daguo(TestCase):
                 self.assertEqual(d, self.discard(CHEAP, replace(p, ippatsu=()), deep))
                 self.assertEqual(d.plan.mode, "大果进攻")
 
+    # 分开检查立直下的进攻偏好和鸣牌后是否合法，防止进攻权重绕过禁打条件。
     def test_calls_keep_legal_offensive_plan_under_riichi(self):
         for kind, hand, tile in (("pon", PON, "5z"), ("chi", CHI, "6m"), ("kan", KAN, "5z")):
             p = offered(tile)

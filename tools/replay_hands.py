@@ -24,6 +24,7 @@ import vision
 from window import load
 
 
+# 以清单中的人工标签作参照。逐帧保留桌面状态，才能发现定位偏差是否延续到后一次读牌。
 def replay(manifest):
     rows = json.loads(manifest.read_text("utf-8-sig"))
     folder = (ROOT / rows[0]["file"]).parent

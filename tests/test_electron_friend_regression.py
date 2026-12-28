@@ -92,6 +92,7 @@ class RiichiTurn(TestCase):
         self.assertFalse({"manual_attention", "riichi_recheck", "decision_timeout"}.intersection(
             call.args[0] for call in s.log.call_args_list))
 
+    # 即使历史余牌吻合，只要倒计时还在或本帧读数不完整，就不能据此清除等待状态。
     def test_no_reset_with_clock_or_unread_rest(self):
         self.feed("0175.76_draw.jpg")
         self.s.short_turn.clock_seen = True

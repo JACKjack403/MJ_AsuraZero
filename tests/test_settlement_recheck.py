@@ -43,6 +43,7 @@ class SettlementRecheck(TestCase):
             self.assertFalse(self.click())
         self.mouse.down.assert_not_called()
 
+    # 让文字识别耗尽旧帧的有效期，再观察按键前使用的是哪一张画面。
     def test_slow_ocr_uses_fresh_frame_before_press(self):
         for age in (1845, 1502, 1368, 1571, 1439):
             time = [0]

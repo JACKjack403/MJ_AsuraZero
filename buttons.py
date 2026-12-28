@@ -308,6 +308,7 @@ class AvatarCheck:
                 return True
         return False
 
+    # 先检查提示各槽位是否还有文字和按钮痕迹。这里检查的是占位证据，不能凭它确定具体按钮名称。
     @staticmethod
     def _needs_turn_change(frame):
         if cv2.countNonZero(cv2.inRange(frame[383:447, 550:688], (150,) * 3, (255,) * 3)) >= 55:
@@ -339,6 +340,7 @@ class AvatarCheck:
         return cv2.mean(diff)[0] <= 3 and cv2.norm(diff, cv2.NORM_INF) <= 16
 
 
+# 这里收集当前同时可见的操作，按钮之间可能紧挨或被遮住。调用方还需区分未读全和确实没有操作。
 def buttons(a: np.ndarray, *, include_pon=False) -> dict[str, tuple[int, int]]:
     if not isinstance(a, np.ndarray) or a.shape != (562, 918, 3) or a.dtype != np.uint8:
         return {}

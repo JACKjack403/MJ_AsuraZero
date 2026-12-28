@@ -89,6 +89,7 @@ def red_tiles(hand):
     return frozenset(tiles._IDS[x] for x in hand if x.startswith("0"))
 
 
+# 拆分荣和与自摸计价。同一个和牌张在两种情况下可能有不同役种，不能只按总番数共用结果。
 @lru_cache(maxsize=16384)
 def payment(base, win, reds, table, tsumo, riichi):
     """base 不含和牌张和已声明的牌组。未知自风不额外计役，按闲家估值。"""

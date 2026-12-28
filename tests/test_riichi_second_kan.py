@@ -40,6 +40,7 @@ class SecondKan(TestCase):
                     glyphs[4, 0, "second"] = refs[key]
                     self.assertFalse(brush_text.kan_beside_riichi(frame))
 
+    # 仅放宽第二个槽位读不清的特定组合，其他否决条件逐一保留。
     def test_only_unread_second_slot_and_keep_other_vetoes(self):
         frame = np.zeros((562, 918, 3), np.uint8)
         frame[395:433, 440:520, 2] = 200

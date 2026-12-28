@@ -199,6 +199,7 @@ class FaceReader:
         center = cv2.blur(image, (3, 3))[9:-9, 6:-6].copy()
         self.patches.setdefault(name, []).append(center)
 
+    # 宝牌提示只能缩小强光下的复读范围。指示牌本身不能证明手中一定存在某张牌。
     def _glare(self, crop, symbol, label, best, runner_up):
         # 反光会抹掉深色笔画，但红色相对绿色的色差通常仍在。
         face = crop[5:-5, 3:-3]
@@ -266,6 +267,7 @@ class FaceReader:
             return label
         return result
 
+    # 第一名的分值和它与第二名的差距反映不同问题。相似牌面即使分值都高，也需要额外证据。
     def _confirmed(self, crop, symbol, label, best, runner_up):
         """仅复核原图与笔画都指向同一张的疑难牌。小图分类器无权改牌名。"""
         if (self._check_disabled or label == "?" or label[0] in "05"

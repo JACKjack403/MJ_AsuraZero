@@ -55,6 +55,7 @@ class TestRecovery(unittest.TestCase):
             self.assertFalse(self.tactics.skip_calls)
             self.assertEqual(self.s.log.call_count, i * 2)
 
+    # 在看似即将达标时插入一次异常，验证之前的稳定时长不会被跨段拼接。
     def test_interrupted_or_incomplete_evidence(self):
         self.run_frames(6, table("4s"))
         for issue in ("inferred", "hidden", "partial", "unknown", "missing", "gap", "reset", "weak"):

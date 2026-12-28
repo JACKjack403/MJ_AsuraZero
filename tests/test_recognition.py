@@ -95,6 +95,7 @@ class RiverValidation(unittest.TestCase):
 
 
 class HandRecognition(unittest.TestCase):
+    # 对同一场景改变采样尺寸，区分缩放误差与牌面分类错误。
     def test_viewport_resampling(self):
         samples = sorted((BASE / "samples" / "tiles").glob("*.png"))
         for dy in (-2, -1, 0, 1, 2):

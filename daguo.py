@@ -50,6 +50,7 @@ class Attack(Battle):
             self.development = Development(hand, self.table, stock, self.depth, p,
                                            early=self.flow.early, late=self.flow.late, value=value)
 
+    # 优先用搜索给出的点数估计判断是否值得继续进攻。缺少完整预测时才参考已有役和奖励牌。
     def _large(self, d):
         """按最优进攻路线估算一次和牌点数，不能用含未和概率的五巡收益直接比满贯。"""
         f = d.forecast
@@ -101,6 +102,7 @@ class Attack(Battle):
         p = self.position
         rivals = ()
         by_seat = {}
+        # 一发避让只在未听、未锁定、仍有对手且牌值未达门槛时参与。听牌后走听口收益比较。
         if self.depth > 0 and not self.locked and self.payers and p.ippatsu and not self._large(best):
             rivals = tuple(self.model.read(r, p) for r in p.active
                            if r.sideways and r.seat in p.ippatsu)

@@ -142,6 +142,7 @@ class Draw(TestCase):
 
 
 class Sampling(TestCase):
+    # 模拟分配后逐种核对总数，换出的牌也要有去向，不能重新出现在可摸库存中。
     def test_sampling_conserves_tiles_and_sent_group(self):
         p = Position(
             (Rival("left", groups=(("5z",) * 3,)), Rival("top"), Rival("right")),

@@ -56,6 +56,7 @@ class CallComparison(Comparison):
         yaku = tuple(sorted({y for row in silent.details if row[3] for y in row[9]}))
         return Line(0, outs, silent.live, value, yaku, ron)
 
+    # 鸣牌后首轮进张相同的候选，仍可能在下一步听口和打点上拉开差距。
     def _followup(self, search, root, outs):
         """只试再吃碰一次。必须能合法打出一张，且新听口有实际荣和张。"""
         flow = search.model.flow
@@ -109,6 +110,7 @@ class CallComparison(Comparison):
         first = self.left[tiles._IDS[group[0]]] == 1
         return (12 + 11 * min(3, premium) + 25 * (premium >= 3) + 6 * first)
 
+    # 比较时保留 calling 标记。副露改变门清条件，不能把原有立直收益带入副露路线。
     def assess(self, search, root, outs, *, calling):
         search.check()
         turns = self.call_turns if calling else self.pass_turns

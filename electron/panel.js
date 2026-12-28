@@ -12,6 +12,7 @@ function reset(){
   $('frameState').textContent='等待核验牌桌'
   $('time').textContent='—'
 }
+// 轨迹和按下圆环只覆盖在预览图上。识别端收到的是主进程传回的原始像素。
 function point({x,y,down}){
   trail.push([x,y])
   if(trail.length>22)trail.shift()

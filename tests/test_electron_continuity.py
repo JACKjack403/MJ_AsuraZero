@@ -140,6 +140,7 @@ class LiveTable(TestCase):
         self.t.pending_call = Call("pon", ("8s",)*3, HAND[:11], (25,))
         self.t.call_sent_at = self.m.zero
 
+    # 把标题遮挡、鼠标悬停和舍牌回执放在同一条时间线上，检验中间帧是否导致重复操作。
     def test_pon_hover_pulses_and_discard_receipt_without_title(self):
         self.m.identity.remember(board(HAND[:11] + ("8s", "8s")))
         self.setup_pon()

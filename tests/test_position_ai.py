@@ -139,6 +139,7 @@ class Calls(TestCase):
         self.assertEqual(buttons._read(region, calls=True), "chi")
         self.assertEqual(buttons._read(region), "other")
 
+    # 把选择鸣牌和确认副露分开验证，缺少来源证据时不能提前提交本地记录。
     def test_chi_commit_and_skip_unconfirmed(self):
         t = Tactics(ai.EXPERT)
         s = Mock(turn=None, zero=0, riichi_active=False)

@@ -36,6 +36,7 @@ def _calculate(policy, kind, cached, deep, bright, until, options):
     return cached, policy.choose(cached, bright, deep=deep)
 
 
+# 槽位由计算线程释放。前台停止等待后，旧计算可能还在运行，此时新请求会直接得到 busy。
 def _worker(reply, policy, kind, cached, deep, bright, until, options):
     try:
         try:
@@ -80,6 +81,7 @@ def evaluate(policy, kind, until, *, cached=None, deep=False, bright=None, optio
     return result
 
 
+# 在牌形比较之前先排除禁打、未识别和不在亮牌集合中的位置，空集合交由调用方处理。
 def fallback(policy, bright=None, excluded=()):
     """超时后只比较本手牌形，不重开策略搜索。"""
     hand = policy.hand

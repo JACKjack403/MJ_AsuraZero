@@ -40,6 +40,7 @@ REFERENCES = dict(selected=960, round=7320, skip=6240, riichi=6240,
                   chi=2250, pon=2070, kan=8940, win=11360)
 
 
+# 固定视频与取样位置便于多次比较同一现场。单张截图无法还原之前连续确认的状态。
 def extract(video, directory):
     cap = cv2.VideoCapture(str(video))
     try:

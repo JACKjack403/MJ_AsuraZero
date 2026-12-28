@@ -16,6 +16,8 @@ from panel import Panel
 from strategy import SOUL
 
 
+# 同时驱动本地面板和 Electron 验证消息往返。
+# 任务完成和用户接管分别检查，不能只看窗口关闭。
 def main():
     subprocess.run([sys.executable, "-B", "fixtures_trial.py"], cwd=ROOT, check=True)
     root = tk.Tk()

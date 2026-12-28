@@ -41,6 +41,7 @@ def historical(source, manifest):
           f"restored {changed}, originally unknown {already_unknown}")
 
 
+# 这里人为改变样本条件以探测复核边界。统计时与未经处理的历史截图分开解释。
 def boundary(screenshot):
     frame = normalize(load(screenshot))
     xs = layout(frame)

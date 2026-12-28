@@ -153,6 +153,8 @@ def scene(level, interruptions=False, partial=False, urgent=False, *, rematch=Fa
     </script>"""
 
 
+# 离线页面用于隔离输入链路。各档覆盖范围看实际 LEVELS 循环，
+# 识别准确率还要用真实牌桌素材判断。
 def exercise(page, level, capture, interruptions=False, partial=False, urgent=False):
     page.set_content(scene(level, interruptions, partial, urgent))
 

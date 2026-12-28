@@ -146,6 +146,7 @@ class Opponents(TestCase):
             model.conditional(4, flush, seen), model.conditional(13, flush, seen)
         )
 
+    # 未鸣牌的推断依赖弃牌顺序。只比较最后一张截图无法证明某家曾有机会通过。
     @patch("position_ai.dealer", return_value=None)
     def test_cross_player_pass_requires_order_and_next_discard(self, _):
         with TemporaryDirectory() as folder:

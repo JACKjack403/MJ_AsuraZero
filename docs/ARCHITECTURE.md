@@ -4,6 +4,8 @@
 
 ## 对局数据流
 
+从[任务与场次生命周期](READING.md)开始，按需查[识别依据](RECOGNITION.md)、[超时与恢复](PROTECTION.md)和[底层输入](TRANSPORT.md)。
+
 1. [识别](../play_read.py) 读取手牌和鸣牌选项。Offer 保留按钮位置及已读牌面。普通字体由模板和 OCR 读取，繁体书法字另用 [brush_text.py](../brush_text.py) 比较两侧笔画方向。房间类型由 [vision.room_kind](../vision.py) 核验。
 2. [牌局状态](../play_state.py) 管理本局记录、鸣牌证据、回合缓存和房间类型。RoundState 只在确认余牌后提交副露，RoomState 在每个新的 Match 中重新创建。
 3. [策略入口](../play_policy.py) 将牌局状态冻结为快照，交给[决策核心](../decision_core.py)计算出牌下标和鸣牌计划。浑天、混天使用 [strategy.py](../strategy.py) 和 [calls_ai.py](../calls_ai.py) 的算法。魂天通过 [soul_stage4.py](../soul_stage4.py) 接入简化模拟、流局收支与排名判断。大果模式通过 [daguo.py](../daguo.py) 复用魂天的进攻计分。昏天保留原有异步读牌和分组选择。
@@ -70,6 +72,8 @@ Electron 按需启动。原面板与主进程通过两条随机命名的本地�
 ## 修改出牌策略
 
 第三阶段的接口、替换算法和离线复盘方法见[决策核心](DECISION_CORE.md)。
+
+[策略分派与大果专用估值](STRATEGY.md)列出各档实际入口。`decision_core.engine_for` 决定使用哪个算法，`strategy.decide` 在出牌分支内继续分流。只看公共函数的默认实现会漏掉大果的换牌、杠和听口判断。
 
 昏天通过 discard_priority.prepare 提交读牌任务，使用 tiles.discard_order 对候选下标分组。discard_priority.candidates 根据识别、预判、时限和亮牌范围选择坐标，Session.pick_random 从候选坐标中随机选取一个。浑天、混天、魂天和大果模式使用 strategy.decide，只有复读后仍有少量未知牌时才用 tiles.choose_discard 在读清的牌中回退。
 

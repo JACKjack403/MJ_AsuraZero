@@ -147,6 +147,7 @@ def schedule():
             for i in range(start, end+1) if i % 6 == 0}
 
 
+# 裁片的牌名依赖录屏时间段与标注对齐。先核对导出的样本，再用它们训练分类器。
 def audit(data, output):
     labels = dict(zip(data["sources"].tolist(), data["labels"].tolist(), strict=True))
     if any(labels.get(source) != name for source, name in OCCLUDED.items()):

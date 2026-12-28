@@ -79,6 +79,7 @@ class Position:
             return 0
         return self.scores[-1] - max(self.scores[:3])
 
+    # 目标舍牌可能刚被鸣走而稳定牌河尚未缩短。只在相关快照内处理这张末牌，不改写历史事件。
     def without_last(self):
         if not self.last:
             return self
@@ -94,6 +95,7 @@ class Position:
             ),
         )
 
+    # 自家点击记录可能与屏幕牌河重复。按牌种合并并扣掉被鸣走的部分后，才和其他公开区域相加。
     def visible(self, local, shown):
         # 屏幕中的自家牌河、已被鸣走的自家舍牌与本地点击历史有重叠。
         def counts(names):

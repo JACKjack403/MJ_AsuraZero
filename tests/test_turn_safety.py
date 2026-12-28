@@ -59,6 +59,7 @@ class Safety(TestCase):
         self.assertFalse(check.matches(board((), None)))
         self.assertFalse(check.matches(board(HAND[:-1])))
 
+    # 已发出的舍牌仍需回执。亮灯瞬间消失不能清空待确认状态并再发一次。
     def test_web_dark_lamp_does_not_reset_unanswered_discard(self):
         self.w.web_mode = True
         self.s.click_discard(XS, self.pick)

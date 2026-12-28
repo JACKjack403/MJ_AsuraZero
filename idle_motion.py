@@ -53,6 +53,7 @@ def waiting(match, frame, t, detect):
                 or detect(frame, include_pon=True))
 
 
+# 复用主循环的时间和画面推进一段待机轨迹，操作阶段切换时让出输入，不另外启动定时线程。
 def advance(window, match, frame, t, origin, detect, send, *, web):
     if not window.random_mouse or window.urgent or origin is None:
         window.next_idle = None

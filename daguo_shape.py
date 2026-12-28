@@ -52,6 +52,7 @@ def _blocks(suit, stock):
     return blocks, live * .10 + sum(stock[i] for i in gaps - ends) * .04 + .35 * compound
 
 
+# 搭子是否能继续生长取决于剩余牌。仅按相邻数字计数会把已经没有进张的搭子也算进去。
 def structure(base, stock, need):
     groups = [_blocks(base[i:i+9], stock[i:i+9]) for i in (0, 9, 18)]
     pairs = sum(n >= 2 for n in base)
@@ -145,6 +146,7 @@ class Development:
                 best = max(best, (2. if pure else 1.2) / (1 + cost))
         return best
 
+    # 发展潜力参与未听牌候选的相对排序。这里的加分不代表已经成立的役或实际结算点数。
     def value(self, base, red_cut, outs=()):
         table, stock = self.table, self.stock
         pairs = [i for i, n in enumerate(base) if n >= 2]

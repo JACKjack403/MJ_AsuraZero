@@ -41,6 +41,7 @@ def screenshot(path):
     print("12 visible faces matched, incomplete hand rejected")
 
 
+# 历史素材用于核对何时能认定已入桌。不能把画面上出现工具栏单独视为可执行操作。
 def history(folder):
     counts = Counter()
     for run in sorted(folder.glob("run_*")):

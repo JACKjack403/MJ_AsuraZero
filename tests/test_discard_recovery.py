@@ -47,6 +47,7 @@ class Recovery(TestCase):
         self.s.pick = pick
         return self.s.click_discard(XS, pick)
 
+    # 刚跳过提示的残余光效可能盖住目标牌。检查重读时是否沿用旧巡中已经失败的位置。
     def post_skip_glare(self, next_frame, *, budget=2, declined=True):
         self.s.tactics.declined = declined
         self.s.timer.phase = "discard"

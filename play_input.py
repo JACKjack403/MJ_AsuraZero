@@ -51,6 +51,7 @@ class GameInput:
         self.rest()
         return accepted
 
+    # 窗口负责移动和实际按键。verify 使用移动后的画面。回执里保留的裁片只供之后比对余牌。
     def discard(self, plan, on_table, blocked, *, strict=False):
         started = perf_counter()
         checked = None

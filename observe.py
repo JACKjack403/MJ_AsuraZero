@@ -78,6 +78,7 @@ def summary(data, confirmed=None):
         print("疑似误读，同一牌超过四张", "、".join(map(tile_name, data["over_four"])))
 
 
+# 独立观察只采集牌桌公开信息。输出中的观察值可能仍在确认，分析时需与已确认结果区分。
 def live(folder):
     window = Window()
     reader = TableReader()

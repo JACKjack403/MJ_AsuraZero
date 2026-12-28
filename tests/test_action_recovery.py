@@ -273,6 +273,7 @@ class Recovery(TestCase):
         self.s.drop_actions()
         self.assertEqual(self.s.tags, [XS[2]])
 
+    # 断开时可能已经选中零至三张。逐个数量恢复，核对最终提交次数，才能发现重复选牌。
     def test_resume_each_count_in_both_scripts(self):
         for label in ("已選{}張", "已选{}张"):
             for count in (1, 2, 3):

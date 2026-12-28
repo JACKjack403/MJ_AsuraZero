@@ -37,6 +37,7 @@ class SeriesStability(TestCase):
         with patch("main.now", return_value=t), patch("play_input.perf_counter", return_value=t):
             self.s.advance(frame, t, t - .1)
 
+    # 此处只允许收起普通提醒。额外检查没有实际点击，防止把确认余牌当成行动许可。
     def test_electron_lingering_light_only_suppresses_verified_rest_warning(self):
         s = self.s
         self.w.electron = True

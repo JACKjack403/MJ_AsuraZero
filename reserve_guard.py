@@ -89,6 +89,7 @@ class ReserveCheck:
                 and read_hand(adjusted, xs, verify=True) == self.hand)
 
 
+# 进入储备时间时仍要区分可和、可跳过和提示未读全。即使时间紧也要复核按下时的按钮组合。
 def respond(s, frame, opts, t, xs=None):
     """仅由本次提示的临界读数授权。原动作若已发送，禁止对残影反向操作。"""
     if (not s.reserve_due or "skip" not in opts or "win" in opts or s.prompt_win

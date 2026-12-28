@@ -10,6 +10,7 @@ const {Surface}=require('../electron/surface.cjs')
 const {Engine}=require('../electron/engine.cjs')
 Module._load=load
 
+// 挂起截图请求而不立即拒绝，才能模拟等待已返回、底层取图仍占用通道的情况。
 test('两次原生截图及协议兜底都阻塞时，按时退回，不积压请求，不消费旧帧',async()=>{
   const answers=[],replies=[]
   const s=Object.create(Surface.prototype)

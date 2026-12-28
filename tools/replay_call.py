@@ -58,6 +58,7 @@ def extract(path):
         cap.release()
 
 
+# 复现一次鸣牌及后续舍牌的画面顺序。用录制帧应答复核请求，不向真实窗口发送操作。
 def replay(frames, recorded):
     with TemporaryDirectory() as tmp, patch("main.OUT", Path(tmp)):
         w = Mock(web_mode=True, random_mouse=False)

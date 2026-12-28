@@ -34,6 +34,7 @@ function scene(){
   return {s,r,engine,send,replies,inputs,events,frame}
 }
 
+// 人为延迟页面重绘，分别检查刷新能否恢复、旧画面能否被拒绝以及输入有没有重复发送。
 test('退场等对手时移动后绘制超时，撤销旧帧，下一次成功只交新图',async()=>{
   const {s,send,replies,inputs,r,events}=scene()
   s.moved=true

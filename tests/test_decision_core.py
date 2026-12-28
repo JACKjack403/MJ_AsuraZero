@@ -139,6 +139,7 @@ class Decisions(TestCase):
 
 
 class Records(TestCase):
+    # 日志回放既要还原桌面状态，又要还原选择，避免只碰巧选中同一张牌。
     def test_json_reconstructs_state_and_selection(self):
         rival = Rival("left", ("5z",), groups=(("4s", "0s", "6s"),), passed=(7,))
         p = Position((rival,), last=("left", "5z", 1.0), count=0)

@@ -53,6 +53,7 @@ class DiscardRecovery:
         self.deadline = (t if verified_at is None else verified_at) + 1.1
         return True
 
+    # 失败按本巡计划累计。一次读不清与连续被拒的处理不同，不能每次复读都重置期限。
     def failed(self, plan, t, urgent, *, unread=True):
         # 按下前回合灯、牌桌标识或整手失败也占用移动次数，但不据此换牌。
         self.rejections += 1
@@ -67,6 +68,7 @@ class DiscardRecovery:
         if urgent or self.misses[i] >= 2:
             self.excluded.add(i)
 
+    # 原位置不可用时只在已核验的备选中换位。改选后的牌还要重新经过出牌复核。
     def alternate(self, plan, tactics, original, bright=None):
         """仅排除本巡失败的位置。保留红五、食替和立直限制。"""
         if not self.misses:

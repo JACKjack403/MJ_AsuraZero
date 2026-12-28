@@ -81,6 +81,7 @@ def _freeze(value):
     return value
 
 
+# JSON 会把元组保存为列表。复盘前要还原决策快照中的集合和嵌套类型，避免比较或缓存键失效。
 def restore(entry):
     if entry["schema"] != 1:
         raise ValueError("未知决策记录版本")
@@ -97,6 +98,7 @@ def restore(entry):
     return Request(**request)
 
 
+# 只重算已记录的策略请求。这里没有屏幕、鼠标或按下前的复核信息，不能据此判断操作是否成功。
 def replay(entry, engine=None):
     request = restore(entry)
     if engine is None:

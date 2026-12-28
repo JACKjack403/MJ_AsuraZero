@@ -128,6 +128,7 @@ class LastReserve(TestCase):
             self.tick(s, i, UNKNOWN)
         self.assertFalse(self.pressed)
 
+    # 立直一旦进入选牌阶段，只允许当前亮牌。储备时间保护不能把这个阶段当作可跳过提示。
     def test_riichi_first_then_only_legal_bright_tile_and_no_reverse_skip(self):
         s = self.session()
         self.warm(s, own=True)

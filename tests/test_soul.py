@@ -157,6 +157,7 @@ class Planning(TestCase):
         self.assertFalse(declared.forecast.upgrades)
         self.assertGreater(silent.forecast.tsumo5, declared.forecast.tsumo5)
 
+    # 将多步推进与直接和牌分开核算，防止同一条路径被重复累计。
     def test_probability_and_multistep(self):
         ready, win = soul.distribution([6], 122)
         self.assertAlmostEqual(ready, 1)

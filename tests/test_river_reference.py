@@ -68,6 +68,7 @@ class RiverReference(TestCase):
                 self.assertEqual("".join(t.name for t in row), expected)
                 self.assertFalse(any(t.sideways for t in row))
 
+    # 光斑会抹掉筒子上的圆点。分歧时允许未知，不能因此确认另一张牌。
     @skipUnless((OUT / "client_replay" / "11395.png").is_file(), "未安装客户端录像帧")
     def test_glare_may_hide_pips_but_cannot_change_the_tile(self):
         # 11355 至 11395 原图逐家核对，期间一直是同一和牌提示。

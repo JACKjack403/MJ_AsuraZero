@@ -106,6 +106,7 @@ def _text_check(frame, fallback):
     return Check((x, y) if active else None, f"text {detail}", True)
 
 
+# Check 同时保存位置和未通过的原因。排查卡在匹配询问时，可先看哪个局部模板没有通过。
 def inspect(frame):
     """先核验前景。已认出续局标题时，禁止回退到被遮住的结算按钮。"""
     for key, minimum in (("title", 0.82), ("mode", 0.83), ("east", 0.82), ("question", 0.8)):

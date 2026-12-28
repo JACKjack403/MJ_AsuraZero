@@ -97,6 +97,7 @@ class MeldTiming(TestCase):
         local.observe(4.6, 23.6, Countdown())
         self.assertEqual(local.seconds(23.6), 0)
 
+    # 杠的按钮回执早于实际补张。把两者分开才能检查出牌时限是否提前启动。
     def test_kan_must_verify_new_draw_before_restarting_clock(self):
         for kind in ("kan", "ankan", "kakan"):
             with self.subTest(kind=kind):

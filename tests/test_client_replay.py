@@ -88,6 +88,7 @@ class ClientReplay(TestCase):
             self.assertEqual(len(rows[seat]), count)
             self.assertEqual(rows[seat][-1].name, tile)
 
+    # 灯光脉冲与牌面遮挡叠在一起时，必须保留已发送记录，等待可核实的余牌。
     def test_confirm_after_lamp_pulse_and_briefly_obscured_tile(self):
         for start, x, tile, sequence in (
             (1320, 627, "2z", (1334, 1338, 1346, 1374, 1380)),

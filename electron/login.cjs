@@ -4,6 +4,7 @@
 function setupLogin({game,ipcMain,entry,send,available}){
   const wc=game.webContents
   let phase='idle',timer,reply,navigated=false,loaded=false
+  // 完成、取消或超时都要收回本次预填状态，防止迟到的页面消息作用于下一次登录。
   function finish(ok=false){
     if(phase==='done')return
     const waiting=phase!=='idle'

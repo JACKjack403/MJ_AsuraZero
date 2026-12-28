@@ -9,6 +9,7 @@ import win32gui as gui
 import win32process
 
 
+# 进程、类名和标题用于限定本次任务的预览窗口，不能把其他 Chromium 窗口的绘图层当成目标。
 def sample(hwnd, owner, gpu):
     if (win32process.GetWindowThreadProcessId(hwnd)[1] != owner
             or gui.GetClassName(hwnd) != "Chrome_WidgetWin_1"

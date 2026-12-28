@@ -99,6 +99,7 @@ def _ready_rank(base, cut, need, shown, honors, table, left, past):
     return playable, width
 
 
+# 只比较已知可选下标。手牌不完整时不能把缺失位置当作某张有效牌参与精确向听计算。
 def fallback_index(hand, known, dora, *, shown=(), river=(), position=None, preferred=None,
                    melds=(), level=None):
     """只在调用方经食替、亮牌、位置复核等限制后给出的下标里选。没有候选返回 None。"""
@@ -157,6 +158,7 @@ def fallback_index(hand, known, dora, *, shown=(), river=(), position=None, pref
     return max(choices, key=key)
 
 
+# 保听是对原备选位置的二次约束。可选集合由上游排除禁打、灰牌和本巡已失败的位置。
 def protect_tenpai(hand, allowed, preferred, *, shown=(), river=(), position=None, melds=(), level=None):
     """正常策略只拦截拆听或越界的推荐。没有合法听牌机会时不改写主动防守。"""
     return fallback_index(hand, allowed, position.dora if position else (),

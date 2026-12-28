@@ -29,6 +29,7 @@ class StrategyTests(unittest.TestCase):
         hand = "1m 1m 2m 2m 3p 3p 4p 4p 5p 5p 6s 6s 7z 1z".split()
         self.assertEqual(tiles.riichi_discards(hand), [12, 13])
 
+    # 赤五的打点单独处理，但同牌种的四张上限与普通五共享。
     def test_red_fives_share_the_four_tile_limit(self):
         draws = tiles.possible_draws(("0m", "5m", "5m", "5m"))
         self.assertIn("1m", draws)

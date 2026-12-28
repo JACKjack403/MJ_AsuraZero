@@ -24,6 +24,7 @@ def _append(file, entry):
         pass
 
 
+# 诊断文件保留异常类型和定位所需的栈信息。第三方异常可能含路径或网页内容，不能直接序列化异常对象。
 def _failure(exc):
     detail = {"exception": type(exc).__name__}
     if isinstance(exc, Halt):
@@ -68,6 +69,7 @@ def submit_job(folder, component, pool, function, *args):
         raise
 
 
+# 任务日志覆盖等待、对局和收尾。具体一次出牌的证据在该场目录中，不能只凭任务退出原因推断失败步骤。
 @contextmanager
 def task_log(folder, games, level, mode, stop):
     start = perf_counter()

@@ -55,6 +55,7 @@ class Delayed(Current):
 
 
 class BoundedDecisions(TestCase):
+    # 故意保留一个仍在运行的旧任务。前台超时并不意味着工作槽已释放。
     def test_late_result_is_not_adopted_and_busy_worker_never_queues(self):
         strategy_job = Delayed("discard")
         record = Mock()

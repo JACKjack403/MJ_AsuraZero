@@ -33,6 +33,7 @@ class AlertTests(unittest.TestCase):
         self.play = sound.start()
         self.addCleanup(sound.stop)
 
+    # 同一异常只提醒一次，恢复后应允许下一次独立事件再次提醒。
     def test_attention_deduplicates_and_clears_when_recovered(self):
         ui = self.ui
         ui._handle("attention", "请检查牌桌")

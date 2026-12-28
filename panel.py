@@ -59,6 +59,7 @@ def _sound():
             pass  # 没有可用的音频设备时仍保留弹窗。
 
 
+# 后台任务通过队列回报状态。窗口控件由面板线程更新，避免工作线程在关闭窗口时继续访问控件。
 def _worker(games, record, stop, events, random_mouse, level, web=None, *, show_pointer=False):
 
     def emit(kind, value):
@@ -838,6 +839,8 @@ class Panel:
         if self.electron:
             self.electron.send("preview", enabled=self.preview_board.get())
 
+    # 事件同时携带连接对象。重新打开 Electron 后，
+    # 旧连接的完成或断开消息不能覆盖新任务的状态。
     def _electron_event(self, client, kind, value):
         if client is not self.electron:
             return
@@ -887,6 +890,7 @@ class Panel:
         elif kind in ("room", "log", "completed", "status", "latency", "clock", "attention", "recovered"):
             self._handle(kind, value)
 
+    # 同一队列承载任务进度、预览和异常。显示一条提示与任务已经终止是两个不同事件。
     def _handle(self, kind, value):
         if kind == "electron":
             self._electron_event(*value)

@@ -21,6 +21,7 @@ class TestAnomalyFrames(unittest.TestCase):
         self.folder = Path(td.name)
         self.frame = np.arange(48 * 64 * 3, dtype=np.uint8).reshape(48, 64, 3)
 
+    # 人为挂起编码并改写原数组，同时验证入队不等待、忙时不排队和结果不受原图复用影响。
     def test_busy_and_duplicate_do_not_queue_or_wait(self):
         started, release = Event(), Event()
         writer = AnomalyFrames(self.folder)

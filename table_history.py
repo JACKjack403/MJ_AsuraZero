@@ -17,12 +17,14 @@ class TableHistory:
     def interrupt(self):
         self.pending.clear()
 
+    # 候选按区域分别计数。某一家的副露变化不必打断其他家的确认，同一区域中断后则要重新累计。
     def _stable(self, key, value, frames=2):
         previous, n = self.pending.get(key, (None, 0))
         n = n + 1 if value == previous else 1
         self.pending[key] = value, n
         return value is not None and n >= frames
 
+    # 这里利用分数变化推断退场者。立直扣点和和牌得分必须区分，单家减少一千点不足以认定有人和牌。
     def _points(self, scores):
         old = self.confirmed.get("scores")
         if not old:

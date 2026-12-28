@@ -87,6 +87,7 @@ class Routes(TestCase):
             e = search.project(root, 1, False).entry
             self.assertEqual((e.total, e.dead, e.thin), (1, 1 - copies, copies))
 
+    # 改走另一条路线需要足够的剩余巡数和完整比较。锁定或超时都不能采用未完成的结果。
     def test_rebuild_requires_early_unlocked_complete_comparison(self):
         s = self.session()
         t = s.tactics

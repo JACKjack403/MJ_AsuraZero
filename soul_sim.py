@@ -26,6 +26,7 @@ class Path:
     retired: tuple
 
 
+# 从未知牌池构造一种可能的分配。模拟手牌只用于比较候选，绝不能写回观察到的牌河或副露。
 def sample(position, left, stock, wall_size, rng):
     """left 含未现身的送牌，stock 不含它们。退场者的暗手同样占用库存。"""
     by_seat = {r.seat: r for r in position.rivals}
@@ -92,6 +93,7 @@ def simulate(world, deadline):
     return Path(tuple(draws), tuple(discards), tuple(retired))
 
 
+# 只在预算内采样。不同候选复用这些路径，降低随机发牌差异对相对排序的干扰。
 def paths(position, left, stock, wall_size, deadline):
     if not wall_size:
         return ()

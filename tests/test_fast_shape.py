@@ -28,6 +28,7 @@ AFTER = Position((
 
 
 class FastShape(TestCase):
+    # 模拟碰牌后需要马上舍牌，核对快速分支仍保留有实际剩余张数的两面听。
     def test_pon_two_pin_keeps_live_two_sided_tenpai(self):
         args = dict(shown=SHOWN, river=RIVER, position=AFTER)
         with (patch("strategy.decide", side_effect=AssertionError),

@@ -112,6 +112,7 @@ class CallDeadline(TestCase):
         self.assertEqual(limits, [100.35, 100.43, 100.5])
         self.w.click.assert_not_called()
 
+    # 让旧计算跨过提示期限。后续可见的同名按钮不能接收迟到结果，也不能让搜索反复重开。
     def test_stuck_policy_cannot_restart_or_authorize_a_late_call(self):
         self.s.tactics.position = Position((Rival("left", ("6m",)),), last=("left", "6m", 0))
         offer = Offer(tuple(CHI.items()), XS[:-1], HAND[:-1])

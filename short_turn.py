@@ -39,6 +39,7 @@ class ShortTurn:
         limit = current + max(0., self.cutoff-t-max(0., grab))
         self.limit = limit if self.limit is None else min(limit, self.limit)
 
+    # 返回本次前台最多还能等待的秒数。剩余时间不足时缩短等待，不替后台搜索追加预算。
     def seconds(self, current):
         if self.limit is None:
             return .42
@@ -59,6 +60,7 @@ class ShortTurn:
                 return labels
         return hand
 
+    # 改选前先判断能否保持听牌。保听只约束选择，实际点击仍要通过新图复核。
     def protect(self, s, xs, hand, pick):
         """只有魂天首次正常出牌时的完整防守或改良决策可拆听。"""
         state = s.tactics
@@ -93,6 +95,7 @@ class ShortTurn:
         s.log("discard_protected", (hand[preferred], hand[index]))
         return xs[index]
 
+    # 短考救急只处理首次按下前的候选。发出舍牌后的等待和防重复点击由 Session 管理。
     def rescue(self, s, frame, xs, t):
         """同步读最新图，绕过未完成的后台任务。仅选择当前可核实的牌。"""
         if t < self.next_read:

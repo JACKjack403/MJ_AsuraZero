@@ -89,6 +89,7 @@ class HandModel:
         prob = 1 / np.exp(logits-logits.max(axis=1, keepdims=True)).sum(axis=1)
         return [(NAMES[i], float(p)) for i, p in zip(logits.argmax(axis=1), prob)]
 
+    # 批量分类只提供初读候选。保留原裁片，供模板交叉核对、弱光复读和无法确认时返回未知。
     def read(self, pieces, legacy, indicators=()):
         if not pieces or any(not isinstance(p, np.ndarray) or p.shape != (71, 45, 3)
                              or p.dtype != np.uint8 for p in pieces):
@@ -138,6 +139,7 @@ def initial_read(frame, pieces, legacy, indicators=()):
     return recognize(pieces, legacy, indicators)
 
 
+# 模型不可用时沿用原识别器。入口统一处理故障，避免一手牌中的每张裁片反复加载模型。
 def recognize(pieces, legacy, indicators=()):
     model = deployed()
     if model is not None and not model.disabled:

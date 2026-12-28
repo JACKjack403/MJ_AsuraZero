@@ -53,6 +53,7 @@ def frames(manifest):
                    truth=truth, pieces=pieces, frame=a)
 
 
+# 比对不同读取方式时使用同一批裁片。计时结果只代表本机该批输入，不能直接当作整巡响应时间。
 def timed(rows, candidate, repeats):
     old = reader()
     methods = {

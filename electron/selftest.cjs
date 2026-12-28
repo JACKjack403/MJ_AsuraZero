@@ -10,6 +10,7 @@ async function until(test,timeout=12000){
     await wait(10)
   }
 }
+// 使用本地页面核对窗口、任务和接管的联动。这里的成功不代表实际登录后的牌桌识别已通过。
 module.exports=async function({engine,game,wc,ui,show,takeover,returned,activate,begin,monitor}){
   const output=path.join(core,'out','electron')
   fs.mkdirSync(output,{recursive:true})

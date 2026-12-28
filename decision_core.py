@@ -205,6 +205,7 @@ class Engine:
     record: Callable[[Request, Result], None] | None = None
     quick_discard: bool = False
 
+    # 算法只提出动作。引擎处理候选范围、请求证据和算法回退，屏幕上的最终许可仍由执行层复核。
     def resolve(self, request: Request, *, deadline=None) -> Result:
         t = request.table
         start = perf_counter()

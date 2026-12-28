@@ -102,6 +102,7 @@ FRIEND_ROOM = "友人场"
 MATCH_ROOM = "比赛场"
 
 
+# 房间类型供任务展示与流程判断使用。先识别牌桌身份，不能只凭一组通用操作按钮认定房间。
 def room_kind(a):
     """只看玩法标题及其前后缀。缺失、遮挡或三人、南场等其他规则均返回未知。"""
     from end_text import _read
@@ -333,6 +334,7 @@ def exchange_waiting(a):
     return "等待中" in _text(a[354:380, 412:501])
 
 
+# 比对换牌前后的选中数量时，悬停抬起的牌可能还未选中。读数不清不能当作零张。
 def exchange_count(a, *, hover=None):
     zero = score(a, "zero", 425, 357)
     three = score(a, "chosen", 425, 357)

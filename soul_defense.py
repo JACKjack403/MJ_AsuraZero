@@ -284,6 +284,7 @@ class Battle:
                 fold=True,
             )
 
+    # 比较进攻与退守时保留完整计划。后续判断主动拆听需要核实该计划与当前手牌仍然匹配。
     def choose(self, candidates):
         scored = None if self.depth else all(d.forecast is not None for d, _ in candidates)
         rows = [(d, self._evaluate(d, declare)) for d, declare in candidates]

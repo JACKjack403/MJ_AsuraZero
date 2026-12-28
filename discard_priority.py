@@ -116,6 +116,7 @@ def _read(frame, centers, discarded, forecast, previous=(), folder=None):
         return Choices(fallback, hand=hand)
 
 
+# 昏天把读牌放到后台，结果属于提交时的牌位。当前帧变化后仍须检查能否沿用。
 def prepare(frame, xs, discarded=frozenset(), forecast=None, *, retry_of=None, folder=None):
     centers = tuple(xs)
     prior = _readout(retry_of, centers)
@@ -163,6 +164,7 @@ def clearer_plan(plan, retry, xs):
     return plan
 
 
+# 预判依据出牌后应留下的牌，实际手牌与预期不符时要回到当前画面读牌。
 def after_discard(plan, xs, pick, discarded, *, folder=None):
     """核实余牌后投递下一巡任务。未识别的留牌不参与预判。"""
     choices = _readout(plan, xs)
@@ -184,6 +186,7 @@ def after_discard(plan, xs, pick, discarded, *, folder=None):
     return (discarded, Forecast(base, discarded, stop, job))
 
 
+# 这里把手牌下标还原为可点坐标。立直后的亮牌集合比整手范围更小。
 def candidates(plan, xs, *, allow_strategy=True, bright=None):
     visible = xs if bright is None else bright
     choices = _readout(plan, xs)

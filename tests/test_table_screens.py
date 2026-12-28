@@ -98,6 +98,7 @@ class TableScreens(TestCase):
                 self.assertEqual(*results, path.name)
         self.assertLess(totals[0], totals[1] // 2)
 
+    # 相同牌名可能连续出现。判断是否漏过鸣牌需要结合舍牌位置和发生顺序。
     @skipUnless((OUT / "failure-1435").is_dir(), "本机未安装网页碰牌失败截图")
     @patch("main.reserve_active", return_value=False)
     def test_repeated_seven_and_missed_pon(self, _normal_time):

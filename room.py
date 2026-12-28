@@ -38,6 +38,7 @@ def settings(a):
     return score(a, "create_title", 78, 25) > 0.74 and score(a, "make", 428, 477) > 0.78
 
 
+# 这是客户端房间测试辅助入口，会操作实际界面。日常面板从已进入的牌桌开始等待。
 def create(w):
     """允许从大厅、友人场菜单、房间设置或现有房间开始。"""
     a = w.frame()

@@ -101,6 +101,7 @@ class Discard:
     def matches(self, frame, *, strict=False):
         return self.mismatch(frame, strict=strict) is None
 
+    # 先排除回合变化、按钮抢占和未知目标，再尝试各个悬停高度。几何对齐只能处理抬牌，不能消除牌名冲突。
     def mismatch(self, frame, detail=None, *, strict=False):
         if (not readable(self.hand, len(self.xs), unknown=2) or self.tile == "?"
                 or not vision.own(frame) or vision.exchange(frame)):
@@ -188,6 +189,7 @@ class Discard:
             return False
         return self.remaining_matches(frame, remember=remember)
 
+    # 按下后核对实际余牌。移除一张牌后其右侧位置会重排，不能继续把旧下标视为同一张牌。
     def remaining_matches(self, frame, *, remember=None):
         """余牌相符可延后提醒。记账还需通过 confirmed 的回合灯检查。"""
         xs = layout(frame, packed=(len(self.hand) - 1,))

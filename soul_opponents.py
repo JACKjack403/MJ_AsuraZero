@@ -163,6 +163,7 @@ class Risk:
     by_seat: tuple
 
 
+# 每家风险依赖各自牌河与立直状态。汇总时保留分家结果，便于复盘哪一家影响了选择。
 def risk(tile, rivals, seen, position, red=False):
     rows = []
     premium = position.dora.count(tile) + int(red)

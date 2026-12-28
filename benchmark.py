@@ -9,6 +9,7 @@ import strategy
 import tiles
 
 
+# 离线计时衡量固定输入下的决策计算，截图、动画等待和鼠标操作需要用实战记录另行核对。
 def decisions():
     rng = Random(42)
     hands = []

@@ -146,6 +146,7 @@ def evaluate(match, position, at, frame, fresh, *, initial=None):
     return outcome
 
 
+# 从存图重建牌桌会受到截图间隔影响。比较结果时要区分重建的快照和实战记录的快照。
 def rebuild_positions(frames, events):
     """连续重读原图，保留提示时的后台快照。只在临时目录写入新牌河。"""
     windows = list(intervals(events))

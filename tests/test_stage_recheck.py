@@ -221,6 +221,7 @@ class StageRecheck(TestCase):
         self.mouse.down.assert_called_once_with(button="left", stage="reward")
         self.mouse.up.assert_called_once()
 
+    # 奖励动画局部变化可以接受，但横幅身份变化时旧的点击目标必须失效。
     def test_slow_reward_read_allows_animation_only_on_same_clear_banner(self):
         self.m.ended = True
         a = np.full((562, 918, 3), 45, np.uint8)

@@ -29,6 +29,7 @@ def face(code):
     return cv2.resize(src[6:70], (24, 32), interpolation=cv2.INTER_AREA)
 
 
+# 构造条带时用横牌位置和叠牌模拟占宽，后续副露的起点取决于前一组的方向。
 def strip(*groups):
     out = np.zeros((52, 424, 3), np.uint8)
     x = 0

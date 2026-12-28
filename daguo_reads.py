@@ -3,6 +3,7 @@
 import tiles
 
 
+# 同色副露和牌河共同提供倾向证据。权重只用于估计某门牌的可得性，不从实牌库存直接扣张。
 def _suits(rival):
     river = [tiles._IDS[x] // 9 for x in rival.river if x in tiles._IDS]
     groups = [tiles._IDS[x] // 9 for g in rival.groups for x in g if x in tiles._IDS]

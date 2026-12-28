@@ -87,6 +87,7 @@ class Flow:
         self.turns = max(path.count(3) for path in self.windows)
         self.throws = sum(len(path) - path.count(3) for path in self.windows) / len(self.windows)
 
+    # 推演摸牌后还剩的行动机会。分支应从同一个原始巡序出发，否则后比较的候选会少算机会。
     def after_draw(self, *, same_window=False):
         # 放弃鸣牌等到下巡立直，或模拟一次进听后，不再享有此前的荣和和摸牌机会。
         def rest(path):
@@ -99,6 +100,7 @@ class Flow:
         later._prepare(tuple(rest(path) for path in self.windows) if same_window else None)
         return later
 
+    # 根据剩余行动窗口分开累计自摸和荣和收入，避免把同一条路径上已经和牌的机会再次计入。
     def income(self, outs, draw, draw_points, total):
         """逐家计算荣和及自摸，最后不满一圈仍可荣和。每条路径只收取首次和牌。"""
         gain = finish = reach = 0.

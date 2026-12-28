@@ -122,6 +122,7 @@ class Countdown:
         if transition or (gold and self.last is None):
             self.in_reserve = True
         self.last = value
+        # 同一阶段只收紧截止时刻，避免动画重读同一秒数时不断延长可用时间。
         self.deadline = min(t + value.seconds, self.deadline or float("inf"))
         return value
 

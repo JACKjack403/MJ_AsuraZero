@@ -30,6 +30,7 @@ function monitor(enabled){
   if(enabled&&engine.run)ui.showInactive()
   else{ui.hide();send('clear')}
 }
+// 控制面板与主进程通过命令和事件两条管道通信。任意一端失联后都不能继续依赖原面板接管。
 function connect(){
   const filename=process.env.ASURAZERO_PIPE
   if(!filename)throw Error('请从修罗助手面板打开 Electron')
@@ -113,6 +114,7 @@ function returned(reason,problem,r){
     })
   }else if(!offline&&!detached)engine.prepare()
 }
+// 接管会使旧任务失效。异步返回的准备结果不能在用户取回窗口后再次隐藏它。
 function takeover(){
   login?.finish()
   epoch++

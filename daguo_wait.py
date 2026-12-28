@@ -144,6 +144,7 @@ class WaitModel:
         extra += .60 / rounds * (_base_points(han + 1, fu) - points)
         return min(8000 - points, extra) / points
 
+    # 先逐个听口区分可摸枚数和可荣和机会，再按巡序聚合。两者共享同一牌池，不能直接相加当作剩余张数。
     def evaluate(self, base, live, stock, past, details, declare):
         total = max(1, sum(stock))
         wins = {tiles._IDS[w[0]] for w in details if w[3] or (w[2] and w[4])}
@@ -306,6 +307,7 @@ class AttackSearch(Search):
         self.cache[key] = best
         return best
 
+    # 比较基准必须固定在同一摸牌之前，否则每次减少一张未知牌都会看起来像听口改善。
     def silent(self, state, original, battle=None):
         """保听换牌。即使枚数相同或略少，也比较荣和难度和实际增值。"""
         baseline = self.future.quote(state, original)

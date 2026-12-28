@@ -165,6 +165,7 @@ class Window:
         if self.u.GetAsyncKeyState(123) & 32769 or self.u.GetAsyncKeyState(27) & 32769:
             raise ManualStop("收到 F12 或 Esc，已停止")
 
+    # 桌面输入会影响真实光标。窗口归属、位置或焦点变化时，之前从截图取得的坐标可能已经失效。
     def check(self):
         self.check_cancel()
         if not self.focused():
@@ -250,6 +251,7 @@ class Window:
 
         idle_motion.advance(self, match, frame, t, self.idle_origin, buttons, send, web=False)
 
+    # 移动会改变客户端悬停状态。真正按下前需使用移动后的画面复核，失败时不能沿用旧目标。
     def click(self, x, y, right=False, discard=False, *, notice=None, verify=None):
         u = self.u
         target = (x, y)

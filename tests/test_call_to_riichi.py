@@ -78,6 +78,8 @@ class CallToRiichi(TestCase):
                     journal.obscured.add("self")
                 s.tactics.feed.publish(journal, self.call, reader, dt)
 
+    # 本例只给两帧纠正且没有完整桌面，不能提前解除保护。
+    # 完整恢复条件另见 test_count_recovery。
     def test_fifth_tile_skips_only_calls_until_next_round(self):
         s = self.session()
         s.index = 1

@@ -112,6 +112,7 @@ def _source(seat, side, n):
     return SEATS[(SEATS.index(seat) + delta) % 4]
 
 
+# 宽度决定下一组的切图起点。横牌会改变占宽，加杠的第四张则叠在横牌上，不能再向后平移一格。
 def _group(img, seat, cloth=None):
     # 三张副露占约 79 像素。明杠与暗杠分别占 103 和 96 像素。
     if img.shape[1] < 103:
@@ -277,6 +278,7 @@ def _read_melds(frame, board, seat, region):
     return result
 
 
+# 只在同一家多组之间检查重复。赤五归并到五，暗杠的两张牌背按已确认的牌种计数。
 def meld_excess(groups):
     if len(groups) < 2:
         return None
@@ -313,6 +315,7 @@ def _check_multiple(frame, board, seat, region, result):
     return result
 
 
+# 对家暗杠曾在三索和四索间跳变。两张明牌各取两个相邻裁切，四次读数一致才有更正依据。
 def _aligned_ankan(strip, start, group):
     # 由两张明牌的白底边缘对齐。上方特意多取了几个像素，避免截断牌头。
     patch = strip[:, start:start + 96]
@@ -482,6 +485,7 @@ class TableReader(river.Reader):
         self.effects = Effects()
         self.rechecking = True
 
+    # 缓存仅省去图像分类。即使复用同一结果，后续仍按实际观察帧更新时间和区域确认状态。
     def _cached(self, name, image, func, threshold=1.1):
         old = self.memo.get(name)
         if old is not None:

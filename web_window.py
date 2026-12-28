@@ -97,6 +97,7 @@ def discard_gate(match, frame, target, right):
     return None
 
 
+# 网页输入按动作类型检查允许区域和当前牌桌。鼠标坐标落在游戏视口内只能证明没有越界。
 def allowed(match, frame, target, discard=False, right=False, *, verify=None):
     """移动后在新帧确认目标。大厅、断线页和无法辨认的遮罩默认无操作。"""
     if discard:
@@ -373,6 +374,7 @@ class WebWindow:
                 return frame, reason
         return frame, _DARK_LAMP
 
+    # 移动、重新取图、复核和按键是分开的步骤。坐标变换或目标页面变化后需要放弃原计划。
     def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
         self.stale_stage = None
         target = (int(x), int(y))

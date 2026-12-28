@@ -36,6 +36,7 @@ class Tactics(RoundState):
                 and d.plan.waits_scored and self.search_deadline is not None):
             self._riichi_retry = turn, self.xs, self._soul_cache[0]
 
+    # 大果模式的补算针对立直按下前撤销后补录的舍牌。复用旧巡需要验证仍是同一手牌和同一提示。
     def _retry_after_river_update(self, s, opts):
         # None 表示本巡尚未取消，空元组表示机会已用完。
         retry, self._riichi_retry = self._riichi_retry, ()
@@ -100,6 +101,7 @@ class Tactics(RoundState):
         if self.level in strategy.CALL_LEVELS and isinstance(error, tuple) and error[0] == number:
             return error
 
+    # 牌数保护只暂停鸣牌。用同一条异常记录配对解除信号，避免旧帧解开其他来源的禁鸣。
     def refresh(self, s, t):
         if self.feed is not None:
             elapsed = t - s.zero
@@ -260,6 +262,7 @@ class Tactics(RoundState):
             s.log("call_pending", reason)
             self.prompt.issue = reason
 
+    # 识别提示、匹配来源舍牌、制订鸣牌计划、按下前复核依次进行。来源未确认时应保留等待状态。
     def _respond_call(self, s, frame, t, opts, *, until=None):
         rows = None
 
@@ -395,6 +398,7 @@ class Tactics(RoundState):
                 labels = _merge_reads(labels, second)
         return labels
 
+    # 选择组合时可能有同名牌或赤五。用实际剩余手牌验证组合，再提交本地副露。
     def _confirm_rest(self, frame, xs, call):
         # 两帧只互补缺字。不能用计划里的牌替换识别结果，也不能跨鸣牌、跨位置拼接。
         fresh = self._meld_hand(frame, xs)
@@ -598,6 +602,7 @@ class Tactics(RoundState):
         seconds = getattr(s, "decision_seconds", None)
         return perf_counter() + seconds if isinstance(seconds, float) else None
 
+    # 调用者提供本次操作的截止时刻。工作线程忙和结果迟到都不能成为延长本巡的理由。
     def _bounded(self, s, kind, until, *, deep=False, bright=None, retry=False):
         if self.search_deadline is None:
             # reset_turn 会清掉 search_deadline。同巡 clear_read 不得重开耗时搜索。

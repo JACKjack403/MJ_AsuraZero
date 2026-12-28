@@ -124,6 +124,7 @@ class CallPlans(TestCase):
         self.assertEqual(restore(entry), req)
         self.assertEqual(selection(replay(entry).action), selection(result.action))
 
+    # 对照鸣牌前后的实际牌位。碰后牌序发生变化，复用下标可能选中另一种牌。
     @skipUnless((RUN / "0363.77_discard.jpg").is_file() and (RUN / "decisions.jsonl").is_file(),
                 "本机未保留 21:17 碰二筒原图与决策日志")
     def test_real_pon_two_pin_replans_six_sou_against_both_original_frames(self):

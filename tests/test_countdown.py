@@ -60,6 +60,7 @@ class TimerTests(TestCase):
                 ocr.return_value = results
                 self.assertIsNone(read(draw_timer(1)))
 
+    # 同一阶段重复读到相同秒数时不能续时。阶段切换后又不能把旧期限带到新提示。
     def test_reading_never_extends_time_and_expires_with_phase(self):
         c = Countdown()
         with patch("countdown.read", side_effect=[

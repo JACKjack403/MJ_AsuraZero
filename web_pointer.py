@@ -96,6 +96,7 @@ class Pointer:
         else:
             event.SetEvent(self.wake)
 
+    # 指示器只负责把后台鼠标位置画给用户看。预览轨迹不参与命中测试，也不会充当输入回执。
     def _run(self):
         # 自己处理窗口消息，浏览器截图或策略计算不会阻塞点击动画。
         C.windll.user32.SetThreadDpiAwarenessContext(C.c_void_p(-4))

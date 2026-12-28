@@ -75,11 +75,13 @@ class RestImage:
             stable.append(piece if not click_effect(piece) and _same_ink(piece, patch) else None)
         return cls(tuple(xs), tuple(labels), patches, tuple(stable))
 
+    # draw 表示当前手牌是否比余牌多出一张。只对齐历史覆盖的前缀，已知牌冲突会使整份参考失效。
     def aligned(self, xs, labels, *, draw):
         return (len(labels) == len(xs) == len(self.xs) + int(draw)
                 and all(abs(x-y) <= 3 for x, y in zip(xs, self.xs))
                 and all(now == "?" or now == old for old, now in zip(self.labels, labels)))
 
+    # 位置一致只是第一道检查，补回未知牌还要当前图像的笔画证据。新摸的一张没有历史参照。
     def restore(self, frame, xs, labels, *, draw=False):
         if not self.aligned(xs, labels, draw=draw) or not 1 <= labels.count("?") <= 2:
             return labels
@@ -131,6 +133,7 @@ def drawn_layout(frame, *, packed=()):
     return frame, normal
 
 
+# 鸣牌提示可能抬高参与组合的手牌。调用方应同时使用返回的图像与坐标，避免在原图上错切牌面。
 def offer_layout(frame):
     """鸣牌提示期间也可能悬停。只恢复一张，不能把悬停右侧的连续几张当作整手。"""
     packed = (13, 10, 7, 4)

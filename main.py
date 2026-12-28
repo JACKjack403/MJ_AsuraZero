@@ -97,6 +97,8 @@ class Session:
                 ["elapsed_s", "event", "info", "capture_ms", "action_s", "upper_s"]
             )
 
+    # 重置本巡选择和计时。排查重复点击时还要看 clear_discard_feedback，
+    # 它管理已发出的动作。
     def reset(self, *, after_meld=False):
         self.recovery = DiscardRecovery()
         self.short_turn = ShortTurn(after_meld=after_meld)
@@ -144,6 +146,7 @@ class Session:
         return bool(self.kan_size or self.tactics and (
             self.tactics.pending_call or self.tactics.pending_pon))
 
+    # 普通摸牌、吃碰后的舍牌和杠后补张各自观察倒计时，不能拿上一个操作阶段的剩余秒数授权等待。
     def observe_discard(self, a, t, *, after_meld=False):
         if after_meld:
             # 余牌或补张已经核实。结束上一个按钮/摸牌阶段，保留新读到的牌和鸣牌计划。
@@ -270,6 +273,7 @@ class Session:
             raise Halt("换牌截图连续 30 秒未能恢复，请检查牌桌")
         return True
 
+    # 换牌选中、提交和收到确认是三个时点。换牌标题暂时消失也可能是客户端正在播放动画。
     def confirm(self):
         if self.exchange_submitted or self.confirm_attempts >= 2 or self.confirm_expired:
             return
@@ -330,6 +334,7 @@ class Session:
             self.log("confirm_unanswered", self.confirm_attempts)
             self.exchange_blocked(None, "换牌确认暂未响应，停止补点并继续核对阶段")
 
+    # 推荐标记只提供初始位置。选中牌会抬高，每一步都要与当前已选数量核对，才能继续选下一张。
     def swap(self, a, t):
         if self.exchange_submitted:
             return
@@ -611,6 +616,7 @@ class Session:
             return False
         return probes < 4 and sends < 2 and now() >= after
 
+    # probes 统计尝试次数，sends 只统计已接受的操作。未通过复核也会消耗一次尝试。
     def prompt_action(self, kind, perform):
         # 同一条提示的文字和位置可短暂变化，单帧缺字不重置次数。和牌独立优先。
         if not self.prompt_available(kind):
@@ -705,6 +711,7 @@ class Session:
             self.emit("log", "出牌暂未确认，已停止补点，继续核对余牌和下一巡")
         return self.discard_expired
 
+    # 这里核实的是客户端是否已经执行上一次舍牌。灯光和动画可能滞后，单凭按钮消失无法确认牌名。
     def discard_feedback(self, a, t, own):
         """按下后只跟踪这一次操作。回合灯暗帧、动画和单次读数都不能重新授权。"""
         plan = self.sent_discard
@@ -840,6 +847,7 @@ class Session:
                     detail["save_error"] = type(exc).__name__
         self.log("discard_probe", dict(x=plan.pick, tile=plan.tile, reason=reason, **detail))
 
+    # pick 来自本巡候选。移动引起的抬牌、位置改变或亮牌变化均可能让原坐标失效。
     def click_discard(self, xs, pick, *, bright=None):
         if self.tactics:
             if self.tactics.call_sent_at is not None and self.turn is None:
@@ -950,6 +958,7 @@ class Session:
             self.tactics.call_sent_at = None
         self.pending_discard = plan
         if self.sent_discard is None:
+            # 保留实际发送的计划，后续按它核对余牌。此刻尚未把目标记为已确认的舍牌。
             self.sent_discard = plan
             self.before_discard = receipt.before
             self.discard_limit = self.clicked + (1.45 if self.urgent else 2.05)
@@ -1051,6 +1060,7 @@ class Session:
         self.log("special_cancelled", kind)
         return False
 
+    # 立直按钮与立直后的选牌是两次操作，后者还要受新画面的亮牌范围限制。
     def declare(self, a, t, opts):
         if self.pending_discard and self.pending_discard.riichi and v.action_ok(a) and not self.riichi_confirmed:
             def verify(frame):
@@ -1172,6 +1182,7 @@ class Session:
         self.open_win_until = self.auto_win_at = self.pick = None
         self.tactics.clear_read()
 
+    # 由外层循环逐帧调用。这里的提前返回通常表示等下一帧，不能在同一张旧图上继续执行后续动作。
     def step(self, a, t, prev):
         self.last_step = t
         # 无布局或按钮不明也会提前返回，先让副露等待到期。门清自摸单独处理。

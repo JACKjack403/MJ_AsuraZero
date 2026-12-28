@@ -25,6 +25,7 @@ class TurnPolicy:
     def river(self):
         return self.table.river
 
+    # 从可变的回合状态取出决策所需的值。计算线程只读本次快照，不能随下一帧更新手牌。
     @classmethod
     def capture(cls, state, *, hand=None, position=None):
         table = Table(
@@ -48,6 +49,7 @@ class TurnPolicy:
             Request(self.table, "exchange", recommended=tuple(recommended))
         ).action.picks
 
+    # 返回值第一项表示证据是否足够。等待复核和已决定不鸣牌都可能没有鸣牌计划。
     def response(self, options):
         request = Request(self.table, "response", options=tuple(sorted(options)))
         action = self.engine.resolve(request).action
@@ -73,6 +75,7 @@ class TurnPolicy:
         request = Request(self.table, "discard", allowed=indices, locked=locked, deep=deep)
         return self.engine.resolve(request, deadline=self.deadline).action.decision
 
+    # 亮牌集合按当前手牌下标给出。缓存中的切牌若不再可选，需要在受限集合内重新选择。
     def choose(self, cached, bright, *, deep):
         allowed = (
             self.table.allowed(bright)

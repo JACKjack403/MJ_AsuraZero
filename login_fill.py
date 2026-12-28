@@ -97,6 +97,7 @@ _FILL = """([url, secret, text]) => {
 }"""
 
 
+# 等待登录页期间用户可能切换表单或开始手动输入。填写前重新核对页面，账号内容不能进入诊断日志。
 def autofill(page, account, cancel, capture, timeout=75):
     """只在新开的、尺寸及地址均未变化的单页窗口尝试一次。"""
     def safe():

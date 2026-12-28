@@ -233,6 +233,7 @@ def _progress_ok(frame):
     return targets[0] if len(targets) == 1 else None
 
 
+# 前景弹窗有独立的查找边界。只在边界内读按钮，防止把下层结算页仍露出的确认按钮当成目标。
 def dialog_button(frame, bounds, *, rematch_only=False):
     (x, y, w, h) = bounds
     top = y + h // 2
@@ -473,6 +474,7 @@ def same_reward_banner(before, latest, target):
     return _same_reward_items(before, latest, top, bottom)
 
 
+# 奖励页需要多处证据同时匹配。亮度变化会影响标题和物品区域，单个高亮按钮不足以授权点击。
 def reward(frame, *, electron_result=False, diagnose=None):
     """仅对居中的中文获得通知或明确的轻触提示返回一个空白落点。"""
     top = _reward_border(frame, 180)
@@ -639,6 +641,7 @@ class ResultCheck:
     def __call__(self, frame):
         return self.verify(frame, self.read(frame))
 
+    # 点击前对照最新页面，区分仍是原结算目标和同位置已经换成下一层弹窗。
     def unchanged(self, latest):
         """整页识字后再取一帧。只核对同次结算动作，不为新帧缓存旧字。"""
         if self.frame is None or not self.result or latest.shape != self.frame.shape:

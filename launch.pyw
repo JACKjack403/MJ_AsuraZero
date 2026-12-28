@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import traceback
 
+# 从快捷方式启动时工作目录可能不在仓库中。先定位项目，再加载面板与相对路径资源。
 base = Path(__file__).resolve().parent
 os.chdir(base)
 os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"

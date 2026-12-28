@@ -94,6 +94,7 @@ def augment(x, y, force_light=False):
     return x.contiguous(memory_format=torch.channels_last), y
 
 
+# 推理端按一手中实际可切出的数量组批。导出时要保留批次维度的灵活性。
 def export(net, path):
     # 固定网络只需标准算子。显式声明 opset 和 IR，兼容项目锁定的 ORT。
     tensors, nodes = [], []

@@ -23,6 +23,7 @@ def dealer(frame, b):
     return found[0] if len(found) == 1 else None
 
 
+# 输入是后台已确认的区域记录。被鸣走的舍牌同时带有来源信息，后续合并本地出牌记录时需要去重。
 def snapshot(journal, button, last):
     extra = journal.table.confirmed
     melds = extra.get("melds", {})
@@ -166,6 +167,7 @@ class Feed:
         self._clean = None
         self.count_recovered = None
 
+    # 解除保护的证据比维持上一份出牌参考更严格。暗杠的外侧牌背允许未知，内侧两张必须可读。
     @staticmethod
     def _verified_counts(journal, rows):
         # 已确认的旧快照仍可用于出牌，但不能单独解除保护。
@@ -191,6 +193,7 @@ class Feed:
             for seat in SEATS
         )
 
+    # 只有同一份完整桌面持续出现才可解除对应异常。仍有新舍牌、牌组变化或停帧时重新累计。
     def _recover_count(self, journal, rows, visible, elapsed):
         if (elapsed <= self.valid_after or self.latest[2] is None
                 or not visible[IDS[self.count_error[1]]]
@@ -227,6 +230,8 @@ class Feed:
             self.count_recovered = None
             self.count_error = number, tile, count
 
+    # 先判断当前帧是否可用，再更新候选舍牌。
+    # latest 的时间戳供前台拒绝过期快照，不能用读取时间代替。
     def publish(self, journal, frame, reader, elapsed):
         number = journal.round
         if not self.latest or self.latest[0] != number:

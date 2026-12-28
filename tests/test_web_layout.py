@@ -43,6 +43,7 @@ class WebLayout(TestCase):
             self.assertFalse(vision.toolbar(a))
             self.assertFalse(vision.controls(a))
 
+    # 同时核对手牌、灯位和反向映射，防止画面看起来正常而点击坐标偏移。
     def test_scale_hand_lamps_and_inverse_mapping(self):
         layout = TableLayout()
         for k in (.98, 1.02, 1.05, 1.077, 1.):

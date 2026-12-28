@@ -67,6 +67,7 @@ class PreviewSurface(TestCase):
         surface.align(UI, OWNER, GPU)
         self.gui.SetWindowPos.assert_not_called()
 
+    # 即使窗口标题相同，也要检查所属进程、直属关系和候选唯一性。
     def test_only_unique_direct_child_of_matching_preview(self):
         gui = self.gui
         surface.align(UI, OWNER + 1, GPU)

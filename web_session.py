@@ -167,6 +167,7 @@ class Browser:
             and process_id(self.hwnd) == self.pid
         )
 
+    # 任务期间限制专用窗口的外部输入，退出路径也要恢复控制。此处的窗口检查独立于牌桌识别。
     @contextmanager
     def protect_input(self):
         """仅禁用已绑定的专用 Chrome 原生窗口。页面输入继续走 Playwright。"""
@@ -233,6 +234,7 @@ class WebWorker:
     def _state(self, state, message):
         self.events.put(("web", (state, message)))
 
+    # 浏览器对象由单个工作线程管理。面板只提交连接任务，后续对局沿用同一个线程中的会话。
     def connect(self, account=None):
         self.skip_fill.clear()
 

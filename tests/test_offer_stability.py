@@ -128,6 +128,7 @@ class RecordedOffer(TestCase):
         self.assertTrue(self.s.prompt_win)
         self.assertEqual(self.s.prompt_probes["skip"][:2], (1, 0))
 
+    # 历史余牌可帮助辨认瞬间反光。真正按下前仍要用新图独立核对。
     def test_remaining_hand_recovers_flash_but_cannot_authorize_the_press(self):
         before = load(RUN / "0076.59_discard.jpg")
         xs = tuple(layout(before))

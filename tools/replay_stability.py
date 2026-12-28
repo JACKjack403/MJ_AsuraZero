@@ -170,6 +170,7 @@ def frames(path):
         cap.release()
 
 
+# 按录像顺序推进识别状态，沿用录像中的实际操作。这个流程不评判当时选择哪张牌更优。
 def replay(path):
     turns = [Turn(*row) for row in TURNS]
     identity = TableIdentity()

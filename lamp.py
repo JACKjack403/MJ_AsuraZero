@@ -26,6 +26,7 @@ def _coverage(mask):
     return (mask[10:-10, 3:10].sum(axis=1) >= 3).mean()
 
 
+# 弱灯用于延续已有提示中的同一座位，不能单凭微弱颜色变化认定来自另一家的新舍牌。
 def same_pulse(frame, seat) -> bool:
     """调用方须已在本提示看见该座位的唯一强灯。余光不能推断新座位或单独授权点击。"""
     if (seat not in ("left", "top", "right") or not isinstance(frame, np.ndarray)

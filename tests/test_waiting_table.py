@@ -33,6 +33,7 @@ class WaitingTable(TestCase):
         with patch("series.perf_counter", now), patch("main.now", now):
             self.m._run_game(position, 10, self.stop, Mock())
 
+    # 长等待仍在原匹配时限内。核对恢复后能接上新桌，不重复确认上一桌。
     def test_77_second_stall_recovers_before_180_after_confirm(self):
         # 对应第六场后等待。确认弹窗用去 3 秒，180 秒从确认重新起算。
         def prompt(a, t):

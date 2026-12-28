@@ -55,6 +55,7 @@ class Effects:
         zones = (moving[:, :29], moving[:, 65:], moving[:12, 29:65], moving[37:, 29:65])
         return sum(zone.mean() > .12 for zone in zones) >= 3
 
+    # 区域被特效遮住时暂停该区更新，不能把遮挡造成的空白解释成牌河缩短或副露消失。
     def blocked(self, name, image):
         # 以该分区最后一次无遮挡的画面为基准。相同的桌布颜色无需固定白名单。
         h, w = image.shape[:2]
@@ -88,6 +89,7 @@ class Effects:
         self.clean[name] = current
         return False
 
+    # 建立后续差分用的干净画面。牌面变化需要稳定证据，否则光效可能被误存为长期比较基准。
     def confirm_river(self, seat, row, previous, row_height):
         # 动画可能被读成有牌名的横牌。先让观察器读到本帧，但牌面变化需连续
         # 两次一致才替换遮挡检测的基准，否则动画消失后会一直把桌布判成特效。

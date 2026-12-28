@@ -29,6 +29,7 @@ _RETURN = (
 )
 
 
+# 轨迹只描述如何接近已选目标。实际落点和按键许可由窗口层核对，不能用轨迹终点替代复核。
 def desktop_path(start, end, bounds, rng, *, returning=False, quick=False):
     left, top, width, height = bounds
     dx, dy = end.x - start.x, end.y - start.y
