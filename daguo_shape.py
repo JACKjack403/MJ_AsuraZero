@@ -67,7 +67,8 @@ _RUNS = tuple((i, i+9, i+18) for i in range(7)) + tuple((i, i+3, i+6) for i in (
 
 
 class Development:
-    def __init__(self, hand, table, stock, depth, position, *, early=0., late=0.):
+    def __init__(self, hand, table, stock, depth, position, *, early=0., late=0., value=None):
+        self.pricing = value
         self.early, self.late = early, late
         self.table = table
         self.depth = depth
@@ -78,9 +79,10 @@ class Development:
         self.exposed = tuple(x for _, group in table.melds for x in group)
         self.shown = tiles._parse(self.exposed)[1]
         self.fixed_bonus = sum(self.shown[i] for i in table.dora) + len(red_tiles(self.exposed))
-        visible = (*self.exposed, *position.own, *position.indicators,
-                   *(x for r in position.rivals for row in (r.river, *r.groups) for x in row))
-        self.red_seen = self.red | red_tiles(visible)
+        if value is None:
+            visible = (*self.exposed, *position.own, *position.indicators,
+                       *(x for r in position.rivals for row in (r.river, *r.groups) for x in row))
+            self.red_seen = self.red | red_tiles(visible)
 
     def _sequences(self, base, runs, pairs):
         # 接近成型的顺子役才有价值。副露必须已经组成所需顺子，不能拆开重用。
@@ -143,7 +145,7 @@ class Development:
                 best = max(best, (2. if pure else 1.2) / (1 + cost))
         return best
 
-    def value(self, base, red_cut):
+    def value(self, base, red_cut, outs=()):
         table, stock = self.table, self.stock
         pairs = [i for i, n in enumerate(base) if n >= 2]
         suits = [_links(base[i:i+9], stock[i:i+9]) for i in (0, 9, 18)]
@@ -164,6 +166,13 @@ class Development:
 
         useful = sum(base[i] >= 3 or self.shown[i] >= 3 for i in table.honors)
         bonus = self.fixed_bonus + len(self.red) - red_cut + sum(base[i] for i in table.dora)
+        established = bonus + useful + int(table.closed)
+        if self.pricing:
+            extra, scale = self.pricing.potential(base, outs, established)
+            shape = (shape + extra) * (1 + .18 * self.early - .60 * self.late)
+            return shape + scale * (1 - .78 * self.late) * min(3., ordinary) + .35 * min(4, bonus)
+
+        # 换牌仍按原有的邻接牌估值。
         # 附近的活搭子可接宝牌或以赤五替换普通五。已见尽的宝牌不加分。
         for i in set(table.dora):
             if i < 27 and stock[i] and not base[i]:
@@ -174,7 +183,6 @@ class Development:
                 shape += .07 * stock[i]
 
         # 已接近满贯时优先兑现速度。较远的手役只作候选排序，防止重复奖励已有番数。
-        established = bonus + useful + int(table.closed)
         scale = 1. if established <= 3 else .65 if established == 4 else .38
         # 序盘保留复合形。剩余自摸减少时淡化远期手役，不打折已在手的宝牌。
         shape *= 1 + .18 * self.early - .60 * self.late

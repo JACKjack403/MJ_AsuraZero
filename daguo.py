@@ -6,6 +6,7 @@ import soul_opponents
 import tiles
 from daguo_shape import Development
 from daguo_table import Flow, remaining
+from daguo_value import DiscardValue
 from daguo_wait import WaitModel
 from soul import distribution
 from soul_defense import Battle, Choice, Plan
@@ -22,7 +23,7 @@ class Attack(Battle):
     risks = (soul_opponents.Risk(0., 0., ()),) * 34
 
     def __init__(self, position, hand, positions, scores, left, stock, locked, *,
-                 shown, melds, model, past=(), river=()):
+                 shown, melds, model, past=(), river=(), sent=()):
         self.position = p = position or Position()
         self.hand = hand
         self.ids, self.counts = tiles._parse(hand)
@@ -39,10 +40,11 @@ class Attack(Battle):
         self.seen = tuple(4 - n for n in left)
         self.left = left
         self.past = frozenset(past)
-        self.waits = WaitModel(self.table, self.need, self.flow)
+        value = DiscardValue(self.table, p, stock, hand, river, self.shown, sent)
+        self.waits = WaitModel(self.table, self.need, self.flow, value)
         if self.depth:
             self.development = Development(hand, self.table, stock, self.depth, p,
-                                           early=self.flow.early, late=self.flow.late)
+                                           early=self.flow.early, late=self.flow.late, value=value)
 
     def _large(self, d):
         """按最优进攻路线估算一次和牌点数，不能用含未和概率的五巡收益直接比满贯。"""

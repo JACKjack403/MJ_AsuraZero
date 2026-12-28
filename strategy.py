@@ -221,7 +221,8 @@ def decide(
             from daguo_search import select_discard
 
             battle = Attack(position, hand, positions, scores, left, drawable, locked,
-                            shown=shown, melds=melds, model=modules.model, past=past, river=river)
+                            shown=shown, melds=melds, model=modules.model, past=past, river=river,
+                            sent=sent)
         elif position and position.active and position.opponents != 0:
             battle = modules.defense(position, hand, positions, scores, left, drawable, locked,
                                      model=modules.model)
@@ -263,7 +264,7 @@ def decide(
                 if counts[tile] == 1 and low >= 2:
                     score -= 0.3 * _flexibility(tile)
                 if level == DAGUO:
-                    score += battle.development.value(base, hand[idx].startswith("0"))
+                    score += battle.development.value(base, hand[idx].startswith("0"), outs)
             score -= 2.0 * hand[idx].startswith("0")
         if position:
             if level == STANDARD and low == 0:

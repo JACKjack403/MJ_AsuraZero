@@ -1,12 +1,12 @@
 """大果专用听口估值。和牌资格、番符和余枚仍由原计分器给出。"""
 
 from dataclasses import dataclass
-from functools import lru_cache
 
 import strategy as ai
 import tiles
 from daguo_shape import flexibility
 from daguo_table import Flow
+from daguo_value import _base_points, _expected
 from fast_shape import _two_sided
 from soul import Search, Wait, _effective, _outs, distribution
 from soul_score import previous
@@ -25,20 +25,6 @@ class Quote:
     @property
     def net(self):
         return self.gain + self.speed - self.cost
-
-
-@lru_cache(maxsize=256)
-def _base_points(han, fu):
-    # 只用于估算额外番的边际价值。实际支付和修罗退场折算以原计分结果为准。
-    if han >= 13:
-        return 8000
-    if han >= 11:
-        return 6000
-    if han >= 8:
-        return 4000
-    if han >= 6:
-        return 3000
-    return min(2000, fu * 2 ** (han + 2))
 
 
 def _shape(base, need, wins):
@@ -66,7 +52,8 @@ def _shape(base, need, wins):
 
 
 class WaitModel:
-    def __init__(self, table, need, flow):
+    def __init__(self, table, need, flow, value=None):
+        self.value = value
         self.table = table
         self.need = need
         self.flow = flow
@@ -159,20 +146,27 @@ class WaitModel:
         draw = draw_points = copies = 0
         for name, n, available, r, t, rh, rf, th, tf, *_ in details:
             i = tiles._IDS[name]
+            # 送出的牌能被打出但不能自摸，收牌者退场的可能性随在场人数折算。
+            effective = available + (n - available) * self.flow.payers / 3
+            if self.value and (r or t):
+                ron, draw_odds = self.value.odds(base, i, stock, total, available, effective,
+                                                 self.flow, declare)
+                r = _expected(r, rh, rf, False, self.table, ron)
+                t = _expected(t, th, tf, True, self.table, draw_odds)
+            elif declare:
+                # 吃碰杠比较仍用原估值，避免和新杠指示的估算重叠。
+                if t:
+                    t *= 1 + self._bonus(base, i, stock, total, th, tf)
+                if r:
+                    r *= 1 + self._bonus(base, i, stock, total, rh, rf)
             if t:
                 draw += available
-                if declare:
-                    t *= 1 + self._bonus(base, i, stock, total, th, tf)
                 draw_points += available * t
             if r:
-                # 送出的牌能被打出但不能自摸，收牌者退场的可能性随在场人数折算。
-                effective = available + (n - available) * self.flow.payers / 3
                 mass = effective * self.ease(i, live, past, shape, declare)
                 locked = mass
-                if declare:
-                    r *= 1 + self._bonus(base, i, stock, total, rh, rf)
-                    if self.flow.declared:
-                        locked = effective * self.ease(i, live, past, shape, False)
+                if declare and self.flow.declared:
+                    locked = effective * self.ease(i, live, past, shape, False)
                 outs.append((i, mass, r, locked))
             copies += n if r else available if t else 0
         gain, finish, reach, rates = self.flow.income(outs, draw, draw_points, total)
@@ -194,7 +188,7 @@ class WaitModel:
             return max(now.net, self.evaluate(*args, declared, True).net)
         if not now.reach:
             return now.net
-        future = WaitModel(self.table, self.need, self.flow.after_draw(same_window=True))
+        future = WaitModel(self.table, self.need, self.flow.after_draw(same_window=True), self.value)
         extra = future.evaluate(*args, declared, True).net - future.evaluate(*args, silent, False).net
         return now.net + now.reach * self.upgrade_weight() * max(0., extra)
 
@@ -242,7 +236,7 @@ class AttackSearch(Search):
     def __init__(self, *args, model, **kwargs):
         super().__init__(*args, **kwargs)
         self.model = model
-        self.future = WaitModel(self.table, self.need, model.flow.after_draw())
+        self.future = WaitModel(self.table, self.need, model.flow.after_draw(), model.value)
         self.projections = {}
 
     def wait(self, state, offer=True):
