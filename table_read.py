@@ -289,8 +289,7 @@ def meld_excess(groups):
     return next(((name, n) for name, n in counts.items() if n > 4), None)
 
 
-def read_melds(frame, board, seat, region):
-    result = _read_melds(frame, board, seat, region)
+def _check_multiple(frame, board, seat, region, result):
     groups = result["groups"]
     excess = meld_excess(groups)
     if seat != "top" or (result["complete"] and not excess):
@@ -311,6 +310,49 @@ def read_melds(frame, board, seat, region):
         if candidate == first:
             return candidate
         first = candidate
+    return result
+
+
+def _aligned_ankan(strip, start, group):
+    # 由两张明牌的白底边缘对齐。上方特意多取了几个像素，避免截断牌头。
+    patch = strip[:, start:start + 96]
+    light = patch[:, 32:64].min(axis=2).mean(axis=1)
+    edges = np.flatnonzero(light[:16] >= 120)
+    if not len(edges) or edges[0] < 1:
+        return group
+    y = int(edges[0])
+    band = patch[y + 2:y + 24]
+    paper = (band.min(axis=2) > 116) & (np.ptp(band, axis=2) < 85)
+    columns = np.flatnonzero(paper[:, 14:82].sum(axis=0) >= 15) + 14
+    if not len(columns) or not 46 <= columns[-1] - columns[0] + 1 <= 50:
+        return group
+    x = round((int(columns[0]) + int(columns[-1]) + 1) / 2) - 24
+    cells = [(cv2.rotate(patch[j:j+32, i:i+24], cv2.ROTATE_180), False)
+             for j in (y - 1, y) for i in (x, x + 24)]
+    votes = river._identify(cells)
+    name = votes[0].name
+    if (name == "?" or name.startswith("0") or normal(name) == group["base"]
+            or any(v.name != name or v.confidence < .95 for v in votes)):
+        return group
+    return dict(group, base=normal(name), tiles=["?", name, name, "?"])
+
+
+def read_melds(frame, board, seat, region):
+    result = _read_melds(frame, board, seat, region)
+    result = _check_multiple(frame, board, seat, region, result)
+    groups = result["groups"]
+    if seat != "top" or not any(g["kind"] == "ankan" for g in groups):
+        return result
+    b = river.Board(board.x, board.y - 5 * board.sy, board.sx, board.sy)
+    strip = rect(frame, b, seat)
+    checked = []
+    start = 0
+    for g in groups:
+        kind = g["kind"]
+        checked.append(_aligned_ankan(strip, start, g) if kind == "ankan" else g)
+        start += {"ankan": 96, "daiminkan": 103}.get(kind, 79)
+    if checked != groups and not meld_excess(checked):
+        return dict(result, groups=checked)
     return result
 
 

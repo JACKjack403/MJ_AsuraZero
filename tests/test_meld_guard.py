@@ -65,3 +65,39 @@ class TestGroups(unittest.TestCase):
             seq, triplet = info["groups"]
             self.assertEqual(sorted(seq["tiles"]), ["7m", "8m", "9m"])
             self.assertEqual(triplet["tiles"], ["4p"] * 3)
+
+
+class TestAnkan(unittest.TestCase):
+    def test_third_game(self):
+        f = sample(self, "201500_559508/0327.45_frame.jpg")
+        b = river.locate(f)
+        for dx, dy in ((0, 0), (0, 2), (-3, 2), (1, 3)):
+            a = river.Board(b.x + dx, b.y + dy, b.sx, b.sy)
+            r = tr.rect(f, a, "top")
+            g, = tr.read_melds(f, a, "top", r)["groups"]
+            self.assertEqual(g["tiles"], ["?", "3s", "3s", "?"])
+        with patch.object(river, "_identify", return_value=[river.Tile("4s", .94)] * 4):
+            self.assertIs(tr._aligned_ankan(tr.rect(f, b, "top"), 0, g), g)
+
+    def test_flicker_then_correction(self):
+        history = TableHistory()
+
+        def read(name):
+            data = state()
+            data["melds"]["top"]["groups"] = [
+                {"kind": "ankan", "base": name, "tiles": ["?", name, name, "?"]}
+            ]
+            history.update(data)
+            return history.confirmed.get("melds", {}).get("top")
+
+        read("4s")
+        first = read("4s")
+        for name in ["3s", "3s", "4s", "3s", "3s", "3s"]:
+            self.assertEqual(read(name), first)
+        self.assertTrue(history.ankan_conflict)
+        history.update(None)
+        for _ in range(3):
+            self.assertEqual(read("3s"), first)
+        self.assertEqual(read("3s")["groups"][0]["base"], "3s")
+        read("3s")
+        self.assertFalse(history.ankan_conflict)

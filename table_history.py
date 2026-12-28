@@ -12,6 +12,7 @@ class TableHistory:
         self.base_count = None
         self.marker_floor = 0
         self.over_limit = None
+        self.ankan_conflict = False
 
     def interrupt(self):
         self.pending.clear()
@@ -42,6 +43,7 @@ class TableHistory:
 
     def update(self, data):
         self.over_limit = None
+        self.ankan_conflict = False
         if data is None:
             self.interrupt()
             return []
@@ -60,11 +62,17 @@ class TableHistory:
                 self.over_limit = excess
                 self.pending.pop(seat, None)
                 continue
-            if not self._stable(seat, info) or not info["complete"]:
+            old = confirmed.get("melds", {}).get(seat, {}).get("groups", [])
+            new = info["groups"]
+            # 已落桌的同一暗杠不会换牌。允许纠正首读，但不能随两帧抖动改写。
+            changed = seat == "top" and any(
+                a["kind"] == b["kind"] == "ankan" and a.get("base") != b.get("base")
+                for a, b in zip(old, new)
+            )
+            self.ankan_conflict |= changed
+            if not self._stable(seat, info, 4 if changed else 2) or not info["complete"]:
                 continue
             saved = confirmed.setdefault("melds", {})
-            old = saved.get(seat, {}).get("groups", [])
-            new = info["groups"]
             # 同一局副露不会消失。碰可以在原位置升级成加杠。
             if len(new) < len(old):
                 continue
