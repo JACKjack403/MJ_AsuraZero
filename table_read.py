@@ -215,7 +215,32 @@ def _group(img, seat, cloth=None):
             best = value, 24 * n + 7, out
     if best:
         return best[1:]
+    if seat == "top":
+        return _light_back_ankan(img)
     return None
+
+
+def _light_back_ankan(img):
+    """常规分组失败时，单独核对浅绿勾边、粉色图案的同款牌背。"""
+    ends = np.stack([img[3:24, x+3:x+21] for x in (0, 72)]).astype(np.int16)
+    if np.abs(ends[0] - ends[1]).mean() > 14:
+        return None
+    green, red = ends[:, :, :, 1], ends[:, :, :, 2]
+    # 两端均须有上下绿边及中央粉色图案，排除白板、同色牌面和桌布。
+    border = (green - red > 18)
+    pink = (red - green > 12)
+    if (border[:, :3].mean((1, 2)).min() < .65
+            or border[:, -3:].mean((1, 2)).min() < .65
+            or pink[:, 6:12, 4:14].mean((1, 2)).min() < .70):
+        return None
+    faces = river._identify([(cv2.rotate(img[:32, x:x+24], cv2.ROTATE_180), False)
+                             for x in (24, 48)])
+    a, b = faces
+    if (a.name == "?" or normal(a.name) != normal(b.name)
+            or min(a.confidence, b.confidence) < .95):
+        return None
+    return 96, {"kind": "ankan", "tiles": ["?", b.name, a.name, "?"],
+                "base": normal(a.name), "source": None, "called_index": None}
 
 
 def _has_faces(img):

@@ -68,6 +68,20 @@ class TestGroups(unittest.TestCase):
 
 
 class TestAnkan(unittest.TestCase):
+    def test_light_back_pair(self):
+        f = sample(self, "214321_048023/0835.25_frame.jpg")
+        b = river.locate(f)
+        strip = tr.rect(f, b, "top")
+        result = tr.read_melds(f, b, "top", strip)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["groups"][0]["tiles"], ["?", "7s", "7s", "?"])
+        with patch.object(river, "_identify", return_value=[river.Tile("7s", .99), river.Tile("6s", .99)]):
+            self.assertIsNone(tr._light_back_ankan(strip))
+        strip[:, :24] = strip[:, 24:48]
+        self.assertIsNone(tr._light_back_ankan(strip))
+        strip[:, 72:96] = strip[:, :24]
+        self.assertIsNone(tr._light_back_ankan(strip))
+
     def test_third_game(self):
         f = sample(self, "201500_559508/0327.45_frame.jpg")
         b = river.locate(f)
