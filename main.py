@@ -1017,6 +1017,16 @@ class Session:
             self.retry_plan = None
         return None
 
+    def _wait_before_pick(self, t):
+        if t >= self.move_after:
+            return False
+        # 亮灯可能早于摸牌布局。短考的本地期限不会因稍后读到 4+20 而重开。
+        # 仅压缩 Electron 普通舍牌的随机停顿，预留一次正常计算和下一帧开销。
+        limit = self.short_turn.limit
+        if self.tactics and getattr(self.w, "electron", False) is True and limit is not None:
+            return limit - now() > .42 + .10
+        return True
+
     def pick_random(self, a, xs):
         early = _EARLIEST_CLICK - (now() - self.first)
         if early > 0 and not self.urgent and self.move_after is None and not self.short_turn.after_meld:
@@ -1526,7 +1536,7 @@ class Session:
             return
         if not self.urgent and not self.attempts and not self.short_turn.after_meld:
             if self.move_after is not None:
-                if t < self.move_after:
+                if self._wait_before_pick(t):
                     return
             elif t - self.turn < .28 and now() - self.first < _DISCARD_BUDGET:
                 return

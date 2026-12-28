@@ -190,6 +190,20 @@ class ShortTurns(TestCase):
         fresh.observe(3, 5, Countdown(), started=1.8)
         self.assertEqual(fresh.seconds(5), 0)
 
+    def test_reserve_compute_time_when_light_precedes_draw(self):
+        s = self.session(strategy.DAGUO)
+        s.w.electron = True
+        s.move_after = s.zero + .74
+        s.short_turn.observe(s.zero - .19, s.zero - .19, Countdown())
+        limit = s.short_turn.limit
+        for dt, wait in ((.30, True), (.45, False), (.96, False)):
+            with patch("main.now", return_value=s.zero + dt):
+                self.assertEqual(s._wait_before_pick(s.zero + dt), wait)
+            self.assertEqual(s.short_turn.limit, limit)
+        s.w.electron = False
+        self.assertTrue(s._wait_before_pick(s.zero + .45))
+        self.assertFalse(s._wait_before_pick(s.zero + .75))
+
     def test_original_replaces_stalled_reader_and_ignores_late_result(self):
         s = self.session(strategy.ORIGINAL)
         a = board()
