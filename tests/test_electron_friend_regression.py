@@ -1,13 +1,18 @@
 """Electron 友人场故障回归。实战截图和日志只在本地读取。"""
 
+import csv
+from dataclasses import replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 import end_text
 import play_read
 import series
+from decision_log import restore
 from tests.test_traditional import result
 from window import load
 
@@ -103,3 +108,79 @@ class RiichiTurn(TestCase):
         self.feed("0175.76_draw.jpg", 176.7)
         self.assertFalse(self.s.riichi_active)
         self.s.log.assert_any_call("riichi_recheck", "仍需手动出牌")
+
+
+@skipUnless(all((RUNS[1] / name).is_file() for name in
+                ("events.csv", "decisions.jsonl", "0058.45_riichi.jpg")), "缺少本地立直复核记录")
+class RiichiRetry(TestCase):
+    def setUp(self):
+        run = RUNS[1]
+        with (run / "events.csv").open(encoding="utf-8-sig") as events:
+            actions = [(row["event"], row["info"]) for row in csv.DictReader(events)
+                       if 58 < float(row["elapsed_s"]) < 59]
+        self.assertIn(("options", "识别到立直、跳过"), actions)
+        self.assertIn(("special_cancelled", "riichi"), actions)
+        with (run / "decisions.jsonl").open(encoding="utf-8-sig") as records:
+            before, self.after = [restore(d).table for d in map(json.loads, records)
+                                  if d["request"]["kind"] == "discard" and 58 < d["elapsed_s"] < 59]
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        w = Mock(web_mode=True, electron=True, random_mouse=False)
+        with patch("main.OUT", Path(temp.name)):
+            s = self.s = series.Match(w, False, Mock(), series.DAGUO)
+        s.seen = s.playing = True
+        s.first = s.turn = perf_counter() - .25
+        t = self.t = s.tactics
+        t.river, t.position = list(before.river), before.position
+        self.frame, self.xs = play_read.drawn_layout(load(run / "0058.45_riichi.jpg"))
+        self.assertEqual(play_read.hand(self.frame, self.xs, verify=True), before.hand)
+        # 按钮事件来自原始帧日志。压缩存图只用于复读手牌，不能据此授权点击。
+        self.opts = {"riichi": (483, 414), "skip": (620, 414)}
+        s.prompt_options = tuple(self.opts)
+        s.skip = Mock(return_value=True)
+        self.assertFalse(self.prepare(.15))
+        self.original = t.decision
+        self.assertTrue(self.original.plan.declare)
+        s.act = lambda *args, verify: verify(self.frame)
+        with patch("main.buttons", return_value=dict(self.opts, uncertain=(209, 414))):
+            self.assertFalse(s.special("riichi", self.opts["riichi"]))
+        self.assertFalse(s.prompt_sent("riichi"))
+        t.update_position(self.after.position, 58.846, locked=False)
+        t.search_deadline = 0.
+
+    def prepare(self, elapsed):
+        return self.t.prepare(self.s, self.frame, self.s.turn + elapsed, self.xs, self.opts.copy())
+
+    def test_fresh_result_and_mandatory_recheck(self):
+        s, t = self.s, self.t
+        self.assertFalse(self.prepare(.55))
+        self.assertIsNot(t.decision, self.original)
+        self.assertEqual(t._soul_cache[0], self.after)
+        self.assertTrue(t.decision.plan.declare and t.decision.plan.waits_scored)
+        self.assertEqual(t.hand[t.decision.index], "6m")
+        self.assertEqual(t.search_deadline, 0.)
+        s.skip.assert_not_called()
+        with patch("main.buttons", return_value=dict(self.opts, kan=(346, 414))):
+            self.assertFalse(s.special("riichi", self.opts["riichi"]))
+        self.assertFalse(s.prompt_sent("riichi"))
+        self.assertFalse(t._riichi_retry)
+
+    def test_matching_recheck_accepts_only_one_send(self):
+        self.assertFalse(self.prepare(.55))
+        with patch("main.buttons", return_value=self.opts):
+            self.assertTrue(self.s.special("riichi", self.opts["riichi"]))
+            self.assertFalse(self.s.special("riichi", self.opts["riichi"]))
+        self.assertEqual(self.s.prompt_probes["riichi"][:2], (2, 1))
+
+    def test_short_budget_keeps_fallback(self):
+        self.s.short_turn.limit = perf_counter() + .08
+        self.assertTrue(self.prepare(.55))
+        self.s.skip.assert_called_once()
+        self.assertEqual(self.t.search_deadline, 0.)
+
+    def test_changed_declaration_is_not_an_ordinary_append(self):
+        left, *others = self.after.position.rivals
+        self.t.position = replace(self.after.position, rivals=(replace(left, sideways=True), *others))
+        self.assertTrue(self.prepare(.55))
+        self.s.skip.assert_called_once()
+        self.assertFalse(self.t._riichi_retry)

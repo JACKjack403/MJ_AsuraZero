@@ -24,8 +24,39 @@ class Tactics(RoundState):
 
     def reset_turn(self):
         super().reset_turn()
+        self._riichi_retry = None
         if self.level in strategy.SOUL_LEVELS:
             self._soul_cache = None
+
+    def cancelled_riichi(self, turn):
+        """首笔立直在按下前取消。只记复算条件，不继承点击许可。"""
+        d = self.decision
+        if (self.level == strategy.DAGUO and self._riichi_retry is None and turn is not None and self._soul_cache
+                and d is self._soul_cache[1] and d.plan and d.plan.declare
+                and d.plan.waits_scored and self.search_deadline is not None):
+            self._riichi_retry = turn, self.xs, self._soul_cache[0]
+
+    def _retry_after_river_update(self, s, opts):
+        # None 表示本巡尚未取消，空元组表示机会已用完。
+        retry, self._riichi_retry = self._riichi_retry, ()
+        turn, centers, previous = retry
+        if (s.turn != turn or opts.keys() != {"riichi", "skip"} or s.declared
+                or s.prompt_probes.get("riichi", ())[:2] != (1, 0) or s.prompt_sent("skip")
+                or s.prompt_win or s.riichi_active or s.special_started is not None
+                or self.xs != centers or not previous.position or not self.position):
+            return False
+        current = TurnPolicy.capture(self).table
+        old, new = previous.position.rivals, current.position.rivals
+        if (replace(current, position=previous.position) != previous or len(old) != len(new)
+                or replace(current.position, rivals=old) != previous.position):
+            return False
+        # 只接受一家的牌河末尾补记一张，立直、副露、宝牌及其他事实必须不变。
+        changed = [(a, b) for a, b in zip(old, new) if a != b]
+        if len(changed) != 1:
+            return False
+        a, b = changed[0]
+        return (bool(b.river) and b.river[-1] in tiles._IDS
+                and replace(b, river=b.river[:-1]) == a)
 
     def _remember_soul(self, table):
         """只在主线程收到及时的完整结果后调用。缓存不含牌位坐标和点击许可。"""
@@ -514,7 +545,8 @@ class Tactics(RoundState):
                     d = self._decision(deep=deep)
                     declare = TurnPolicy.capture(self).declare(d)
                 else:
-                    declare = self._bounded(s, "riichi", until, deep=deep)
+                    retry = bool(self._riichi_retry) and self._retry_after_river_update(s, original)
+                    declare = self._bounded(s, "riichi", until, deep=deep, retry=retry)
                     d = self.decision
                 if not declare:
                     if d and d.plan:
@@ -558,7 +590,7 @@ class Tactics(RoundState):
         seconds = getattr(s, "decision_seconds", None)
         return perf_counter() + seconds if isinstance(seconds, float) else None
 
-    def _bounded(self, s, kind, until, *, deep=False, bright=None):
+    def _bounded(self, s, kind, until, *, deep=False, bright=None, retry=False):
         if self.search_deadline is None:
             # reset_turn 会清掉 search_deadline。同巡 clear_read 不得重开耗时搜索。
             self._decision_late = False
@@ -573,6 +605,13 @@ class Tactics(RoundState):
         if normal_soul:
             self._restore_soul()
         policy = TurnPolicy.capture(self)
+        if retry and kind == "riichi" and self.decision is None:
+            # 同巡搜索时限保持不变。只在操作时限有余量时用新桌面做一次浅算。
+            now = perf_counter()
+            if policy.deadline <= now and until - now >= .10:
+                policy = replace(policy, deadline=now + .04)
+                deep = False
+                until = now + .065
         try:
             self.decision, result = decision_wait.evaluate(
                 policy, kind, until, cached=self.decision, deep=deep, bright=bright)

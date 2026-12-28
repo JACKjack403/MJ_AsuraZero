@@ -1043,6 +1043,10 @@ class Session:
         if self.tactics:
             self.tactics.kan = None
             if not self.declared:
+                if (kind == "riichi" and self.level == DAGUO and getattr(self.w, "electron", False) is True
+                        and set(self.prompt_options) == {"riichi", "skip"}
+                        and self.prompt_probes.get(kind, ())[:2] == (1, 0)):
+                    self.tactics.cancelled_riichi(self.turn)
                 self.tactics.clear_read()
         self.log("special_cancelled", kind)
         return False
