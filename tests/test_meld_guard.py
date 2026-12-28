@@ -21,6 +21,30 @@ def pon(name):
 
 
 class TestGroups(unittest.TestCase):
+    def test_win_effect_cannot_replace_pon_or_erase_rivers(self):
+        from tempfile import TemporaryDirectory
+        from river_log import Journal
+        with TemporaryDirectory() as tmp:
+            journal = Journal(tmp)
+            rows = {seat: [river.Tile("1p", .99)] for seat in river.SEATS}
+            empty = {seat: [] for seat in river.SEATS}
+            data = state()
+            data["melds"]["top"]["groups"] = [pon("6z")]
+            for i in range(2):
+                journal.update(3, i, rows, data)
+            dark = state()
+            dark["melds"]["top"]["groups"] = [pon("6s")]
+            for i in range(2, 8):
+                journal.update(3, i, empty, dark)
+                self.assertEqual(journal.last_status, "rechecking")
+                self.assertEqual(journal.table.confirmed["melds"]["top"], data["melds"]["top"])
+                self.assertEqual(journal.stable, rows)
+            journal.update(3, 8, rows, data)
+            self.assertEqual(journal.last_status, "visible")
+            journal.update(4, 9, empty, state())
+            self.assertEqual(journal.last_status, "visible")
+            self.assertEqual(journal.stable, empty)
+
     def test_count_red_hidden_and_valid_overlap(self):
         seq = {"kind": "chi", "tiles": ["4p", "0p", "6p"]}
         self.assertIsNone(tr.meld_excess([seq, pon("5p")]))

@@ -101,6 +101,12 @@ class Journal:
             # 原始误读留作诊断，不能累计确认帧或沿用旧快照。
             status = "inconsistent"
             rivers = None
+        elif (rivers is not None and not any(rivers.values())
+              and sum(bool(row) for row in self.stable.values()) >= 2):
+            # 同一小局中多家已确认的牌河不会同时清空。和牌暗场也可能将碰发读成碰六索。
+            # 中断本帧的连续确认，恢复时重新取证。换小局已在上方独立重置。
+            status = "rechecking"
+            rivers = None
         changed = status != self.last_status
         if rivers is None:
             table = None
