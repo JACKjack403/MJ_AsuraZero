@@ -63,6 +63,29 @@ class SeriesStability(TestCase):
         self.assertIsNone(s.own_at)
         self.w.click.assert_not_called()
 
+    def test_confirmed_rest_glare_only_affects_alert(self):
+        from play_read import offer_layout, hand
+        from window import BASE
+        root = BASE / "out/run_20261228_212618_349500"
+        alert = root / "0126.530_r1_anomaly_attention.png"
+        previous = root / "0125.03_frame.jpg"
+        if not alert.exists() or not previous.exists():
+            self.skipTest("缺少本机反光余牌样本")
+        frame, xs = offer_layout(load(previous))
+        labels = hand(frame, xs, verify=True)
+        self.assertEqual(labels[7], "6s")
+        s = self.s
+        self.w.electron = True
+        s.tactics.remember_rest(frame, xs, labels)
+        s.own_at = s.unread_since = s.zero
+        image = load(alert)
+        self.assertTrue(s.verified_rest_only(image, s.zero + 2.6))
+        with patch("series.read_hand", return_value=("7m",) + labels[1:7] + ("?",) + labels[8:]):
+            self.assertFalse(s.verified_rest_only(image, s.zero + 2.6))
+        s.clicked = s.zero
+        self.assertFalse(s.verified_rest_only(image, s.zero + 2.6))
+        self.w.click.assert_not_called()
+
     def test_unread_turn_warns_once_then_plays_from_new_frame(self):
         s = self.s
         for dt in (0, .2, 1.1, 2.6, 3.1):

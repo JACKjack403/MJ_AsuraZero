@@ -17,6 +17,7 @@ from river_log import Observer
 from strategy import DAGUO, ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
 from play_read import hand as read_hand, lit_opponent, offer_layout
+from faces import crops
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
 
 
@@ -556,6 +557,14 @@ class Match(Session):
         if len(xs) != len(rest.xs):
             return False
         labels = read_hand(frame, xs, verify=True)
+        # 仅消除出牌已确认后的误提醒。要求同一牌位出现新增高光，且原有笔画复核通过。
+        # 不向手牌识别、选牌、点击或回执传递补读结果。
+        if labels.count("?") == 1 and rest.aligned(xs, labels, draw=False):
+            i = labels.index("?")
+            patch = crops(frame, [xs[i]])[0]
+            glare = (patch.min(axis=2) > 242) & (rest.patches[i].min(axis=2) < 205)
+            if glare.sum() >= 10:
+                labels = rest.restore(frame, xs, labels)
         return "?" not in labels and labels == rest.labels and rest.aligned(xs, labels, draw=False)
 
     def action_overdue(self, a, t):
