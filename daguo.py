@@ -1,13 +1,12 @@
 """大果模式。沿用魂天的牌效推演和逐张计分，只为小牌未听时的一发让少量牌效。"""
 
 from dataclasses import replace
-from functools import partial
 
 import soul_opponents
 import tiles
 from daguo_shape import Development
 from daguo_table import Flow, remaining
-from daguo_wait import AttackSearch, WaitModel
+from daguo_wait import WaitModel
 from soul import distribution
 from soul_defense import Battle, Choice, Plan
 from soul_score import Table
@@ -44,9 +43,6 @@ class Attack(Battle):
         if self.depth:
             self.development = Development(hand, self.table, stock, self.depth, p,
                                            early=self.flow.early, late=self.flow.late)
-
-    def search_modules(self, modules):
-        return replace(modules, search=partial(AttackSearch, model=self.waits))
 
     def _large(self, d):
         """按最优进攻路线估算一次和牌点数，不能用含未和概率的五巡收益直接比满贯。"""

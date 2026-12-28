@@ -3,6 +3,7 @@
 from functools import lru_cache
 
 import tiles
+from efficiency import _suit
 from soul_score import red_tiles
 
 
@@ -29,6 +30,36 @@ def _links(suit, stock):
 
 def flexibility(base, stock):
     return sum(_links(base[i:i+9], stock[i:i+9])[1] for i in (0, 9, 18))
+
+
+@lru_cache(maxsize=8192)
+def _blocks(suit, stock):
+    """按实际补张合并重复受入。另按每门合法拆法数分组，避免同一张牌占两组。"""
+    ends = set()
+    gaps = set()
+    compound = 0
+    for i in range(1, 7):
+        if not (suit[i] and suit[i+1] and stock[i-1] and stock[i+2]):
+            continue
+        ends.update((i-1, i+2))
+        # 四连、中膨、带对两面保留多个拆法，按组合加分，不重复计进张。
+        compound += bool(suit[i-1] and suit[i+2]) + .5 * (suit[i] + suit[i+1] >= 3)
+    for i in range(1, 8):
+        if suit[i-1] and suit[i+1] and stock[i]:
+            gaps.add(i)
+    live = sum(stock[i] for i in ends)
+    blocks = max(m+b for m, b, _ in _suit(suit))
+    return blocks, live * .10 + sum(stock[i] for i in gaps - ends) * .04 + .35 * compound
+
+
+def structure(base, stock, need):
+    groups = [_blocks(base[i:i+9], stock[i:i+9]) for i in (0, 9, 18)]
+    pairs = sum(n >= 2 for n in base)
+    # 缺雀头和两组活对子分开估。第六搭子的价值在于能替换较差的搭子。
+    blocks = sum(n for n, _ in groups) + sum(n >= 2 for n in base[27:])
+    heads = sum(n == 2 and stock[i] > 0 for i, n in enumerate(base))
+    return (sum(v for _, v in groups) + .35 * min(need+1, blocks)
+            + .25 * (blocks > need+1) + .45 * bool(pairs) + .4 * (heads == 2))
 
 
 # 三色同顺和一气通贯的三个顺子起点。

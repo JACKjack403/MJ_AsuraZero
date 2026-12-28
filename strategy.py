@@ -218,10 +218,10 @@ def decide(
             modules = Modules()
         if level == DAGUO:
             from daguo import Attack
+            from daguo_search import select_discard
 
             battle = Attack(position, hand, positions, scores, left, drawable, locked,
                             shown=shown, melds=melds, model=modules.model, past=past, river=river)
-            modules = battle.search_modules(modules)
         elif position and position.active and position.opponents != 0:
             battle = modules.defense(position, hand, positions, scores, left, drawable, locked,
                                      model=modules.model)

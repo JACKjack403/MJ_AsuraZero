@@ -265,6 +265,11 @@ class AttackSearch(Search):
         return ProjectedWait(best.live, best.drawable, best.average, best.quality,
                              best.details, value, self.model.flow, priority)
 
+    def progress(self, child):
+        count = sum(child.stock[i] for i in _effective(child, self.need))
+        shape = .12 * ai._shape(child.base) + .45 * flexibility(child.base, child.stock)
+        return count, shape
+
     def improvements(self, state, effective):
         if self.model.turns <= state.depth:
             return {}
@@ -284,8 +289,7 @@ class AttackSearch(Search):
             self.check()
             child = state.draw_cut(draw, cut, depth)
             if depth:
-                count = sum(child.stock[i] for i in _effective(child, self.need))
-                shape = .12 * ai._shape(child.base) + .45 * flexibility(child.base, child.stock)
+                count, shape = self.progress(child)
                 shape -= 2.7 * self.table.dora.count(cut)
                 shape -= 2 * (cut in state.reds and not child.base[cut])
                 score = (bool(count), count + shape, count)
