@@ -40,6 +40,31 @@ def rivers(*names):
 
 
 class RiverReading(unittest.TestCase):
+    def test_reject_occluded_fifth_without_disabling_count_protection(self):
+        from table_read import TableReader
+        for folder, image, seat, index, wrong, clear, expected in (
+            ("211555_592895", "0591.362_r3", "right", 1, "1m", "0592.13_frame.jpg", "6m"),
+            ("214321_048023", "0449.444_r2", "left", 17, "1s", "0450.21_frame.jpg", "1p"),
+        ):
+            root = BASE / "out" / ("run_20261228_" + folder)
+            p = root / (image + "_anomaly_tile_count.png")
+            if not all(f.exists() for f in (p, p.with_suffix(".json"), root / clear)):
+                self.skipTest("缺少本机牌河遮挡图")
+            b = river.Board(**json.loads(p.with_suffix(".json").read_text()))
+            reader = TableReader(shura=True)
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Journal(tmp)
+                for i in range(3):
+                    result = reader.read(load(p), b)
+                    self.assertEqual(result[seat][index].name, "?")
+                    self.assertNotIn((seat, index // 6), reader.cache)
+                    log.update(1, i * .4, result, reader.extra)
+                    self.assertEqual(log.over_limit, (wrong, 5))
+                    self.assertEqual(log.last_status, "inconsistent")
+                result = reader.read(load(root / clear), b)
+                self.assertEqual(result[seat][index].name, expected)
+                self.assertNotIn("obscured_fifth", reader.extra)
+
     def test_chinese_tile_names(self):
         self.assertEqual(len({tile_name(t) for t in river.LABELS}), 37)
         self.assertEqual(

@@ -488,6 +488,43 @@ def retirement(count=None, seats=(), source="unknown"):
     }
 
 
+def _obscured_fifth(frame, board, rows):
+    """只检查恰好多出一张的同名牌。不能用剩余张数反推被遮住的牌。"""
+    counts = {}
+    for row in rows.values():
+        for tile in row:
+            if tile.name != "?":
+                name = normal(tile.name)
+                counts[name] = counts.get(name, 0) + 1
+    excess = [name for name, n in counts.items() if n > 4]
+    if len(excess) != 1 or counts[excess[0]] != 5:
+        return None
+    name = excess[0]
+    suspect = []
+    for seat, row in rows.items():
+        region = None
+        for i, tile in enumerate(row):
+            if normal(tile.name) != name:
+                continue
+            if region is None:
+                region = river.strip(frame, board, seat)
+            y = i // 6 * river.H
+            cells, _ = river.cells_in(region[y:y+river.H], seat, river.cloth_bounds(region[-20:]))
+            if i % 6 >= len(cells):
+                return None
+            patch, side = cells[i % 6]
+            if side != tile.sideways:
+                return None
+            core = patch[3:-3, 3:-3]
+            low = core.min(axis=2)
+            tint = (low > 135) & (core.max(axis=2) - low > 16)
+            if (low >= 245).mean() >= .10 or tint.mean() >= .25:
+                ref = river.river_reference.match(patch)
+                if ref and ref.score < .80:
+                    suspect.append((seat, i))
+    return (name, *suspect[0]) if len(suspect) == 1 else None
+
+
 class TableReader(river.Reader):
     """与牌河共用定位，未变化的分区不重复推理。"""
 
@@ -553,6 +590,12 @@ class TableReader(river.Reader):
             return None
         previous = self.effects.clean.copy()
         rivers = self.read_rivers(frame, b, self.effects.blocked)
+        suspect = _obscured_fifth(frame, b, rivers)
+        if suspect:
+            name, seat, i = suspect
+            rivers[seat][i] = river.Tile("?", 0., rivers[seat][i].sideways)
+            # 清除受影响行的分类缓存，下一帧必须重读，不能让遮挡成为干净底图。
+            self.cache.pop((seat, i // 6), None)
         for seat, row in rivers.items():
             self.effects.confirm_river(seat, row, previous.get(seat), river.H // 2)
 
@@ -618,4 +661,6 @@ class TableReader(river.Reader):
             "retirement": status,
         }
         self.status = "visible"
+        if suspect:
+            self.extra["obscured_fifth"] = suspect
         return rivers

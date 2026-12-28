@@ -97,6 +97,9 @@ class Journal:
         status = status or ("visible" if rivers is not None else "unavailable")
         observed = rivers
         self.over_limit = _over_limit(rivers) if rivers is not None else None
+        if rivers is not None and table and table.get("obscured_fifth"):
+            # 读图已否决被挡牌名，原始冲突仍参与连续超量保护，绝不发布这一帧。
+            self.over_limit = table["obscured_fifth"][0], 5
         if self.over_limit:
             # 原始误读留作诊断，不能累计确认帧或沿用旧快照。
             status = "inconsistent"
