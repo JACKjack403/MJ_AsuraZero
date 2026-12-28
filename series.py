@@ -16,7 +16,7 @@ from play_state import RoomState
 from river_log import Observer
 from strategy import DAGUO, ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
-from play_read import lit_opponent
+from play_read import hand as read_hand, lit_opponent
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
 
 
@@ -29,6 +29,7 @@ class Match(Session):
         self.title_key = None
         self.identity = TableIdentity()
         self.unread_since = None
+        self.riichi_rest_sample = None
         self.room = RoomState()
         self.last_check = -10
         self.first_board = None
@@ -506,6 +507,34 @@ class Match(Session):
         else:
             self.clear_help(t)
 
+    def finish_auto_discard(self, a, t):
+        """立直棒可能令回合灯常亮。连续核实自动摸切后的余牌才结束这一巡。"""
+        previous, self.riichi_rest_sample = self.riichi_rest_sample, None
+        if (not self.riichi_active or self.turn is None or not self.tactics
+                or getattr(self.w, "electron", False) is not True
+                or self.clicked is not None or self.sent_discard or self.pending_discard
+                or self.declared or self.meld_pending or self.tactics.call_sent_at is not None
+                or self.auto_win_at is not None or self.prompt_win or self.special_started is not None
+                or self.recovery.deadline is not None or self.short_turn.clock_seen
+                or self.timer.deadline is not None or self.exchange_active or t < self.frozen_until):
+            return
+        rest = self.tactics.rest_image
+        if not rest or layout(a) or v.choosing_discard(a) or buttons(a, include_pon=True):
+            return
+        xs = layout(a, packed=(len(rest.xs),))
+        if len(xs) != len(rest.xs):
+            return
+        labels = read_hand(a, xs, verify=True)
+        if "?" in labels or not rest.aligned(xs, labels, draw=False):
+            return
+        if (previous and previous[0] == self.turn and previous[1] is rest
+                and 0 < t - previous[2] <= 1.5):
+            self.finish_turn(verified=False)
+            self.unread_since = None
+            self.log("riichi_auto_discard", len(xs))
+        else:
+            self.riichi_rest_sample = self.turn, rest, t
+
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
         # 摊牌可能先清掉自摸状态，随后才出现演出或更新分数。只记原有提醒窗口，
@@ -764,6 +793,8 @@ class Match(Session):
         was_closed = self.round_closed
         special = self.special_started is not None
         super().step(a, t, prev)
+        if on_table and not exchanging and self.playing:
+            self.finish_auto_discard(a, t)
         if special and self.special_started is None and self.turn is None:
             # 取消立直或杠后重新读普通手牌，不能沿用选牌阶段的等待时间。
             self.own_at = self.unread_since = None
