@@ -55,6 +55,9 @@ class Flow:
         n = p.opponents if p.opponents is not None else len(p.active) or 2
         self.payers = min(n, len(pool))
         rivals = {r.seat: r for r in p.active}
+        # 立直家已经锁手，追立不会再改变这家的舍牌选择。
+        self.declared = frozenset(i for i in pool if (r := rivals.get(OTHERS[i]))
+                                  and (r.sideways or r.declaration in tiles._IDS))
         self.paths = []
         self.weights = []
         for seats in combinations(pool, self.payers):
@@ -104,8 +107,8 @@ class Flow:
             rates = {}
             for i, factors in weights.items():
                 mass = points = 0.
-                for tile, count, value in outs:
-                    n = factors[tile] * count
+                for tile, count, value, locked_count in outs:
+                    n = factors[tile] * (locked_count if i in self.declared else count)
                     mass += n
                     points += n * value
                 rate = min(.45, mass / total)

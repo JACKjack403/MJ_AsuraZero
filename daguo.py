@@ -114,9 +114,14 @@ class Attack(Battle):
                                             net=c.net - penalty)))
             rows = adjusted
         if not self.depth and all(d.forecast for d, _ in candidates):
+            compare = not self.locked and any(declare and any(w[3] for w in d.forecast.waits)
+                                              for d, declare in candidates)
+
             def rank(row):
                 d, c = row
-                return self.waits.rank(c.net, d.copies, self.ids[d.index], c.tile.startswith("0"))
+                priority = (self.waits.priority(c.net, d.forecast.waits, c.action == "立直")
+                            if compare else (False, c.net))
+                return self.waits.rank(priority, d.copies, self.ids[d.index], c.tile.startswith("0"))
             rows.sort(key=rank, reverse=True)
         else:
             rows.sort(key=lambda row: row[1].net, reverse=True)

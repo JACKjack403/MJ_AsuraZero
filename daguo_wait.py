@@ -73,9 +73,32 @@ class WaitModel:
         self.pace = flow.pace
         self.turns = flow.turns
 
-    def rank(self, net, copies, cut, red):
+    def priority(self, net, details, declare):
+        """只在确有立直可选时比较。先保留可荣和听口，再对接近的方案取舍。"""
+        ron = [w for w in details if w[1] and w[3]]
+        if not self.flow.throws or not ron:
+            return False, net
+        # 一杯口已计入实际点数。仅给相近的选择留小幅余量，部分和牌有役按张数折算。
+        total = sum(w[1] for w in ron)
+        kept = sum(w[1] for w in ron if "Iipeiko" in w[9])
+        value = net + .04 * max(0., net) * kept / total
+        if not declare:
+            limit = 12000 if self.table.dealer == "self" else 8000
+            # 满贯以上直接比较收益。早巡七对中张允许短暂换听。
+            tile = tiles._IDS[ron[0][0]]
+            early_pair = (self.pace < 6 and len(ron) == 1 and "Chiitoitsu" in ron[0][9]
+                          and tile < 27 and 3 <= tile % 9 <= 5)
+            if not early_pair and min(w[3] for w in ron) < limit:
+                value -= .08 * max(0., net)
+        return True, value
+
+    def rank(self, priority, copies, cut, red):
         # 同分时进听推演和现场使用同一规则，不依赖遍历顺序或摸牌位置。
-        return bool(copies), net, copies, -self.table.dora.count(cut) - int(red), -cut
+        return bool(copies), priority, copies, -self.table.dora.count(cut) - int(red), -cut
+
+    def upgrade_weight(self):
+        # 门清等改良或等下巡才可立直的收益不能当作当巡已到手的打点。
+        return .4 * (1 - self.flow.late) if self.table.closed else .8
 
     def quick(self, base, live, past, outs):
         """听牌计分层超时时只给同等张数的选择排序，不推断番数或立直。"""
@@ -96,16 +119,16 @@ class WaitModel:
             rank = i % 9
             edge = min(rank, 8 - rank)
             weight = (1.18, 1., .85, .72, .68)[edge]
-            factor = (.71, .60, .51, .44, .42)[edge]
+            factor = (.71, .70, .69, .67, .65)[edge]
             # 自家牌河（含本次宣言牌）形成的筋。中张只有一侧成筋时折半。
             sides = (i - 3,) if rank > 5 else (i + 3,) if rank < 3 else (i - 3, i + 3)
             suji = sum(j in past for j in sides) / len(sides)
             wall = (rank > 0 and not live[i-1]) or (rank < 8 and not live[i+1])
             weight += .11 * wall
             factor += .27 * suji + .09 * wall
-            if shape in ("七对", "单骑") and edge >= 3 and not suji and not wall:
+            if shape == "七对" and edge >= 3 and not suji and not wall:
                 # 早巡无筋中张锁手后难以靠荣和兑现，后期换听的时间也会减少。
-                factor *= min(1., .48 + .045 * self.pace)
+                factor *= min(1., .30 + .085 * self.pace)
         if i in self.table.dora:
             weight *= .62
         return weight * (min(.95, factor) if declare else 1.)
@@ -145,9 +168,12 @@ class WaitModel:
                 # 送出的牌能被打出但不能自摸，收牌者退场的可能性随在场人数折算。
                 effective = available + (n - available) * self.flow.payers / 3
                 mass = effective * self.ease(i, live, past, shape, declare)
+                locked = mass
                 if declare:
                     r *= 1 + self._bonus(base, i, stock, total, rh, rf)
-                outs.append((i, mass, r))
+                    if self.flow.declared:
+                        locked = effective * self.ease(i, live, past, shape, False)
+                outs.append((i, mass, r, locked))
             copies += n if r else available if t else 0
         gain, finish, reach, rates = self.flow.income(outs, draw, draw_points, total)
         cost = (1 - finish) * 1000 * min(.93, .18 + self.pace * .012) if declare else 0.
@@ -170,7 +196,7 @@ class WaitModel:
             return now.net
         future = WaitModel(self.table, self.need, self.flow.after_draw(same_window=True))
         extra = future.evaluate(*args, declared, True).net - future.evaluate(*args, silent, False).net
-        return now.net + now.reach * max(0., extra)
+        return now.net + now.reach * self.upgrade_weight() * max(0., extra)
 
 
 @dataclass(frozen=True)
@@ -178,6 +204,7 @@ class ProjectedWait(Wait):
     """保留真实张数与逐张番符。只有计算未来路径的期望时才折算出和难度。"""
     quote: Quote
     flow: Flow
+    priority: tuple
 
     def outcome(self, sizes, total):
         # 进张只发生在自己摸牌时，荣和只从进听后的下一家开始。不能重复赢同一局。
@@ -226,14 +253,17 @@ class AttackSearch(Search):
     def _continuation(self, child, offer):
         silent = super().wait(child, False)
         best, value = silent, self.future.quote(child, silent)
+        priority = (False, value.net)
         if offer and self.table.closed and self.riichi:
+            priority = self.future.priority(value.net, silent.details, False)
             declared = super().wait(child, True)
             if declared.ron:
                 quote = self.future.quote(child, declared, True)
-                if quote.net > value.net:
-                    best, value = declared, quote
+                choice = self.future.priority(quote.net, declared.details, True)
+                if choice >= priority:
+                    best, value, priority = declared, quote, choice
         return ProjectedWait(best.live, best.drawable, best.average, best.quality,
-                             best.details, value, self.model.flow)
+                             best.details, value, self.model.flow, priority)
 
     def improvements(self, state, effective):
         if self.model.turns <= state.depth:
@@ -263,7 +293,7 @@ class AttackSearch(Search):
                 w = self._continuation(child, offer)
                 if offer:
                     self.projections[child] = w
-                score = self.model.rank(w.quote.net, w.live, cut,
+                score = self.model.rank(w.priority, w.live, cut,
                                         cut in state.reds and not child.base[cut])
             if rank is None or score > rank:
                 best, rank = child, score
@@ -304,4 +334,6 @@ class AttackSearch(Search):
             extra += miss * remaining * increment / (total - k)
             miss *= max(0., 1 - hits / (total - k)) * (1 - baseline.finish) ** (1 / turns)
         _, win = distribution([original.drawable], total, turns)
-        return win, win * original.average, 0., tuple(ai.NAMES[i] for i, _, _ in changes), .8 * extra
+        # 剩余摸牌越少，越不值得为还未摸到的改良放弃本巡立直。
+        return (win, win * original.average, 0., tuple(ai.NAMES[i] for i, _, _ in changes),
+                self.model.upgrade_weight() * extra)
