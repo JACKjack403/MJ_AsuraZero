@@ -38,6 +38,7 @@ class RoundState:
         self.pending_claim = None
         self.last_prompt = -10
         self.skip_calls = False
+        self._count_lock = None
         self.clear_prompt()
         self.after_pon = 0
         self.kan = None

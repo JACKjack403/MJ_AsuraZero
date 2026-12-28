@@ -163,6 +163,52 @@ class Feed:
         self.seen_dealer = None
         self._excess = None
         self.count_error = None
+        self._clean = None
+        self.count_recovered = None
+
+    @staticmethod
+    def _verified_counts(journal, rows):
+        # 已确认的旧快照仍可用于出牌，但不能单独解除保护。
+        raw = getattr(journal, "previous_table", None)
+        confirmed = journal.table.confirmed
+        if not raw or journal.obscured or getattr(journal, "over_limit", None):
+            return False
+        indicators = raw.get("dora_indicators")
+        if (not indicators or "?" in indicators or indicators != confirmed.get("dora_indicators")
+                or raw["melds"] != confirmed.get("melds")):
+            return False
+        for seat in OTHERS:
+            info = raw["melds"].get(seat)
+            if not info or not info["complete"]:
+                return False
+            for g in info["groups"]:
+                names = g["tiles"][1:3] if g["kind"] == "ankan" else g["tiles"]
+                if g.get("inferred") or any(name not in IDS for name in names):
+                    return False
+        return all(
+            seat in journal.previous and rows[seat] == tuple(t.name for t in journal.stable[seat])
+            and all(t.name in IDS and t.confidence >= .88 for t in journal.previous[seat])
+            for seat in SEATS
+        )
+
+    def _recover_count(self, journal, rows, visible, elapsed):
+        if (elapsed <= self.valid_after or self.latest[2] is None
+                or not visible[IDS[self.count_error[1]]]
+                or not self._verified_counts(journal, rows)):
+            self._clean = None
+            return
+        # 相同的完整桌面连续可见。换牌、重定位、遮挡和停帧均打断计时。
+        signature = rows, visible, journal.previous_table["melds"], journal.previous_table["dora_indicators"]
+        if self._clean:
+            previous, since, last, n = self._clean
+            if previous == signature and last > self.valid_after and 0 < elapsed - last <= .6:
+                if n + 1 >= 5 and elapsed - since >= 1.25:
+                    self.count_recovered = self.count_error
+                    self.count_error = self._clean = None
+                    return
+                self._clean = signature, since, elapsed, n + 1
+                return
+        self._clean = signature, elapsed, elapsed, 1
 
     def _check_count(self, number, elapsed, excess):
         # 副露比来源家的牌河缩短先确认。短暂重复仍只丢弃快照，不改变本局鸣牌。
@@ -178,18 +224,24 @@ class Feed:
         frames += 1
         self._excess = tile, since, frames
         if not self.count_error and frames >= 3 and elapsed - since >= .75:
+            self.count_recovered = None
             self.count_error = number, tile, count
 
     def publish(self, journal, frame, reader, elapsed):
         number = journal.round
         if not self.latest or self.latest[0] != number:
             self._excess = None
-            self.count_error = None
+            self._clean = None
+            if self.count_error and self.count_error[0] != number:
+                self.count_error = None
+            if self.count_recovered and self.count_recovered[0] != number:
+                self.count_recovered = None
             self.previous = self.candidate = self.button = self.seen_dealer = None
             self.history = None
         elif elapsed - self.latest[1] > 0.85 or self.latest[1] <= self.valid_after:
             self.history = None
         if reader.status != "visible" or journal.last_status != "visible":
+            self._clean = None
             self._check_count(number, elapsed, journal.over_limit if journal.last_status == "inconsistent" else None)
             self.history = None
             self.previous = self.candidate = self.seen_dealer = None
@@ -247,6 +299,8 @@ class Feed:
             position = self.history.update(journal, position)
         seed = reader.fork() if position and not partial and isinstance(reader, Reader) else None
         self.latest = number, elapsed, position, seed
+        if self.count_error:
+            self._recover_count(journal, rows, visible, elapsed)
 
     def _fresh(self, number, elapsed):
         data = self.latest

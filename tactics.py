@@ -103,12 +103,20 @@ class Tactics(RoundState):
     def refresh(self, s, t):
         if self.feed is not None:
             elapsed = t - s.zero
+            current = self.feed.read(s.index, elapsed)
             error = self.count_error(s.index)
-            if not self.skip_calls and error:
+            if error and (not self.skip_calls or self._count_lock is not None):
+                if self._count_lock is not error:
+                    s.log("tile_count_anomaly",
+                          f"第 {s.index} 小局公开牌 {error[1]} 共 {error[2]} 张，复核期间跳过吃碰杠，继续出牌。")
+                self._count_lock = error
                 self.skip_calls = True
-                s.log("tile_count_anomaly",
-                      f"第 {s.index} 小局公开牌 {error[1]} 共 {error[2]} 张，本小局跳过吃碰杠，继续出牌。")
-            self.update_position(self.feed.read(s.index, elapsed), elapsed,
+            elif (self._count_lock is not None and current is not None
+                  and self._count_lock is getattr(self.feed, "count_recovered", None)):
+                self.skip_calls = False
+                self._count_lock = None
+                s.log("tile_count_recovered", f"第 {s.index} 小局公开牌已连续复核，解除牌数保护。")
+            self.update_position(current, elapsed,
                                  locked=s.clicked is not None or bool(s.declared))
 
     def remember_rest(self, frame, xs, labels, *, before=()):
