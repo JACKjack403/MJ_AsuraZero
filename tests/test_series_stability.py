@@ -37,6 +37,31 @@ class SeriesStability(TestCase):
         with patch("main.now", return_value=t), patch("play_input.perf_counter", return_value=t):
             self.s.advance(frame, t, t - .1)
 
+    def test_electron_lingering_light_only_suppresses_verified_rest_warning(self):
+        s = self.s
+        self.w.electron = True
+        a = lit(board(HAND[:-1]))
+        s.tactics.remember_rest(a, XS[:-1], HAND[:-1])
+        s.own_at = s.unread_since = s.zero
+        t = s.zero + 2.6
+        with patch("series.read_hand") as read:
+            self.assertFalse(s.verified_rest_only(a, s.zero + 2.4))
+            read.assert_not_called()
+        self.assertFalse(s.verified_rest_only(board(), t))
+        with patch("series.read_hand", return_value=("?",) + HAND[1:-1]):
+            self.assertFalse(s.verified_rest_only(a, t))
+        for target, key, value in ((s.short_turn, "clock_seen", True), (s.timer, "deadline", t),
+                                   (s, "clicked", t), (s, "turn", s.zero), (s, "declared", XS),
+                                   (s, "kan_size", 14), (s.recovery, "deadline", t)):
+            with patch.object(target, key, value):
+                self.assertFalse(s.verified_rest_only(a, t))
+        with patch("series.buttons", return_value={"win": (483, 414)}):
+            self.assertFalse(s.verified_rest_only(a, t))
+        self.assertTrue(s.action_overdue(a, t))
+        self.assertIsNone(s.unread_since)
+        self.assertIsNone(s.own_at)
+        self.w.click.assert_not_called()
+
     def test_unread_turn_warns_once_then_plays_from_new_frame(self):
         s = self.s
         for dt in (0, .2, 1.1, 2.6, 3.1):

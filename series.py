@@ -16,7 +16,7 @@ from play_state import RoomState
 from river_log import Observer
 from strategy import DAGUO, ORIGINAL, SOUL_LEVELS
 from table_identity import TableIdentity
-from play_read import hand as read_hand, lit_opponent
+from play_read import hand as read_hand, lit_opponent, offer_layout
 from window import ClientClosed, Halt, Interrupted, ManualStop, SceneChanged, Window
 
 
@@ -535,6 +535,25 @@ class Match(Session):
         else:
             self.riichi_rest_sample = self.turn, rest, t
 
+    def verified_rest_only(self, a, t):
+        """仅在普通读牌提醒到期时复核已确认的余牌，不结束巡次或授权操作。"""
+        if (self.turn is not None or not self.tactics or not self.tactics.rest_image
+                or getattr(self.w, "electron", False) is not True
+                or not any(at is not None and t - at >= 2.5 for at in (self.own_at, self.unread_since))):
+            return False
+        if (not self.playing or self.exchange_active or self.clicked is not None or self.sent_discard
+                or self.pending_discard or self.declared or self.meld_pending or self.special_started is not None
+                or self.recovery.deadline is not None or self.short_turn.clock_seen or self.timer.deadline is not None
+                or self.tactics.call_sent_at is not None or self.tactics.prompt or self.prompt_win
+                or layout(a) or v.choosing_discard(a) or buttons(a, include_pon=True)):
+            return False
+        rest = self.tactics.rest_image
+        frame, xs = offer_layout(a)
+        if len(xs) != len(rest.xs):
+            return False
+        labels = read_hand(frame, xs, verify=True)
+        return "?" not in labels and labels == rest.labels and rest.aligned(xs, labels, draw=False)
+
     def action_overdue(self, a, t):
         """连续确认对手换手并更新提醒。旧超时不屏蔽新帧和操作反馈。"""
         # 摊牌可能先清掉自摸状态，随后才出现演出或更新分数。只记原有提醒窗口，
@@ -558,6 +577,11 @@ class Match(Session):
         if self.auto_win_at is not None:
             self.unread_since = None
             return False
+        if self.verified_rest_only(a, t):
+            self.own_at = self.unread_since = None
+            self.missing_light = 0
+            self.clear_help(t)
+            return True
         previous, self.opponent_sample = self.opponent_sample, None
         web = getattr(self.w, "web_mode", False) is True
         if not web and self.recovery.deadline is None:
