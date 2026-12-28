@@ -54,6 +54,31 @@ class WaitingTable(TestCase):
         self.w.reload.assert_not_called()
         self.w.click.assert_not_called()
 
+    def test_passive_capture_gap_ends_stale_down_chain_without_restarting_queue(self):
+        def frame_ok(a, t, prev):
+            self.assertIsNone(self.m.rematch_deadline)
+            self.assertIsNone(self.m.reward_stale_until)
+            self.assertIsNone(self.m.exchange_stale_until)
+            self.assertEqual(self.m.rematch_clicks, 1)
+        self.m.rematch_clicks = 1
+        self.m.rematch_deadline = self.m.reward_stale_until = self.m.exchange_stale_until = self.m.zero + 30
+        self.m.advance = Mock(side_effect=frame_ok)
+        self.w.frame.side_effect = [Interrupted("截图"), board(()), Interrupted("截图")]
+        with self.assertRaisesRegex(Halt, "匹配.*180"):
+            self.drive(2, [31, 179.9, 180])
+        self.m.advance.assert_called_once()
+        self.w.click.assert_not_called()
+
+    def test_interrupt_preserves_clicks_but_not_old_expiry(self):
+        self.m.rematch_deadline = self.m.reward_stale_until = self.m.exchange_stale_until = self.m.zero + 30
+        self.m.rematch_clicks = 1
+        self.m.interrupt(self.m.zero, "截图中断")
+        self.assertIsNone(self.m.rematch_deadline)
+        self.assertIsNone(self.m.reward_stale_until)
+        self.assertIsNone(self.m.exchange_stale_until)
+        self.assertEqual(self.m.rematch_clicks, 1)
+        self.w.click.assert_not_called()
+
     def test_queue_deadline_survives_failures_and_successful_polls(self):
         self.w.frame.side_effect = [board(()), Interrupted("截图"), board(()), Interrupted("截图")]
         self.m.advance = Mock()

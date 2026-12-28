@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import cv2
 
-from river import Reader
+from river import LABELS, Reader
 from table_state import IDS, OTHERS, SEATS, Position, Rival
 
 
@@ -161,15 +161,36 @@ class Feed:
         self.candidate = None
         self.button = None
         self.seen_dealer = None
+        self._excess = None
+        self.count_error = None
+
+    def _check_count(self, number, elapsed, excess):
+        # 副露比来源家的牌河缩短先确认。短暂重复仍只丢弃快照，不改变本局鸣牌。
+        if not excess:
+            self._excess = None
+            return
+        tile, count = excess
+        if (not self._excess or self._excess[0] != tile or not self.latest
+                or elapsed - self.latest[1] > .85):
+            self._excess = tile, elapsed, 1
+            return
+        _, since, frames = self._excess
+        frames += 1
+        self._excess = tile, since, frames
+        if not self.count_error and frames >= 3 and elapsed - since >= .75:
+            self.count_error = number, tile, count
 
     def publish(self, journal, frame, reader, elapsed):
         number = journal.round
         if not self.latest or self.latest[0] != number:
+            self._excess = None
+            self.count_error = None
             self.previous = self.candidate = self.button = self.seen_dealer = None
             self.history = None
         elif elapsed - self.latest[1] > 0.85 or self.latest[1] <= self.valid_after:
             self.history = None
         if reader.status != "visible" or journal.last_status != "visible":
+            self._check_count(number, elapsed, journal.over_limit if journal.last_status == "inconsistent" else None)
             self.history = None
             self.previous = self.candidate = self.seen_dealer = None
             self.latest = number, elapsed, None, None
@@ -203,7 +224,18 @@ class Feed:
                 last = self.candidate
         position = snapshot(journal, self.button, last)
         # 被鸣走的牌可能暂时同时出现在牌河和副露，等画面稳定后再采用。
-        if max(position.visible((), ())) > 4:
+        visible = position.visible((), ())
+        count = max(visible)
+        excess = None
+        if count > 4 and not partial:
+            tile = visible.index(count)
+            # 末张被鸣走后，牌河要四帧才能确认缩短。旧末张尚在时不累计该牌。
+            shrinking = any(len(rows[s]) < len(row) and IDS.get(row[-1].name) == tile
+                            for s, row in journal.stable.items())
+            if not shrinking:
+                excess = LABELS[tile], count
+        self._check_count(number, elapsed, excess)
+        if count > 4:
             self.previous = self.candidate = None
             position = None
         if partial or position is None:

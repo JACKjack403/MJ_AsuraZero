@@ -51,6 +51,23 @@ class Check(NamedTuple):
     foreground: bool
 
 
+class ConfirmCheck:
+    """一次按下前共用同一帧的续局识别结果。下一帧必须重新认弹窗。"""
+
+    def __init__(self, target):
+        self.stale = False
+        self.target = target
+        self.frame = None
+
+    def __call__(self, frame):
+        if frame is not self.frame:
+            self.result = inspect(frame)
+            self.frame = frame
+        point = self.result.point
+        return (self.result.foreground and point is not None
+                and max(abs(x-y) for x, y in zip(point, self.target)) <= 6)
+
+
 def _active_button(frame, x, y, question):
     """用同一帧内的面板、白字和按钮两侧校准亮度，允许黄色高光被截白。"""
     panel = float(np.median(frame[y - 34 : y - 26, x - 45 : x + 46, 1]))

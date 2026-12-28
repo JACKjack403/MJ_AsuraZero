@@ -3,7 +3,7 @@ const {app,BrowserWindow,globalShortcut,ipcMain,shell,dialog}=require('electron'
 const net=require('node:net')
 const readline=require('node:readline')
 const fs=require('node:fs'),path=require('node:path')
-const {Engine,out}=require('./engine.cjs')
+const {Engine,out,python}=require('./engine.cjs')
 const panelTest=process.argv.includes('--panel-test')
 const offline=panelTest||process.argv.includes('--self-test')
 const preview=!offline&&process.argv.includes('--preflight')
@@ -177,6 +177,29 @@ async function boot(){
     show:false,title:'修罗助手 · 牌桌预览',backgroundColor:'#101725',autoHideMenuBar:true,
     webPreferences:{...prefs,preload:path.join(__dirname,'ui-bridge.cjs')}})
   ui.setMenu(null)
+  // Windows 有时会保留 D3D 子窗挂接前的位置。只在预览显示或改变尺寸后检查。
+  if(process.platform==='win32'){
+    let timer
+    const schedule=()=>{
+      clearTimeout(timer)
+      timer=setTimeout(()=>{
+        if(closing||ui.isDestroyed()||!ui.isVisible()||ui.isMinimized())return
+        try{
+          const gpu=app.getAppMetrics().find(p=>p.type==='GPU')
+          if(!gpu)return
+          const hwnd=ui.getNativeWindowHandle().readUInt32LE()
+          require('node:child_process').execFile(python,
+            ['-B','-X','utf8',path.join(__dirname,'preview_surface.py'),String(hwnd),String(process.pid),String(gpu.pid)],
+            {windowsHide:true,timeout:3500},(err,stdout)=>{
+              if(err)console.warn('预览窗口校正未完成',err.code)
+              else if(stdout.trim())console.log('预览窗口',stdout.trim())
+            })
+        }catch{console.warn('预览窗口检查不可用')}
+      },180)
+    }
+    for(const event of ['show','restore','resized','maximize','unmaximize'])ui.on(event,schedule)
+    ui.on('hide',()=>clearTimeout(timer))
+  }
   ui.webContents.setWindowOpenHandler(()=>({action:'deny'}))
   ui.webContents.on('will-navigate',e=>e.preventDefault())
   ui.on('close',e=>{

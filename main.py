@@ -234,6 +234,7 @@ class Session:
         self.confirm_attempts = 0
         self.confirm_probes = 0
         self.selection_probes = {}
+        self.exchange_stale_until = None
         self.pending_confirm = None
         self.confirm_transition = False
         self.confirm_visible = 0
@@ -258,6 +259,17 @@ class Session:
         self.recheck_after_dark = False
         self.progress_sample = None
 
+    def stale_exchange(self):
+        # 只退回明确未下发的按下。普通复核失败和已发点击沿用原有上限。
+        if getattr(self.w, "stale_stage", None) != "exchange":
+            self.exchange_stale_until = None
+            return False
+        if self.exchange_stale_until is None:
+            self.exchange_stale_until = now() + 30
+        elif now() >= self.exchange_stale_until:
+            raise Halt("换牌截图连续 30 秒未能恢复，请检查牌桌")
+        return True
+
     def confirm(self):
         if self.exchange_submitted or self.confirm_attempts >= 2 or self.confirm_expired:
             return
@@ -270,12 +282,16 @@ class Session:
             submitted = self.actions.press(618, 414, exchange=True)
             self.actions.rest()
             if not submitted:
+                if self.stale_exchange():
+                    self.confirm_probes -= 1
+                    return
                 self.exchange_blocked(None, "尚未复核到选满三张和可用的确认按钮")
                 return
         elif not self.act(618, 414, verify=lambda a: self.on_table(a) and v.selected(a)
                           and not v.exchange_waiting(a)):
             self.exchange_blocked(None, "换牌确认条件已变化")
             return
+        self.exchange_stale_until = None
         self.report_count(3)
         self.exchange_issue = None
         self.last_confirm = now()
@@ -421,10 +437,16 @@ class Session:
 
             if not self.actions.press(x, 503, verify=still_available):
                 self.actions.rest()
+                if self.stale_exchange():
+                    self.selection_probes[x] = tries
+                    if expected == count:
+                        self.selection_tries -= 1
+                    return
                 self.log("exchange_changed", x)
                 if failure:
                     self.exchange_blocked(*failure)
                 return
+            self.exchange_stale_until = None
             self.log("exchange_click", expected + 1)
         self.select_at = now()
         self.log("select", pending)
@@ -487,7 +509,7 @@ class Session:
         with open(self.folder / "events.csv", "a", encoding="utf-8", newline="") as f:
             csv.writer(f).writerow(row)
         print(*row, flush=True)
-        if name == "options":
+        if name in ("options", "tile_count_anomaly"):
             self.emit("log", info)
         elif name == "exchange_click":
             self.emit("log", f"换牌已点击第 {info}/3 张")
@@ -1000,6 +1022,8 @@ class Session:
         original = self.tactics.hand if self.tactics else ()
         centers = self.tactics.xs if self.tactics else ()
         def verify(frame):
+            if kind == "kan" and self.tactics and self.tactics.count_error(self.index):
+                return False
             if not self.on_table(frame) or not v.own(frame) or v.exchange(frame):
                 return False
             opts = buttons(frame, include_pon=True)
@@ -1302,10 +1326,11 @@ class Session:
             if self.tactics:
                 skipped = self.prompt_sent("skip")
                 self.tactics.response(self, a, t, status)
-                if (self.level == DAGUO and getattr(self.w, "electron", False) is True
+                if ((self.tactics.skip_calls or self.level == DAGUO and getattr(self.w, "electron", False) is True)
                         and not skipped and self.prompt_sent("skip")):
                     keys = set(self.prompt_options)
-                    if "skip" in keys and keys & {"chi", "pon"} and keys <= {"chi", "pon", "kan", "skip"}:
+                    opponent = keys & {"chi", "pon"} or (self.tactics.skip_calls and "kan" in keys)
+                    if "skip" in keys and opponent and keys <= {"chi", "pon", "kan", "skip"}:
                         self._opponent_skip = self.prompt_probes["skip"]
             elif t - self.last_skip > 0.75 and t - self.last_special > .3:
                 opts = buttons(a, include_pon=True)

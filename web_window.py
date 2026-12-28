@@ -109,6 +109,8 @@ def allowed(match, frame, target, discard=False, right=False, *, verify=None):
             return False
         if getattr(match, "finishing", False):
             return match.ended and verify is not None and _near(target, end_text.progress_confirm(frame))
+        if isinstance(verify, rematch.ConfirmCheck):
+            return target == verify.target and verify(frame)
         check = rematch.inspect(frame)
         if check.foreground:
             return _near(target, check.point)
@@ -372,6 +374,7 @@ class WebWindow:
         return frame, _DARK_LAMP
 
     def click(self, x, y, right=False, discard=False, *, notice=None, exchange=False, verify=None):
+        self.stale_stage = None
         target = (int(x), int(y))
         if not self.match or not (self.match.seen or self.match.awaiting_next):
             raise Halt("未确认修罗对局，禁止点击")
@@ -399,10 +402,27 @@ class WebWindow:
         ):
             return False
         accepted = True
+        stage = None
         if notice is not None:
             result = self.electron and getattr(self.match, "ended", False) is True
+            if result and notice == end_text.REWARD:
+                stage = "reward"
+                # 全宽礼物识字慢时提前留出 100ms 传输余量。快速路径仍直接走按下前检查。
+                started = perf_counter()
             if right or discard or end_text.notice(fresh, electron_result=result) != (notice, target):
+                if stage == "reward":
+                    self.match.log("reward_target_changed", target)
                 return False
+            if stage == "reward" and (
+                (target == end_text.REWARD_BLANK and self.match.reward_stale_until is not None)
+                or perf_counter() - started >= (.85 if target == end_text.REWARD_BLANK else .95)
+            ):
+                latest = self.frame()
+                if (self.layout.uncertain or self.layout.mapping != mapping
+                        or not (np.array_equal(latest, fresh)
+                                or end_text.same_reward_banner(fresh, latest, target))):
+                    self.match.log("reward_frame_changed", target)
+                    return False
         elif discard:
             reason = discard_gate(self.match, fresh, target, right)
             if reason == _DARK_LAMP and verify is not None:
@@ -440,10 +460,37 @@ class WebWindow:
         self.check()
         # 原版仅在“跳过”使用右键。网页改点已核验的跳过按钮，避免浏览器菜单。
         mouse = self.browser.page.mouse
+        if self.electron and isinstance(verify, rematch.ConfirmCheck):
+            if self.match.rematch_deadline is not None:
+                # 慢识字后以新截图授权。像素有变化时在新图上重读完整问题和按钮。
+                latest = self.frame()
+                if (self.layout.uncertain or self.layout.mapping != mapping
+                        or not (np.array_equal(fresh, latest) or verify(latest))):
+                    return False
+                self.match.check_rematch_deadline()
+            stage = "rematch"
+        elif (self.electron and not discard and not right and notice is None
+              and getattr(self.match, "exchange_active", False) is True
+              and (exchange or (y == 503 and callable(verify) and x in self.match.tags))):
+            stage = "exchange"
+            until = self.match.exchange_stale_until
+            if until is not None and perf_counter() >= until:
+                raise Halt("换牌截图连续 30 秒未能恢复，请检查牌桌")
         if settlement:
             if mouse.down(button="left", settlement=True) is False:
                 # 未按下，不松开、不沿用旧坐标。由结算流程限次重读并复核目标。
                 self.match.log("result_recheck", target)
+                return False
+        elif stage:
+            if stage == "reward" and self.match.reward_stale_until is not None:
+                if perf_counter() >= self.match.reward_stale_until:
+                    raise Halt("奖励页截图连续 30 秒未能恢复，请检查结算页")
+            if mouse.down(button="left", stage=stage) is False:
+                # 尚未按下。退出本轮，下一帧重新判断通知、弹窗或已选张数。
+                self.stale_stage = stage
+                if stage == "rematch":
+                    verify.stale = True
+                self.match.log(stage + "_recheck", target)
                 return False
         else:
             mouse.down(button="left")

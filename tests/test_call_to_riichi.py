@@ -1,6 +1,7 @@
 """对手鸣牌转自摸立直。用实战的手牌和间隔重建，点击只发给测试替身。"""
 
 from pathlib import Path
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -8,6 +9,8 @@ from unittest.mock import Mock, patch
 from calls_ai import Call
 from countdown import Reading
 from position_ai import Feed
+from river import SEATS, Tile
+from river_log import Journal
 from series import Match
 from strategy import DAGUO, SOUL
 from table_state import Position, Rival
@@ -59,6 +62,105 @@ class CallToRiichi(TestCase):
                     kan if kind == "kan" else declare) as policy):
             s.step(frame, t, t-.03)
         return [call.args[1] for call in policy.call_args_list]
+
+    def publish_counts(self, s, times, *, quad="2s", discard="2s", raw=False, transient=None):
+        journal = Journal(s.folder)
+        reader = SimpleNamespace(board=None, status="visible")
+        rows = {seat: [] for seat in SEATS}
+        rows["self"] = [Tile(discard, 1.)] * (5 if raw else 1)
+        with patch("position_ai.dealer", return_value=None):
+            for i, dt in enumerate(times):
+                current = dict(rows, self=[]) if transient == "shorter" and i >= 2 else rows
+                journal.update(s.index, dt, current)
+                journal.table.confirmed["melds"] = {"top": {"groups": [
+                    {"tiles": [quad] * 4, "kind": "kakan", "base": quad}]}}
+                if transient == "covered":
+                    journal.obscured.add("self")
+                s.tactics.feed.publish(journal, self.call, reader, dt)
+
+    def test_fifth_tile_skips_only_calls_until_next_round(self):
+        s = self.session()
+        s.index = 1
+        self.publish_counts(s, (0, .25, .51, .77, 1.01))
+        self.assertIsNone(s.tactics.feed.read(1, 1.02))
+        # 牌名随后又变回东风，当前小局的保护仍须保留。
+        self.publish_counts(s, (1.25, 1.51), quad="1z")
+        self.assertIsNotNone(s.tactics.feed.read(1, 1.52))
+        with patch("decision_wait.evaluate") as policy:
+            for i, key in enumerate(("chi", "pon", "kan")):
+                opts = {key: READY, "skip": SKIP}
+                self.step(s, 2+i, self.call, opts)
+                self.step(s, 2.7+i, self.call, opts)
+                self.assertEqual(self.pressed, [SKIP] * (i+1))
+                if i < 2:
+                    for _ in range(2):
+                        s.report_options({}, self.call)
+            policy.assert_not_called()
+        self.step(s, 5.1, self.draw, DRAW)
+        self.step(s, 5.5, self.draw, DRAW)
+        self.assertEqual(self.pressed, [SKIP, SKIP, SKIP, READY])
+        self.assertTrue(s.declared)
+        events = (s.folder / "events.csv").read_text(encoding="utf-8-sig")
+        self.assertEqual(events.count(",tile_count_anomaly,"), 1)
+        self.assertIn("2s", events)
+        s.tactics.new_round()
+        s.index = 2
+        s.tactics.refresh(s, s.zero + 6)
+        self.assertFalse(s.tactics.skip_calls)
+
+    def test_count_error_preserves_win_and_never_guesses_changed_or_unknown_buttons(self):
+        s = self.session()
+        self.publish_counts(s, (0, .25, .50, .75), raw=True)
+        won = {"win": READY, "skip": SKIP}
+        self.step(s, 1, self.call, {"uncertain": READY, "skip": SKIP})
+        self.assertTrue(s.tactics.skip_calls)
+        self.step(s, 2, self.call, CALL, fresh=self.draw)
+        self.assertEqual(self.pressed, [])
+        self.step(s, 3, self.call, won)
+        self.assertEqual(self.pressed, [READY])
+        self.assertTrue(s.prompt_sent("win"))
+
+    def test_count_error_skips_own_kan_but_keeps_riichi_policy(self):
+        for declare in (True, False):
+            with self.subTest(declare=declare):
+                s = self.session()
+                self.publish_counts(s, (0, .25, .50, .75, 1.0), quad="5p", discard="0p")
+                order = self.step(s, 2, self.draw, KAN_DRAW, declare=declare)
+                order += self.step(s, 2.4, self.draw, KAN_DRAW, declare=declare)
+                self.assertEqual(order, ["riichi"])
+                self.assertEqual(self.pressed, [READY if declare else SKIP])
+
+    def test_count_error_skips_lone_own_kan_and_releases_on_new_hand(self):
+        s = self.session()
+        s.index = 1
+        self.publish_counts(s, (0, .25, .50, .75, 1.0))
+        opts = {"kan": READY, "skip": SKIP}
+        self.assertEqual(self.step(s, 2, board(QUAD), opts), [])
+        self.assertEqual(self.pressed, [SKIP])
+        s.tactics.new_round()
+        s.index = 2
+        s.report_options({}, self.call)
+        s.report_options({}, self.call)
+        with patch.object(s.tactics, "_respond_call") as respond:
+            self.step(s, 3, self.call, CALL)
+            respond.assert_called_once()
+
+    def test_obscured_or_shrinking_river_cannot_lock_out_calls(self):
+        for transient in ("covered", "shorter"):
+            with self.subTest(transient=transient):
+                s = self.session()
+                self.publish_counts(s, (0, .25, .5, .75, 1., 1.25), transient=transient)
+                self.assertIsNone(s.tactics.feed.count_error)
+
+    def test_short_overlap_different_tile_and_opaque_gap_do_not_disable_calls(self):
+        s = self.session()
+        self.publish_counts(s, (0, .25, .52, .81))
+        self.publish_counts(s, (1., 1.25), quad="1z")
+        self.publish_counts(s, (1.5, 1.75, 2., 2.25))
+        self.publish_counts(s, (2.3, 2.55, 2.83), quad="5s", discard="5s")
+        self.publish_counts(s, (6., 6.3, 6.6))
+        s.tactics.refresh(s, s.zero + 6.7)
+        self.assertFalse(s.tactics.skip_calls)
 
     def test_skipped_call_does_not_block_riichi_with_zero_one_or_two_empty_frames(self):
         for gap in range(3):

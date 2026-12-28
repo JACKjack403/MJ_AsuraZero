@@ -64,9 +64,19 @@ class Tactics(RoundState):
         table, saved = self._soul_cache
         return saved is d and table == TurnPolicy.capture(self).table
 
+    def count_error(self, number):
+        error = getattr(self.feed, "count_error", None)
+        if self.level in strategy.CALL_LEVELS and isinstance(error, tuple) and error[0] == number:
+            return error
+
     def refresh(self, s, t):
         if self.feed is not None:
             elapsed = t - s.zero
+            error = self.count_error(s.index)
+            if not self.skip_calls and error:
+                self.skip_calls = True
+                s.log("tile_count_anomaly",
+                      f"第 {s.index} 小局公开牌 {error[1]} 共 {error[2]} 张，本小局跳过吃碰杠，继续出牌。")
             self.update_position(self.feed.read(s.index, elapsed), elapsed,
                                  locked=s.clicked is not None or bool(s.declared))
 
@@ -156,12 +166,17 @@ class Tactics(RoundState):
             if poll == "changed":
                 self.prompt = self.prompt.reset_evidence(t - s.zero)
                 return
+            if self.skip_calls:
+                # 跳过只复核对手提示和新画面，不再等待有冲突的牌河。
+                self.prompt.issue = "本小局牌数异常"
+                self._end_unresolved(s, frame, opts, t)
+                return
             if poll == "wait":
                 return
             if poll == "expired":
                 self._end_unresolved(s, frame, opts, t)
                 return
-        if s.prompt_available("call"):
+        if not self.skip_calls and s.prompt_available("call"):
             self._respond_call(s, frame, t, opts, until=until)
         if frame is not None and self.prompt is not None:
             # 只有识别、决策或移动后复核未完成时才读秒，不拖慢正常首帧。
@@ -308,6 +323,9 @@ class Tactics(RoundState):
             return
 
         def verify(current):
+            # 决策期间后台也可能刚确认异常，尚未按下的鸣牌留到下一帧跳过。
+            if self.count_error(s.index):
+                return False
             return s.on_table(current) and same_source(current) and offer.verify(
                 current, p, confirmed=confirmed, reader=self.call_reader)
 
@@ -481,8 +499,11 @@ class Tactics(RoundState):
         original = opts.copy()
         try:
             if "kan" in opts:
-                self.kan = (TurnPolicy.capture(self).own_kan() if until is None
-                            else self._bounded(s, "kan", until))
+                if self.skip_calls:
+                    self.kan = None
+                else:
+                    self.kan = (TurnPolicy.capture(self).own_kan() if until is None
+                                else self._bounded(s, "kan", until))
                 if not self.kan:
                     opts.pop("kan")
                     if "riichi" not in opts:

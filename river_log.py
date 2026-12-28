@@ -56,7 +56,7 @@ def _key(row):
 
 def _over_limit(rivers):
     counts = Counter(_normal(t.name) for row in rivers.values() for t in row if t.name != "?")
-    return any(n > 4 for n in counts.values())
+    return next(((name, n) for name, n in counts.items() if n > 4), None)
 
 
 class Journal:
@@ -91,7 +91,8 @@ class Journal:
             self.last_status = None
         status = status or ("visible" if rivers is not None else "unavailable")
         observed = rivers
-        if rivers is not None and _over_limit(rivers):
+        self.over_limit = _over_limit(rivers) if rivers is not None else None
+        if self.over_limit:
             # 原始误读留作诊断，不能累计确认帧或沿用旧快照。
             status = "inconsistent"
             rivers = None
@@ -180,7 +181,8 @@ class Journal:
                     changes.append(("shorter", {"seat": seat, "removed": removed}))
                     del stable[len(row) :]
             # 不同位置独立确认，旧值和新值合并后仍须满足四张上限。
-            if _over_limit(candidate):
+            self.over_limit = _over_limit(candidate)
+            if self.over_limit:
                 status = "inconsistent"
             else:
                 self.stable = candidate
