@@ -245,7 +245,7 @@ def melds(img, seat):
     return {"groups": groups, "complete": True}
 
 
-def read_melds(frame, board, seat, region):
+def _read_melds(frame, board, seat, region):
     result = melds(region, seat)
     groups = result["groups"]
     if seat == "top" and result["complete"] and any(g.get("inferred") for g in groups):
@@ -274,6 +274,43 @@ def read_melds(frame, board, seat, region):
                 and groups[: len(result["groups"])] == result["groups"]
             ):
                 return candidate
+    return result
+
+
+def meld_excess(groups):
+    if len(groups) < 2:
+        return None
+    counts = {}
+    for g in groups:
+        for tile in g["tiles"]:
+            name = normal(tile if tile != "?" else g.get("base", "?"))
+            if name != "?":
+                counts[name] = counts.get(name, 0) + 1
+    return next(((name, n) for name, n in counts.items() if n > 4), None)
+
+
+def read_melds(frame, board, seat, region):
+    result = _read_melds(frame, board, seat, region)
+    groups = result["groups"]
+    excess = meld_excess(groups)
+    if seat != "top" or (result["complete"] and not excess):
+        return result
+    # 对家远端错位能把顺子切成假碰。只在断组且第二组确有牌面，或组间
+    # 超限时补查。两个相邻裁切必须一致，且不能覆盖已读清的组。
+    if not excess and (not _has_faces(region[:, 96:]) or _face_ratio(region[4:21, 100:146]) < .3):
+        return result
+    first = None
+    for dx in (-4, -6):
+        b = river.Board(board.x + dx * board.sx, board.y - 3 * board.sy, board.sx, board.sy)
+        candidate = melds(rect(frame, b, seat), seat)
+        fresh = candidate["groups"]
+        if (not candidate["complete"] or len(fresh) < max(2, len(groups))
+                or meld_excess(fresh) or any("?" in g["tiles"] or g.get("inferred") for g in fresh)
+                or any(not a.get("inferred") and a != b for a, b in zip(groups, fresh))):
+            break
+        if candidate == first:
+            return candidate
+        first = candidate
     return result
 
 

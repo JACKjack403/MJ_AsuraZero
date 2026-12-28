@@ -234,8 +234,9 @@ class Feed:
                             for s, row in journal.stable.items())
             if not shrinking:
                 excess = LABELS[tile], count
-        self._check_count(number, elapsed, excess)
-        if count > 4:
+        conflict = getattr(journal.table, "over_limit", None)
+        self._check_count(number, elapsed, excess or (conflict if not partial else None))
+        if count > 4 or conflict:
             self.previous = self.candidate = None
             position = None
         if partial or position is None:

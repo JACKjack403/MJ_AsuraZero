@@ -1,7 +1,7 @@
 """同一小局内，按区域独立确认公开信息。"""
 
 from river import SEATS
-from table_read import retirement
+from table_read import meld_excess, retirement
 
 
 class TableHistory:
@@ -11,6 +11,7 @@ class TableHistory:
         self.winners = []
         self.base_count = None
         self.marker_floor = 0
+        self.over_limit = None
 
     def interrupt(self):
         self.pending.clear()
@@ -40,6 +41,7 @@ class TableHistory:
         return True
 
     def update(self, data):
+        self.over_limit = None
         if data is None:
             self.interrupt()
             return []
@@ -52,6 +54,12 @@ class TableHistory:
                 events.append((key, {"value": value}))
 
         for seat, info in data["melds"].items():
+            excess = meld_excess(info["groups"])
+            if excess:
+                # 原始读数留给牌数保护，不能写入已确认的副露。
+                self.over_limit = excess
+                self.pending.pop(seat, None)
+                continue
             if not self._stable(seat, info) or not info["complete"]:
                 continue
             saved = confirmed.setdefault("melds", {})
