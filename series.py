@@ -1019,7 +1019,7 @@ class Match(Session):
             previous = point
 
     def run_game(self, position, target, stop):
-        observer = Observer(self.folder, self.emit)
+        observer = Observer(self.folder, self.emit, record=self.record)
         observer.connect(self.tactics)
         recover_draw = self.level == DAGUO and getattr(self.w, "electron", False) is True
         token = avatar_check.set(AvatarCheck(recover_draw=recover_draw) if self.level in SOUL_LEVELS else None)
@@ -1230,6 +1230,9 @@ class Match(Session):
                   and players_at is None and not self.exchange_submitted) or t - start > 2400:
                 self.snapshot(a, "unknown")
                 raise Halt("牌桌状态长时间没有更新，已停止")
+            if (self.record and self.wait_hint and self.playing and self.last_board == t
+                    and not self.ended and observer.debug_frames):
+                observer.debug_frames.offer(a, self.index, t - self.zero, "attention")
             if self.record and self.seen and t - self.shot_at > 1:
                 self.snapshot(a)
             prev = t

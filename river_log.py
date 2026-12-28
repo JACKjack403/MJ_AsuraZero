@@ -4,6 +4,9 @@ import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
+
+import cv2
 
 from diagnostics import background_error
 
@@ -207,11 +210,53 @@ class Journal:
             self.last_written = elapsed
 
 
+class AnomalyFrames:
+    """仅调试模式启用。单张在途，忙时直接放弃，不占用牌河线程编码。"""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="anomaly")
+        self.lock = Lock()
+        self.job = None
+        self.saved = set()
+
+    def offer(self, frame, number, elapsed, reason, board=None):
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            key = number, reason
+            if key in self.saved or len(self.saved) >= 24 or (self.job and not self.job.done()):
+                return
+            name = f"{elapsed:08.3f}_r{number}_anomaly_{reason}"
+            self.job = self.worker.submit(self._write, name, frame.copy(), board)
+            self.saved.add(key)
+        except Exception:  # 调试留图失败不能干扰操作或牌河观察
+            pass
+        finally:
+            self.lock.release()
+
+    def _write(self, name, frame, board):
+        try:
+            ok, png = cv2.imencode(".png", frame, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            if not ok:
+                raise ValueError("PNG")
+            (self.folder / (name + ".png")).write_bytes(png.tobytes())
+            if board is not None:
+                coords = {k: getattr(board, k) for k in ("x", "y", "sx", "sy")}
+                (self.folder / (name + ".json")).write_text(json.dumps(coords), encoding="utf-8")
+        except Exception as exc:
+            background_error(self.folder, "anomaly_png", exc)
+
+    def close(self):
+        self.worker.shutdown(wait=True)
+
+
 class Observer:
     """固定一个 CPU 工作线程。识别忙时跳帧，不积压截图。"""
 
-    def __init__(self, folder, emit):
+    def __init__(self, folder, emit, *, record=False):
         self.journal = Journal(folder)
+        self.debug_frames = AnomalyFrames(folder) if record else None
         # 助手路径已由上游核验修罗牌桌。
         self.reader = TableReader(shura=True)
         self.emit = emit
@@ -257,6 +302,18 @@ class Observer:
             self.journal.update(number, elapsed, rivers, self.reader.extra, self.reader.status)
             if self.feed is not None:
                 self.feed.publish(self.journal, frame, self.reader, elapsed)
+            if self.debug_frames:
+                reason = None
+                if self.journal.table.over_limit:
+                    reason = "meld_count"
+                elif self.journal.over_limit or getattr(self.feed, "_excess", None):
+                    reason = "tile_count"
+                elif self.journal.table.ankan_conflict:
+                    reason = "ankan_change"
+                elif self.reader.frame_notes:
+                    reason = self.reader.frame_notes[0]
+                if reason:
+                    self.debug_frames.offer(frame, number, elapsed, reason, self.reader.board)
             self.invalid_frames = (
                 self.invalid_frames + 1 if self.journal.last_status == "inconsistent" else 0
             )
@@ -291,3 +348,5 @@ class Observer:
 
     def close(self):
         self.worker.shutdown(wait=True)
+        if self.debug_frames:
+            self.debug_frames.close()

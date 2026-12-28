@@ -337,9 +337,11 @@ def _aligned_ankan(strip, start, group):
     return dict(group, base=normal(name), tiles=["?", name, name, "?"])
 
 
-def read_melds(frame, board, seat, region):
-    result = _read_melds(frame, board, seat, region)
-    result = _check_multiple(frame, board, seat, region, result)
+def read_melds(frame, board, seat, region, notes=None):
+    original = _read_melds(frame, board, seat, region)
+    result = _check_multiple(frame, board, seat, region, original)
+    if notes is not None and result is not original:
+        notes.append("meld_recheck")
     groups = result["groups"]
     if seat != "top" or not any(g["kind"] == "ankan" for g in groups):
         return result
@@ -352,6 +354,8 @@ def read_melds(frame, board, seat, region):
         checked.append(_aligned_ankan(strip, start, g) if kind == "ankan" else g)
         start += {"ankan": 96, "daiminkan": 103}.get(kind, 79)
     if checked != groups and not meld_excess(checked):
+        if notes is not None:
+            notes.append("ankan_recheck")
         return dict(result, groups=checked)
     return result
 
@@ -494,6 +498,7 @@ class TableReader(river.Reader):
 
     def read(self, frame, board=None):
         self.extra = None
+        self.frame_notes = []
         self.status = "unavailable"
         before = self.geometry
         b = self.resolve(frame, board)
@@ -549,7 +554,7 @@ class TableReader(river.Reader):
             groups[seat] = self._cached(
                 seat,
                 stamp,
-                lambda region=region, seat=seat: read_melds(frame, b, seat, region),
+                lambda region=region, seat=seat: read_melds(frame, b, seat, region, self.frame_notes),
                 0.48,
             )
         scores = None
