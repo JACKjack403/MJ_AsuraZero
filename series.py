@@ -1097,6 +1097,10 @@ class Match(Session):
                     except ClientClosed:
                         raise
                     except Interrupted as exc:
+                        # 只在局内明确等待对手的首次取图中断时提前请求新帧。
+                        # 连续失败仍按原间隔退避，换牌、结算与跨桌等待沿用原流程。
+                        quick = (stalled_at is None and opponent_at is not None and self.playing
+                                 and not self.ended and not matching and players_at is None)
                         if stalled_at is None:
                             stalled_at = t
                             if not self.seen:
@@ -1105,7 +1109,7 @@ class Match(Session):
                             self.rematch_deadline = self.reward_stale_until = self.exchange_stale_until = None
                             self.log("wait_capture_retry", str(exc))
                             self.emit("status", "等待画面恢复，暂不操作")
-                        stop.wait(.85)
+                        stop.wait(.08 if quick else .85)
                         continue
                     # 取图可能跨过截止时间。保留原采集起点，避免少算下一次操作耗时。
                     if stop.is_set():

@@ -141,6 +141,18 @@ class WaitingTable(TestCase):
         self.w.reload.assert_not_called()
         self.w.click.assert_not_called()
 
+    def test_only_first_opponent_paint_retry_is_fast(self):
+        self.m.seen = self.m.playing = True
+        self.m.advance = lambda a,t,prev: setattr(self.m, "last_board", t)
+        self.w.frame.side_effect = [board(()), Interrupted("刷新"), Interrupted("刷新"),
+                                    board(()), ManualStop("接管")]
+        with patch("series.lit_opponent", return_value="right"), self.assertRaises(ManualStop):
+            self.drive(1, [.3, .68, 1.83, 2.13])
+        delays = [c.args[0] for c in self.stop.wait.call_args_list]
+        self.assertEqual(delays[1:3], [.08, .85])
+        self.w.click.assert_not_called()
+        self.w.reload.assert_not_called()
+
     def test_same_opponent_cannot_restart_deadline(self):
         self.m.seen = self.m.playing = True
         self.m.advance = lambda a,t,prev: setattr(self.m, "last_board", t)
