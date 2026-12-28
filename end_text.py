@@ -601,6 +601,28 @@ def rank_effect_only(before, latest, target):
     return not any((added[:-h] & added[h:]).any() for h in range(23, 63))
 
 
+def _same_progress_confirm(before, latest, point):
+    """只复核已识别的任务确认。角色动画可穿过任务条背景。"""
+    if not rank_effect_only(before, latest, ("确认", point)):
+        return False
+    # 与 progress_panel 对齐，检查所有任务条的位置与填充长度。
+    def bars(frame):
+        green = cv2.inRange(frame[126:435, 335:520], (35, 150, 20), (185, 255, 160))
+        return sorted((x, y, w, h) for x, y, w, h, n in cv2.connectedComponentsWithStats(green)[2][1:]
+                      if 12 <= x <= 45 and 5 <= w <= 145 and 7 <= h <= 16 and n >= w*h*.8)
+
+    rows = bars(before)
+    if not rows or rows != bars(latest):
+        return False
+    for _, y, _, h in rows:
+        cy = 126 + y + h//2
+        score = np.s_[cy-14:cy+14, 480:544]
+        if cv2.blur(cv2.absdiff(before[score], latest[score]), (4, 4)).max() > 48:
+            return False
+    # 新帧仍须独立通过原有整页识别，包括排除续局、其他选项与缺字。
+    return button(latest, allow_progress=True) == (PROGRESS_OK, point)
+
+
 class ResultCheck:
     """只在一次点击的两道复核之间共用同一帧的结算识字结果。"""
 
@@ -632,9 +654,9 @@ class ResultCheck:
             if not np.array_equal(latest[area], self.frame[area]):
                 return False
         elif word in (PROGRESS_OK, PROGRESS_BLANK):
-            # 任务进度、空白区和备选按钮都不能发生变化。
             if not np.array_equal(latest[126:560, 335:], self.frame[126:560, 335:]):
-                return False
+                if word != PROGRESS_OK or not _same_progress_confirm(self.frame, latest, (x, y)):
+                    return False
         else:
             # 只忽略远离按钮的角色动画。同排新出现的续局按钮必须交还完整识别。
             row = np.s_[y-28:y+29, max(0, x-375):x+376]
