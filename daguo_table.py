@@ -119,7 +119,8 @@ class Flow:
             for seat in path:
                 if seat == 3:
                     hit = min(1., draw / max(1, total - taken))
-                    income = hit * draw_points / max(1, draw)
+                    # 山读修正后，单张的自摸权重可能略小于一。
+                    income = hit * draw_points / draw if draw else 0.
                     taken += 1
                 else:
                     hit, income = rates[seat]

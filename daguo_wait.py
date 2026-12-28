@@ -21,6 +21,7 @@ class Quote:
     reach: float
     rates: tuple
     draw_value: float
+    draw_mass: float
 
     @property
     def net(self):
@@ -52,8 +53,9 @@ def _shape(base, need, wins):
 
 
 class WaitModel:
-    def __init__(self, table, need, flow, value=None):
+    def __init__(self, table, need, flow, value=None, reads=None):
         self.value = value
+        self.reads = reads
         self.table = table
         self.need = need
         self.flow = flow
@@ -118,6 +120,10 @@ class WaitModel:
                 factor *= min(1., .30 + .085 * self.pace)
         if i in self.table.dora:
             weight *= .62
+        if self.reads:
+            weight *= self.reads.ron[i]
+            if shape == "七对":
+                weight *= self.reads.single(i, live[i], declare)
         return weight * (min(.95, factor) if declare else 1.)
 
     def _bonus(self, base, win, stock, total, han, fu):
@@ -160,8 +166,9 @@ class WaitModel:
                 if r:
                     r *= 1 + self._bonus(base, i, stock, total, rh, rf)
             if t:
-                draw += available
-                draw_points += available * t
+                mass = available * self.reads.draw[i] if self.reads else available
+                draw += mass
+                draw_points += mass * t
             if r:
                 mass = effective * self.ease(i, live, past, shape, declare)
                 locked = mass
@@ -173,7 +180,7 @@ class WaitModel:
         cost = (1 - finish) * 1000 * min(.93, .18 + self.pace * .012) if declare else 0.
         speed = (900 + 450 * self.flow.late) * finish
         speed += (1 - self.flow.late) * (min(100, 12 * copies) if copies else -80)
-        return Quote(gain, speed, cost, finish, reach, rates, draw_points / max(1, draw))
+        return Quote(gain, speed, cost, finish, reach, rates, draw_points / draw if draw else 0., draw)
 
     def quote(self, state, wait, declare=False):
         return self.evaluate(state.base, state.live, state.stock, state.past, wait.details, declare)
@@ -188,7 +195,8 @@ class WaitModel:
             return max(now.net, self.evaluate(*args, declared, True).net)
         if not now.reach:
             return now.net
-        future = WaitModel(self.table, self.need, self.flow.after_draw(same_window=True), self.value)
+        future = WaitModel(self.table, self.need, self.flow.after_draw(same_window=True),
+                           self.value, self.reads)
         extra = future.evaluate(*args, declared, True).net - future.evaluate(*args, silent, False).net
         return now.net + now.reach * self.upgrade_weight() * max(0., extra)
 
@@ -213,7 +221,7 @@ class ProjectedWait(Wait):
                     p[-1] *= 1 - hit
                     continue
                 left = max(1, total - taken)
-                hit = p[-1] * min(1., self.drawable / left)
+                hit = p[-1] * min(1., self.quote.draw_mass / left)
                 p[-1] -= hit
                 win += hit
                 for j in range(min(taken, len(sizes) - 1), -1, -1):
@@ -236,7 +244,7 @@ class AttackSearch(Search):
     def __init__(self, *args, model, **kwargs):
         super().__init__(*args, **kwargs)
         self.model = model
-        self.future = WaitModel(self.table, self.need, model.flow.after_draw(), model.value)
+        self.future = WaitModel(self.table, self.need, model.flow.after_draw(), model.value, model.reads)
         self.projections = {}
 
     def wait(self, state, offer=True):

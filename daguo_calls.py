@@ -5,7 +5,9 @@ from dataclasses import replace
 import calls_ai
 import strategy as ai
 import tiles
+from daguo_reads import Reads
 from daguo_table import Flow
+from daguo_value import DiscardValue
 from daguo_wait import AttackSearch, WaitModel
 from soul import State
 from soul_calls import Comparison, Line
@@ -20,11 +22,15 @@ class CallComparison(Comparison):
                       True: Flow(self.p, wall, source=source)}
         self.pass_turns, self.call_turns = self.flows[False].turns, self.flows[True].turns
         self.searches = {}
+        self.snapshot = t
+        self.reads = Reads(self.p, t.river, self.stock, self.left, self.counts)
 
     def _search(self, table, need, calling):
         key = table, calling
         if key not in self.searches:
-            model = WaitModel(table, need, self.flows[calling])
+            t = self.snapshot
+            pricing = DiscardValue(table, self.p, self.stock, t.hand, t.river, t.shown, t.sent)
+            model = WaitModel(table, need, self.flows[calling], pricing, self.reads)
             self.searches[key] = AttackSearch(table, need, self.deadline, self.riichi,
                                               model=model)
         return self.searches[key]
@@ -40,6 +46,13 @@ class CallComparison(Comparison):
             if declared.ron:
                 rows = declared.details
         value = search.model.ready_value(root, silent.details, rows, delayed=True)
+        if calling:
+            # 吃碰后的好形必须两侧都能荣和。单侧有役只按实得张数奖励速度。
+            kinds = sum(bool(w[1] and w[3]) for w in silent.details)
+            if kinds >= 2 and ron >= 5:
+                value += min(85., 9 * ron) * min(1., search.model.flow.throws / 3)
+            elif ron <= 2:
+                value -= min(40., .07 * max(0., value))
         yaku = tuple(sorted({y for row in silent.details if row[3] for y in row[9]}))
         return Line(0, outs, silent.live, value, yaku, ron)
 
@@ -62,12 +75,12 @@ class CallComparison(Comparison):
                 table = replace(search.table, melds=(*search.table.melds, (call.kind, call.meld)))
                 after = self._search(table, search.need - 1, True)
                 ids, counts = tiles._parse(call.rest)
+                reds = red_tiles(call.rest)
                 for cut in set(ids).difference(call.forbidden):
                     after.check()
                     base = tiles._remove(counts, cut)
                     if ai.distance(base, after.need) != 0:
                         continue
-                    reds = red_tiles(call.rest)
                     child = State(base, tiles._remove(root.live, draw),
                                   tiles._remove(root.stock, draw), root.past | {cut},
                                   reds if base[cut] else reds - {cut}, 0)
@@ -76,10 +89,25 @@ class CallComparison(Comparison):
                         chance = flow.throws / flow.turns if call.kind == "pon" else left
                         # 第二次鸣牌还要等对手打出有效牌，预留一圈，不重复使用本巡。
                         quote = after.future.quote(child, wait)
-                        best = max(best, chance * quote.net)
-            benefit += root.live[draw] * best
+                        width = sum(w[1] for w in wait.details if w[3])
+                        best = max(best, chance * quote.net * min(1.15, .75 + .07 * width))
+            live = root.stock[draw] + (root.live[draw] - root.stock[draw]) * flow.payers / 3
+            benefit += live * self.reads.ron[draw] * best
         # 后续舍牌不确定，限制连续鸣牌的贡献，不让它盖过已经确认的进张。
         return min(240., .4 * benefit / max(1, sum(root.stock)))
+
+    def _honor(self, search, root):
+        """役牌碰成后，按留下的实际宝牌奖励兑现速度，不奖励已经打掉的宝牌。"""
+        table = search.table
+        kind, group = table.melds[-1]
+        if kind != "pon" or tiles._IDS[group[0]] not in table.honors:
+            return 0.
+        pricing = search.model.value
+        premium = sum(root.base[i] + pricing.fixed[i] for i in table.dora) + len(root.reds)
+        premium += sum(x.startswith("0") for _, g in table.melds for x in g)
+        # 役牌加三宝已达满贯。第一枚放过后至多还有一枚。
+        first = self.left[tiles._IDS[group[0]]] == 1
+        return (12 + 11 * min(3, premium) + 25 * (premium >= 3) + 6 * first)
 
     def assess(self, search, root, outs, *, calling):
         search.check()
@@ -96,7 +124,8 @@ class CallComparison(Comparison):
             # 远手仅在有明确役种路线时推进。高价值门清多保留一部分立直潜力。
             premium = sum(root.base[i] for i in search.table.dora) + len(root.reds)
             keep = 12 * min(3, premium) if search.table.closed and self.riichi else 0
-            return replace(line, value=line.value + keep)
+            speed = self._honor(search, root) if calling and line.copies else 0.
+            return replace(line, value=line.value + keep + speed)
 
         f = search.project(root, 0, False)
         entry = f.entry
@@ -106,5 +135,10 @@ class CallComparison(Comparison):
         speed = entry.total - entry.dead if search.table.closed else entry.yaku
         income = f.gain5 + .68 * search.model.flow.payers * f.ron5
         value = income + (7 * speed + 50 * entry.bonus) * turns / 5 + 60 * f.ready3
+        if calling:
+            value += self._honor(search, root) * entry.yaku / max(1, entry.total) * turns / 5
+        elif search.table.closed and self.riichi:
+            # 复用已经计过番符的分支，保留门清好形立直以及平和、断幺等有役路线。
+            value += min(90., 4 * entry.wide + 2 * min(entry.wide, entry.yaku)) * turns / 5
         value += self._followup(search, root, outs) * turns / 5
         return Line(1, outs, entry.total, value, f.routes, entry.yaku)

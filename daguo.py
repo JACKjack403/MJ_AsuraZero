@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import soul_opponents
 import tiles
+from daguo_reads import Reads
 from daguo_shape import Development
 from daguo_table import Flow, remaining
 from daguo_value import DiscardValue
@@ -28,6 +29,8 @@ class Attack(Battle):
         self.hand = hand
         self.ids, self.counts = tiles._parse(hand)
         self.depth = min(scores.values())
+        self.positions = positions
+        self.distances = scores
         self.need = (len(hand) - 2) // 3
         self.stock = stock
         self.locked = locked
@@ -41,7 +44,8 @@ class Attack(Battle):
         self.left = left
         self.past = frozenset(past)
         value = DiscardValue(self.table, p, stock, hand, river, self.shown, sent)
-        self.waits = WaitModel(self.table, self.need, self.flow, value)
+        self.waits = WaitModel(self.table, self.need, self.flow, value,
+                               Reads(p, river, stock, left, self.counts))
         if self.depth:
             self.development = Development(hand, self.table, stock, self.depth, p,
                                            early=self.flow.early, late=self.flow.late, value=value)

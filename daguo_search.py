@@ -10,6 +10,7 @@ import tiles
 from daguo_shape import flexibility, structure
 from daguo_wait import AttackSearch
 from efficiency import _combine, _suit
+from soul_score import red_tiles
 
 
 @lru_cache(maxsize=8192)
@@ -48,8 +49,51 @@ def _kinds(base, need, depth):
     return tuple(sorted(kinds))
 
 
+def _ordinary(base):
+    groups = _combine(_combine(_suit(base[:9]), _suit(base[9:18])),
+                      _combine(_suit(base[18:27]), _suit(base[27:])))
+    return min(2*(4-m) - min(4-m, b-p) - p for m, b, p in groups)
+
+
+def _pair_routes(battle, base, outs):
+    """只对四、五对的门清手初筛。重叠进张沿用实数，不叠加成两份。"""
+    pairs = [i for i, n in enumerate(base) if n >= 2]
+    stock = battle.stock
+    singles = [i for i, n in enumerate(base) if n == 1 and stock[i]]
+    missing = 7 - len(pairs)
+    ordinary = _ordinary(base)
+    normal = 0.
+    if ordinary <= battle.depth + 1:
+        linked = sum(i < 27 and i % 9 < 8 and base[i+1] >= 2 for i in pairs)
+        normal = (.32 * linked + .18 * structure(base, stock, 4)) / (1 + max(0, ordinary-battle.depth))
+    if len(pairs) < 4 or len(singles) < missing or missing - 1 > battle.depth + 1:
+        return 0., normal
+    premium = sum(base[i] >= 2 for i in battle.table.dora)
+    live = sum(stock[i] for i in singles)
+    good = sum(i not in battle.past and (i >= 27 or i % 9 in (0, 8)) for i in singles)
+    seven = (.12 * live + .28 * min(2, good) + .35 * min(2, premium))
+    if missing - 1 > battle.depth:
+        seven *= .4
+    # 同巡既有配对进张也有普通形进张，保留两种方向的转换余地。
+    if ordinary == battle.depth and any(i not in singles for i in outs):
+        normal += .35
+    return seven, normal
+
+
 def _shortlist(battle, options):
     pool = [d for d in options if d.copies]
+    paired = (battle.need == 4 and not battle.table.melds and battle.depth <= 3
+              and sum(n >= 2 for n in battle.counts) in (4, 5))
+    if paired:
+        ranked = []
+        for d in pool:
+            base = tiles._remove(battle.counts, battle.ids[d.index])
+            seven, normal = _pair_routes(battle, base, d.outs)
+            score = (max(seven, normal) + .4 * min(seven, normal)) * (1 - battle.flow.late)
+            ranked.append((replace(d, score=d.score + score), seven, normal))
+        ranked.sort(key=lambda row: row[0].score, reverse=True)
+        pool = [row[0] for row in ranked]
+        options = pool + [d for d in options if not d.copies]
     if len(pool) <= soul.MAX_OPTIONS:
         return options
     table, stock = battle.table, battle.stock
@@ -57,6 +101,12 @@ def _shortlist(battle, options):
     picked = [pool[0]]
     if fastest != picked[0]:
         picked.append(fastest)
+    if paired:
+        for column in (1, 2):
+            row = max(ranked, key=lambda r: r[column] + r[0].copies / fastest.copies)
+            if row[column] and row[0].copies >= .65 * fastest.copies and row[0] not in picked:
+                picked.append(row[0])
+        return (picked + [d for d in pool if d not in picked])[:soul.MAX_OPTIONS]
     candidates = []
     for d in pool:
         if d.copies < .65 * fastest.copies:
@@ -166,6 +216,56 @@ class DiscardSearch(AttackSearch):
         return super().project(root, min(samples, 12 if root.depth >= 3 else 16), True)
 
 
+def _switch(battle, best, started, until, modules):
+    # 仅早巡五对且七对进张极窄时，额外考察一种拆对后的普通二向听。
+    # 只使用已确认的候选牌位。时间不够、未算完、收益不明确都保留原选择。
+    if (battle.need != 4 or battle.table.melds or battle.pace > 6 or battle.locked
+            or best.copies > 5 or battle.counts.count(2) != 5
+            or 3 in battle.counts or 4 in battle.counts or until - perf_counter() < .045):
+        return best
+    stock = battle.stock
+    best_base = tiles._remove(battle.counts, battle.ids[best.index])
+    old = best.forecast
+    if best.copies and (not old or not old.entry or old.entry.wide):
+        return best
+    if _ordinary(best_base) <= 1:
+        return best
+    choices = []
+    for i, j in battle.positions.items():
+        if (battle.counts[i] != 2 or battle.distances[i] != 2 or i in battle.table.dora
+                or battle.hand[j].startswith("0")):
+            continue
+        base = tiles._remove(battle.counts, i)
+        if _ordinary(base) != 2:
+            continue
+        outs = tuple(k for k in _kinds(base, 4, 2) if stock[k])
+        width = sum(stock[k] for k in outs)
+        if width >= 24:
+            choices.append((width + structure(base, stock, 4), j, width, base, outs))
+    if not choices or until - perf_counter() < .035:
+        return best
+    _, j, width, base, outs = max(choices)
+    reds = red_tiles(battle.hand[:j] + battle.hand[j+1:])
+    root = soul.State(base, battle.left, stock, battle.past | {battle.ids[j]}, reds, 2)
+    scores = battle.position.scores
+    search = DiscardSearch(battle.table, 4, until, not scores or scores[-1] >= 1000,
+                           score=modules.score, model=battle.waits, started=started)
+    try:
+        f = search.project(root, 8, False)
+        search.check()
+    except TimeoutError:
+        return best
+    income = f.gain5 + .68 * battle.payers * f.ron5
+    prior = old.gain5 + .68 * battle.payers * old.ron5 if old else 0.
+    ready = old.ready3 if old else 0.
+    # 速度或打点至少有一项明显胜出，另一项不允许大幅落后。
+    quicker = f.ready3 >= ready + .04 and income >= max(60., prior * .9)
+    richer = income >= prior * 1.35 + 60 and f.ready3 >= max(.06, .85 * ready)
+    if not (quicker or richer):
+        return best
+    return battle.choose([(ai.Decision(j, 2, outs, width, False, width, forecast=f), False)])
+
+
 def select_discard(hand, options, *args, deep, started, deadline, battle, modules):
     """只从大果分支进入。保留共用的合法性检查、整层提交及超时处理。"""
     if deep and 1 <= battle.depth <= 4 and options[0].copies:
@@ -174,6 +274,10 @@ def select_discard(hand, options, *args, deep, started, deadline, battle, module
         else:
             deep = False
     search = partial(DiscardSearch, model=battle.waits, started=started)
-    return soul.select_discard(hand, options, *args, deep=deep, started=started,
+    best = soul.select_discard(hand, options, *args, deep=deep, started=started,
                                deadline=deadline, battle=battle,
                                modules=replace(modules, search=search))
+    if deep and battle.depth == 1:
+        return _switch(battle, best, started, min(started + .125, deadline - modules.reserve_seconds),
+                       modules)
+    return best
