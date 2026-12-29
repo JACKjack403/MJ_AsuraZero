@@ -977,6 +977,10 @@ def main():
         except AttributeError:
             ctypes.windll.user32.SetProcessDPIAware()
     root = tk.Tk()
+    try:
+        root.iconbitmap(default=str(Path(__file__).resolve().parent / "assets" / "asurazero.ico"))
+    except tk.TclError:
+        pass  # 图标缺失时沿用系统默认图标，仍可启动面板。
     checking = "--self-check" in sys.argv
     if checking:
         root.withdraw()
