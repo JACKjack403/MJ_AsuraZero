@@ -1,4 +1,6 @@
-# AsuraZero · 修罗助手 v7.2.0
+# AsuraZero · 修罗助手 v7.3.0
+
+**[下载 Windows x64 安装包](https://github.com/JACKjack403/MJ_AsuraZero/releases/download/v7.3.0/AsuraZero-Setup-v7.3.0.exe)** · [版本说明与校验值](https://github.com/JACKjack403/MJ_AsuraZero/releases/tag/v7.3.0)
 
 **雀魂「修罗之战」四人东的 Windows 对局助手。** AsuraZero 从游戏画面读取手牌、四家牌河、副露和宝牌指示牌，跟踪每一巡的变化，按所选策略处理换牌、出牌、鸣牌和结算。支持简体与繁体中文，能自动区分友人场和比赛场。
 
@@ -21,6 +23,14 @@
 > 点击「开始」后，助手会实际操作对局。使用第三方自动对局工具有账号处罚风险。仅需记录牌桌时，可使用[只读采集](docs/USER_GUIDE.md#只读牌桌采集)。
 
 ## 安装与启动
+
+### Windows 安装版（推荐）
+
+下载上方的 EXE，选择安装目录，按需勾选桌面快捷方式。安装后从开始菜单打开「修罗助手」。已内置 Python、识别模型和 Electron，无需配置开发环境。网页版后台仍需要 Google Chrome。安装包未做代码签名，请从本仓库的 Releases 下载并核对 SHA-256。
+
+升级时退出助手，运行新安装包，沿用原目录。源码版用户请另选空目录。[安装、卸载与数据保留](docs/USER_GUIDE.md#安装版)
+
+### 从源码运行
 
 准备 Windows x64、Git 与带 Tkinter 的 Python 3.10。使用网页版后台还需安装 Google Chrome。
 
