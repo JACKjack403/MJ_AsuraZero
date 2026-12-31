@@ -89,10 +89,9 @@ def red_tiles(hand):
     return frozenset(tiles._IDS[x] for x in hand if x.startswith("0"))
 
 
-# 拆分荣和与自摸计价。同一个和牌张在两种情况下可能有不同役种，不能只按总番数共用结果。
-@lru_cache(maxsize=16384)
-def payment(base, win, reds, table, tsumo, riichi):
-    """base 不含和牌张和已声明的牌组。未知自风不额外计役，按闲家估值。"""
+@lru_cache(maxsize=256)
+def _material(base, win, reds, melds):
+    """同一听口的立直、默听、荣和和自摸共用牌的编号。计分配置和役种不共享。"""
     used = [0] * 34
     all_tiles, groups = [], []
 
@@ -103,21 +102,33 @@ def payment(base, win, reds, table, tsumo, riichi):
         used[i] += 1
         return 4 * i + (used[i] % 4 if i in _FIVES else used[i] - 1)
 
-    for kind, names in table.melds:
+    for kind, names in melds:
         group = sorted(take(tiles._IDS[x], x.startswith("0")) for x in names)
         meld = Meld(_KINDS[kind], group, opened=kind != "ankan")
         if not meld.is_valid():
-            return Payment()
+            return None
         groups.append(meld)
         all_tiles.extend(group)
     for i, count in enumerate(base):
-        for j in range(count):
-            all_tiles.append(take(i, j == 0 and i in reds))
+        if count:
+            for j in range(count):
+                all_tiles.append(take(i, j == 0 and i in reds))
     winning = take(win)
     all_tiles.append(winning)
     if len(set(all_tiles)) != len(all_tiles):
+        return None
+    aka = bool(reds) or any(x.startswith("0") for _, g in melds for x in g)
+    return tuple(sorted(all_tiles)), winning, tuple(groups), aka
+
+
+# 拆分荣和与自摸计价。同一个和牌张在两种情况下可能有不同役种，不能只按总番数共用结果。
+@lru_cache(maxsize=16384)
+def payment(base, win, reds, table, tsumo, riichi):
+    """base 不含和牌张和已声明的牌组。未知自风不额外计役，按闲家估值。"""
+    hand = _material(base, win, reds, table.melds)
+    if not hand:
         return Payment()
-    aka = bool(reds) or any(x.startswith("0") for _, g in table.melds for x in g)
+    all_tiles, winning, groups, aka = hand
     config = HandConfig(
         is_tsumo=tsumo,
         is_riichi=riichi,
@@ -126,7 +137,7 @@ def payment(base, win, reds, table, tsumo, riichi):
         options=OptionalRules(has_open_tanyao=True, has_aka_dora=aka),
     )
     result = HandCalculator.estimate_hand_value(
-        sorted(all_tiles),
+        all_tiles,
         winning,
         groups,
         [4 * i for i in table.indicators],

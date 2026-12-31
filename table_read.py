@@ -113,7 +113,7 @@ def _source(seat, side, n):
 
 
 # 宽度决定下一组的切图起点。横牌会改变占宽，加杠的第四张则叠在横牌上，不能再向后平移一格。
-def _group(img, seat, cloth=None):
+def _group(img, seat, cloth=None, *, confidence=.73):
     # 三张副露占约 79 像素。明杠与暗杠分别占 103 和 96 像素。
     if img.shape[1] < 103:
         return None
@@ -186,7 +186,7 @@ def _group(img, seat, cloth=None):
     best = None
     for side, n, stacked, keys, band in candidates:
         labels = [pred[k] for k in keys]
-        codes = [code if q >= 0.73 else "?" for code, q in labels]
+        codes = [code if q >= confidence else "?" for code, q in labels]
         known = [normal(c) for c in codes if c != "?"]
         kind = None
         if len(known) >= 2 and len(set(known)) == 1:
@@ -249,14 +249,14 @@ def _has_faces(img):
     return cv2.countNonZero(cv2.inRange(detail, 10, 255)) >= 20
 
 
-def melds(img, seat):
+def melds(img, seat, *, confidence=.73):
     groups = []
     start = 0
     cloth = river.cloth_bounds(img[:, -80:])
     for _ in range(4):
         if river.is_cloth(img[:32, start:start + 76], cloth):
             break
-        group = _group(img[:, start:], seat, cloth)
+        group = _group(img[:, start:], seat, cloth, confidence=confidence)
         if not group:
             # 有牌形却无法成组时，明确该区域没有读完。
             if _has_faces(img[:, start:]) and (
@@ -316,15 +316,33 @@ def meld_excess(groups):
     return next(((name, n) for name, n in counts.items() if n > 4), None)
 
 
-def _check_multiple(frame, board, seat, region, result):
+def _single_chi(frame, board, result):
+    """对家桌沿略向下偏时，横牌会被截断。两次微调必须独立读全同一组顺子。"""
+    for dx in (0, -4):
+        first = None
+        for dy in (-2, -1):
+            b = river.Board(board.x + dx * board.sx, board.y + dy * board.sy, board.sx, board.sy)
+            candidate = melds(rect(frame, b, "top"), "top", confidence=.92)
+            groups = candidate["groups"]
+            if not candidate["complete"] or len(groups) != 1 or groups[0]["kind"] != "chi":
+                break
+            if first == candidate:
+                return candidate
+            first = candidate
+    return result
+
+
+def _recheck_top(frame, board, seat, region, result):
     groups = result["groups"]
     excess = meld_excess(groups)
     if seat != "top" or (result["complete"] and not excess):
         return result
-    # 对家远端错位能把顺子切成假碰。只在断组且第二组确有牌面，或组间
-    # 超限时补查。两个相邻裁切必须一致，且不能覆盖已读清的组。
+    # 只有第一组未读出时单独核对横牌。已有明确牌组或有第二组时不能覆盖它们。
     if not excess and (not _has_faces(region[:, 96:]) or _face_ratio(region[4:21, 100:146]) < .3):
+        if not groups and not result["complete"]:
+            return _single_chi(frame, board, result)
         return result
+    # 多组断读或组间超限时，两个相邻裁切必须一致，且不能覆盖已读清的组。
     first = None
     for dx in (-4, -6):
         b = river.Board(board.x + dx * board.sx, board.y - 3 * board.sy, board.sx, board.sy)
@@ -367,7 +385,7 @@ def _aligned_ankan(strip, start, group):
 
 def read_melds(frame, board, seat, region, notes=None):
     original = _read_melds(frame, board, seat, region)
-    result = _check_multiple(frame, board, seat, region, original)
+    result = _recheck_top(frame, board, seat, region, original)
     if notes is not None and result is not original:
         notes.append("meld_recheck")
     groups = result["groups"]

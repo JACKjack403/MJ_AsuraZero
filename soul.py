@@ -52,6 +52,10 @@ class Entry:
     thin: int
     ron: float
     tsumo: float
+    # 第一摸进听后按当时选定的切牌累计。自摸扣掉送牌，荣和只看真的可荣和张。
+    draw_pairs: int = 0
+    ron_pairs: int = 0
+    draw_points: int = 0
 
     @property
     def bonus(self):
@@ -197,6 +201,12 @@ class Search:
         if perf_counter() >= self.deadline:
             raise TimeoutError
 
+    def winning(self, base):
+        return _outs(base, self.need, 0)
+
+    def effective(self, state):
+        return _effective(state, self.need)
+
     def wait(self, state, offer=True):
         key = state, offer
         if key not in self.waits:
@@ -204,7 +214,7 @@ class Search:
         return self.waits[key]
 
     def _wait(self, state, offer):
-        outs = _outs(state.base, self.need, 0)
+        outs = self.winning(state.base)
         furiten = not state.past.isdisjoint(outs)
         declare = offer and self.riichi and self.table.closed and not furiten
         live = draw = tsumo = ron = ron_count = 0
@@ -387,12 +397,21 @@ class Search:
                 return 0, 0, 0, 0, 0
         return self.wait(state).outcome(sizes, sum(root.stock))
 
-    def one_away(self, root, effective, improved):
-        """直接进听始终全枚举。额外换搭仅参与自己的概率分支，不能覆盖直接进张。"""
-        total = sum(root.stock)
+    def followups(self, child, choices, count, samples=2):
+        """换搭后按剩余枚数分层抽样。直接进听始终全枚举。"""
+        for j in range(samples):
+            x = (j + .5) * count / samples
+            for i in choices:
+                x -= child.stock[i]
+                if x < 0:
+                    yield i, 1 / samples
+                    break
+
+    def direct_waits(self, root, effective):
+        """每种第一摸只选一次进听切牌，再用这一听口的真实余枚计算后续组合。"""
         direct = sum(root.stock[i] for i in effective)
-        hits = direct + sum(root.stock[i] for i in improved)
         wide = yaku = furiten = dead = thin = 0
+        draw_pairs = ron_pairs = draw_points = 0
         ron = tsumo = 0.
         rows = []
         for draw in effective:
@@ -402,39 +421,54 @@ class Search:
             if not child:
                 continue
             w = self.wait(child)
-            outs = _outs(child.base, self.need, 0)
+            outs = self.winning(child.base)
             wide += n * w.wide(child.base, self.need)
             furiten += n * (not child.past.isdisjoint(outs))
             dead += n * (not w.live)
             thin += n * (0 < w.live <= 2)
-            if w.ron:
+            available = income = points = 0
+            for r in w.details:
+                if r[3]:
+                    available += r[1]
+                    income += r[1] * r[3]
+                points += r[2] * r[4]
+            if available:
                 silent = self.wait(child, False) if self.table.closed and self.riichi else w
                 yaku += n * bool(silent.ron)
-            ron += n * w.ron / max(1, sum(r[1] for r in w.details if r[3]))
+            # 第二摸看的是 child 的剩余库存，不能把第一摸重复算作和牌张。
+            draw_pairs += n * w.drawable
+            ron_pairs += n * available
+            draw_points += n * points
+            ron += n * income / max(1, available)
             tsumo += n * w.average
-            rows.append((n / hits, w.outcome((hits,), total)))
+            rows.append((n, w))
+        stats = Entry(direct, wide, yaku, furiten, dead, thin,
+                      ron / max(1, direct), tsumo / max(1, direct),
+                      draw_pairs, ron_pairs, draw_points)
+        return tuple(rows), stats
+
+    def one_away(self, root, effective, improved):
+        """直接进听始终全枚举。额外换搭仅参与自己的概率分支，不能覆盖直接进张。"""
+        total = sum(root.stock)
+        direct, stats = self.direct_waits(root, effective)
+        hits = stats.total + sum(root.stock[i] for i in improved)
+        # 复用直接进听的听口时，进听概率仍按本层的全部有效张重算。
+        rows = [(n / hits, w.outcome((hits,), total)) for n, w in direct]
         # 各改良张按库存占比进入，后续进张按区间中点抽样。
         for draw, child in improved.items():
             self.check()
-            choices = _effective(child, self.need)
+            choices = self.effective(child)
             count = sum(child.stock[i] for i in choices)
-            for q in (.25, .75):
-                x = q * count
-                for i in choices:
-                    x -= child.stock[i]
-                    if x < 0:
-                        break
+            for i, weight in self.followups(child, choices, count):
                 result = self.next_state(child, i, 0)
                 if not result:
                     continue
                 outcome = self.wait(result).outcome((hits, count), total)
-                rows.append((root.stock[draw] / (2 * hits), outcome))
-        stats = Entry(direct, wide, yaku, furiten, dead, thin,
-                      ron / max(1, direct), tsumo / max(1, direct))
+                rows.append((weight * root.stock[draw] / hits, outcome))
         return rows, stats
 
     def project(self, root, samples, upgrade):
-        effective = _effective(root, self.need)
+        effective = self.effective(root)
         improved = self.improvements(root, effective) if upgrade else {}
         entry = None
         if root.depth == 1:
@@ -473,6 +507,13 @@ class Modules:
     reserve_seconds: float = 0.0
 
 
+def projected(d, f):
+    """替换完整的一层预测，基础分不重复计入上轮收益。"""
+    value = (9 * f.ready3 + 24 * f.tsumo5 + .36 * f.quality
+             + 2.5 * log2(1 + f.gain5 / 100) + (4 * f.entry.bonus if f.entry else 0))
+    return replace(d, score=d.score - d.future + value, future=value, forecast=f)
+
+
 # 搜索比较使用同一手牌和可见信息。给后续判断预留时间，避免最后一个候选耗尽整个操作窗口。
 def select_discard(
     hand,
@@ -490,6 +531,7 @@ def select_discard(
     deadline=None,
     battle=None,
     modules=Modules(),
+    review=None,
 ):
     """按照完整推演层比较进攻候选，有可靠桌面时再与退向听方案比较。"""
     best = options[0]
@@ -597,20 +639,10 @@ def select_discard(
                 for d, root in selected:
                     f = search.project(root, samples, upgrade)
                     search.check()
-                    value = (
-                        9 * f.ready3
-                        + 24 * f.tsumo5
-                        + 0.36 * f.quality
-                        + 2.5 * log2(1 + f.gain5 / 100)
-                        + (4 * f.entry.bonus if f.entry else 0)
-                    )
-                    layer.append(
-                        (
-                            replace(d, score=d.score + value, future=value, forecast=f),
-                            False,
-                        )
-                    )
+                    layer.append((projected(d, f), False))
                 primary = layer
+                if review and upgrade:
+                    primary = review(search, battle, selected, primary)
     except TimeoutError:
         # 丢弃半轮，不能因为遍历顺序偏向某个候选。
         pass

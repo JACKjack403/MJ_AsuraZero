@@ -58,7 +58,7 @@ def _outs(base, needed, shanten, left):
     return tuple(i for i, n in enumerate(left) if n and distance(_add(base, i), needed) < shanten)
 
 
-def _shape(counts):
+def _shape(counts, honors=VALUE_HONORS):
     """同向听、接近的进张数下，偏好两面、役牌对子和手牌完整度。"""
     links = 0
     for i, n in enumerate(counts[:27]):
@@ -68,13 +68,13 @@ def _shape(counts):
             links += 1 if i % 9 in (0, 7) else 3
         if i % 9 < 7 and counts[i + 2]:
             links += 1
-    return links + 3 * tiles._melds(counts) + 2 * sum(counts[i] >= 2 for i in VALUE_HONORS)
+    return links + 3 * tiles._melds(counts) + 2 * sum(counts[i] >= 2 for i in honors)
 
 
-def _flexibility(tile):
+def _flexibility(tile, honors=VALUE_HONORS):
     """孤立牌同效时，保留可向两侧延伸的中张和能直接做役的字牌。"""
     if tile >= 27:
-        return 1 if tile in VALUE_HONORS else 0
+        return 1 if tile in honors else 0
     return 1 + min(3, tile % 9, 8 - tile % 9)
 
 
@@ -222,7 +222,7 @@ def decide(
         # 大果复用候选生成，在这里换用进攻估值和专用搜索。共用牌形代码的变化会同时影响多个档位。
         if level == DAGUO:
             from daguo import Attack
-            from daguo_search import select_discard
+            from daguo_search import _kinds, select_discard
 
             battle = Attack(position, hand, positions, scores, left, drawable, locked,
                             shown=shown, melds=melds, model=modules.model, past=past, river=river,
@@ -245,13 +245,20 @@ def decide(
                 danger=risks[fold],
                 fold=True,
             )
+    # 大果初筛与逐张计分使用同一组役牌。未知座位不猜自风，其他档沿用原估值。
+    honors = battle.table.honors if level == DAGUO else VALUE_HONORS
     options = []
     for tile, idx in positions.items():
         if scores[tile] != low:
             continue
         base = tiles._remove(counts, tile)
         remaining = drawable if low else left
-        outs = _outs(base, needed, low, remaining)
+        if level == DAGUO:
+            # 与后续推演复用牌形。听牌时须保留已见尽的和牌种类，供整组判振听。
+            kinds = _kinds(base, needed, low)
+            outs = tuple(i for i in kinds if remaining[i]) if low else kinds
+        else:
+            outs = _outs(base, needed, low, remaining)
         copies = sum(remaining[i] for i in outs)
         furiten = low == 0 and any(w == tile or w in past for w in outs)
         score = float(copies)
@@ -263,10 +270,10 @@ def decide(
                     unavailable, True, position
                 )
             else:
-                score += 0.16 * _shape(base)
-                score += 1.2 * sum(base[h] >= 2 for h in VALUE_HONORS)
+                score += 0.16 * _shape(base, honors)
+                score += 1.2 * sum(base[h] >= 2 for h in honors)
                 if counts[tile] == 1 and low >= 2:
-                    score -= 0.3 * _flexibility(tile)
+                    score -= 0.3 * _flexibility(tile, honors)
                 if level == DAGUO:
                     score += battle.development.value(base, hand[idx].startswith("0"), outs)
             score -= 2.0 * hand[idx].startswith("0")
@@ -295,8 +302,8 @@ def decide(
             not d.furiten,
             d.score,
             not hand[d.index].startswith("0"),
-            _shape(tiles._remove(counts, i)),
-            -_flexibility(i) if counts[i] == 1 else 0,
+            _shape(tiles._remove(counts, i), honors),
+            -_flexibility(i, honors) if counts[i] == 1 else 0,
             d.index == len(hand) - 1,
         )
 

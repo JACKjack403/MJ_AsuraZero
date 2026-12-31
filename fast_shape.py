@@ -4,6 +4,7 @@ from collections import Counter
 from functools import lru_cache
 
 import calls_ai
+import daguo_table
 import efficiency
 from soul_score import Table, payment
 import strategy
@@ -155,7 +156,16 @@ def fallback_index(hand, known, dora, *, shown=(), river=(), position=None, pref
                 -tiles._guard(counts, cut), tiles._melds(tiles._remove(counts, cut)),
                 cut not in honors, tuple(-x for x in tiles._priority(counts, cut)), -i)
 
-    return max(choices, key=key)
+    best = max(choices, key=key)
+    if low and level == strategy.DAGUO and position:
+        # 前台已停止等待时只复用现有牌形排序，不重开深算。已听和完整策略结果不走这里。
+        wall = daguo_table.remaining(position, river, melds, discarding=True)
+        safe = daguo_table.endgame_safe(position, wall, hand[best])
+        if safe and (wall <= 1 or not daguo_table.large_hint(
+                Table.read(position, melds), position.scores, hand, best, shown)):
+            return max((i for i in choices if ids[i] in safe and (wall <= 1 or ranks[ids[i]][1][0])),
+                       key=key, default=best)
+    return best
 
 
 # 保听是对原备选位置的二次约束。可选集合由上游排除禁打、灰牌和本巡已失败的位置。

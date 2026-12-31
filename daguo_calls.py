@@ -49,12 +49,31 @@ class CallComparison(Comparison):
         if calling:
             # 吃碰后的好形必须两侧都能荣和。单侧有役只按实得张数奖励速度。
             kinds = sum(bool(w[1] and w[3]) for w in silent.details)
+            physical = sum(w[1] for w in silent.details)
             if kinds >= 2 and ron >= 5:
                 value += min(85., 9 * ron) * min(1., search.model.flow.throws / 3)
             elif ron <= 2:
                 value -= min(40., .07 * max(0., value))
+            if ron < physical:
+                # 片和仍按真实和牌点数进攻，只扣依赖特定一侧的灵活性。
+                value -= min(120., .20 * max(0., value)) * (1 - ron / physical)
         yaku = tuple(sorted({y for row in silent.details if row[3] for y in row[9]}))
         return Line(0, outs, silent.live, value, yaku, ron)
+
+    @staticmethod
+    def _open_speed(search, root, outs):
+        """复用直接进听的计分。双碰只有役牌侧能和时，按有役侧占比计速度。"""
+        speed = 0.
+        for draw in outs:
+            search.check()
+            child = search.next_state(root, draw, 0)
+            if not child:
+                continue
+            details = search.wait(child).details
+            physical = sum(w[1] for w in details)
+            if physical:
+                speed += root.stock[draw] * sum(w[1] for w in details if w[3]) / physical
+        return speed
 
     # 鸣牌后首轮进张相同的候选，仍可能在下一步听口和打点上拉开差距。
     def _followup(self, search, root, outs):
@@ -124,9 +143,26 @@ class CallComparison(Comparison):
             if not line:
                 return None
             # 远手仅在有明确役种路线时推进。高价值门清多保留一部分立直潜力。
-            premium = sum(root.base[i] for i in search.table.dora) + len(root.reds)
-            keep = 12 * min(3, premium) if search.table.closed and self.riichi else 0
+            table = search.table
+            premium = sum(root.base[i] for i in table.dora) + len(root.reds)
             speed = self._honor(search, root) if calling and line.copies else 0.
+            if calling and "役牌" in line.routes:
+                fixed = search.model.value.fixed
+                certain = any(root.base[i] >= 3 or fixed[i] >= 3 for i in table.honors)
+                if not certain:
+                    remaining = sum(root.live[i] for i in table.honors if root.base[i] == 2)
+                    premium += sum(fixed[i] for i in table.dora)
+                    premium += sum(x.startswith("0") for _, g in table.melds for x in g)
+                    # 门清两向听以上只靠最后一枚役牌后付，保留立直路线。高打点仍可抢速。
+                    weak = remaining == 1 and not self.snapshot.opened and premium < 3
+                    if line.routes == ("役牌",) and (not remaining or weak):
+                        return None
+                    # 高打点活对子还能碰进。只奖励两向听的实际有效张，不把宝牌当成役。
+                    if premium >= 2 and root.depth == 2 and remaining >= 2:
+                        live = sum(root.live[i] for i in outs
+                                   if i in table.honors and root.base[i] == 2)
+                        speed += (4 + min(3, premium)) * min(2, live) * self.payers * min(1., turns / 4)
+            keep = 12 * min(3, premium) if search.table.closed and self.riichi else 0
             return replace(line, value=line.value + keep + speed)
 
         f = search.project(root, 0, False)
@@ -134,7 +170,8 @@ class CallComparison(Comparison):
         if calling and not entry.yaku:
             return None
         # 和出牌共用进听分支的立直/默听估值。开放手只奖励能进有役听牌的进张。
-        speed = entry.total - entry.dead if search.table.closed else entry.yaku
+        speed = (entry.total - entry.dead if search.table.closed
+                 else self._open_speed(search, root, outs))
         income = f.gain5 + .68 * search.model.flow.payers * f.ron5
         value = income + (7 * speed + 50 * entry.bonus) * turns / 5 + 60 * f.ready3
         if calling:

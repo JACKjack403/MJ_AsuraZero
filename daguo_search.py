@@ -8,9 +8,36 @@ import soul
 import strategy as ai
 import tiles
 from daguo_shape import flexibility, structure
+from daguo_table import END_WALL
 from daguo_wait import AttackSearch
 from efficiency import _combine, _suit
 from soul_score import red_tiles
+
+
+# 舍牌搜索的两轮与可选的七对切换共用这一段时间，外层倒计时还可提前截断。
+SEARCH_SECONDS = .125
+# 为整层提交、最后排序和返回动作留余量，不能把 125 毫秒都用在扩展节点上。
+FINISH_SECONDS = .010
+
+
+def _search_limit(started, deadline):
+    return min(deadline, started + SEARCH_SECONDS - FINISH_SECONDS)
+
+
+def _combine_forecasts(direct, refined):
+    """两轮各自完整走完才合并。首轮的直接进张仍是可选路线，不能被几条换搭样本盖掉。"""
+    count = direct.paths + refined.paths
+    weight = refined.paths / count
+
+    def mix(a, b):
+        return a + weight * (b - a)
+
+    return replace(refined, paths=count,
+                   ready3=mix(direct.ready3, refined.ready3),
+                   tsumo5=mix(direct.tsumo5, refined.tsumo5),
+                   gain5=mix(direct.gain5, refined.gain5),
+                   ron5=mix(direct.ron5, refined.ron5),
+                   quality=mix(direct.quality, refined.quality))
 
 
 @lru_cache(maxsize=8192)
@@ -18,6 +45,9 @@ def _suit_outs(suit, rest, need, depth):
     # 同一花色补一张时，其余三门的拆法不变。缓存的是进张种类，不含牌河和库存。
     result = []
     for j, n in enumerate(suit):
+        # 普通形中，新孤张既不能组成面子也不能搭对。特殊形在 _kinds 另行合并。
+        if not n and (len(suit) == 7 or not any(suit[max(0, j-2):j+3])):
+            continue
         after = suit[:j] + (n+1,) + suit[j+1:]
         if any(2*(need-m) - min(need-m, b-p) - p < depth
                for m, b, p in _combine(_suit(after), rest)):
@@ -25,15 +55,50 @@ def _suit_outs(suit, rest, need, depth):
     return tuple(result)
 
 
-@lru_cache(maxsize=8192)
-def _kinds(base, need, depth):
-    if not depth or 4 in base:
-        return soul._outs(base, need, depth)
+def _split(base):
+    """每门牌与其余三门的拆法配对，摸一张和切一张都只需重算发生变化的那一门。"""
     suits = (base[:9], base[9:18], base[18:27], base[27:])
     a, b, c, d = map(_suit, suits)
     ab, cd = _combine(a, b), _combine(c, d)
     rest = (_combine(b, cd), _combine(a, cd), _combine(ab, d), _combine(ab, c))
-    kinds = {9*k+j for k in range(4) for j in _suit_outs(suits[k], rest[k], need, depth)}
+    return zip(suits, rest)
+
+
+@lru_cache(maxsize=8192)
+def _suit_cuts(suit, rest, need, depth):
+    result = []
+    for j, n in enumerate(suit):
+        if n:
+            groups = _combine(_suit(tiles._remove(suit, j)), rest)
+            if min(2*(need-m) - min(need-m, b-p) - p for m, b, p in groups) == depth:
+                result.append(j)
+    return tuple(result)
+
+
+@lru_cache(maxsize=8192)
+def _cuts(full, need, depth):
+    """只缓存向听合格的牌种。摸切限制、余枚、振听和计分仍逐分支判断。"""
+    special = False
+    if need == 4:
+        zeros = full.count(0)
+        pairs = 34 - zeros - full.count(1)
+        # 切牌不能推进七对、国士。能到指定向听的特殊形及四枚相同的牌仍逐张核实。
+        special = (6 - pairs + max(0, zeros-27) <= depth
+                   or sum(not full[i] for i in tiles._ORPHANS) <= depth + 1)
+    if special or 4 in full:
+        return tuple(i for i, n in enumerate(full)
+                     if n and ai.distance(tiles._remove(full, i), need) == depth)
+    return tuple(9*k+j for k, (suit, rest) in enumerate(_split(full))
+                 for j in _suit_cuts(suit, rest, need, depth))
+
+
+@lru_cache(maxsize=8192)
+def _kinds(base, need, depth):
+    # 听牌也按花色复用拆解。用全部和牌种类判振听，不能提前过滤已见尽的和牌张。
+    if 4 in base:
+        return soul._outs(base, need, depth)
+    kinds = {9*k+j for k, (suit, rest) in enumerate(_split(base))
+             for j in _suit_outs(suit, rest, need, depth)}
     if need == 4:
         zeros = base.count(0)
         pairs = 34 - zeros - base.count(1)
@@ -134,26 +199,55 @@ def _shortlist(battle, options):
 
 
 class DiscardSearch(AttackSearch):
+    cuts = staticmethod(_cuts)
+
     def __init__(self, *args, started, **kwargs):
         super().__init__(*args, **kwargs)
         # 只收紧大果内部可选推演的时间，短考沿用更早的原截止时间。
-        self.deadline = min(self.deadline, started + .125)
+        self.deadline = _search_limit(started, self.deadline)
         self.started = started
         self.direct = {}
         self.refine = None
+        self.progress_cache = {}
+        self.entry_cache = {}
+        self.upgrade_cache = {}
+        self.exact = False
+
+    def winning(self, base):
+        return _kinds(base, self.need, 0)
 
     def effective(self, state):
         return tuple(i for i in _kinds(state.base, self.need, state.depth) if state.stock[i])
 
+    def direct_waits(self, root, effective):
+        # 仅在本次搜牌内复用。root 包含送牌后的库存、舍牌史和赤牌。
+        if root not in self.entry_cache:
+            self.entry_cache[root] = super().direct_waits(root, effective)
+        return self.entry_cache[root]
+
+    def followups(self, child, choices, count, samples=3):
+        # 一向听换搭先按三个区间比较。分差小且有余量才逐种复核。
+        if self.exact or len(choices) <= samples:
+            return ((i, child.stock[i] / count) for i in choices)
+        return super().followups(child, choices, count, samples)
+
     def progress(self, child):
+        # 同一手里不同出牌顺序会到达相同牌形。这里不含振听、宝牌和计分结果。
+        key = child.base, child.stock, child.depth
+        if key in self.progress_cache:
+            return self.progress_cache[key]
         count = sum(child.stock[i] for i in self.effective(child))
-        shape = .12 * ai._shape(child.base) + .45 * flexibility(child.base, child.stock)
+        shape = .12 * ai._shape(child.base, self.table.honors) + .45 * flexibility(child.base, child.stock)
         shape += .65 * structure(child.base, child.stock, self.need)
+        self.progress_cache[key] = count, shape
         return count, shape
 
     def improvements(self, state, effective):
         if self.model.turns <= state.depth:
             return {}
+        # 复核只改变换搭后的进张枚举，不改变第一摸可选的换搭。
+        if state in self.upgrade_cache:
+            return self.upgrade_cache[state]
         width, shape = self.progress(state)
         better = {}
         for i, n in enumerate(state.stock):
@@ -167,6 +261,7 @@ class DiscardSearch(AttackSearch):
                 count, quality = self.progress(child)
                 if count > width or (count == width and quality > shape + 1.):
                     better[i] = child
+        self.upgrade_cache[state] = better
         return better
 
     def path(self, root, q, improved):
@@ -194,6 +289,8 @@ class DiscardSearch(AttackSearch):
             if state is None:
                 return 0, 0, 0, 0, 0
         wait = self.wait(state)
+        if not wait.live:
+            return 0., 0., 0., 0., 0.
         ready, win, gain, quality, ron = wait.outcome(sizes, sum(root.stock))
         if self.model.turns >= len(sizes):
             silent = self.wait(state, False)
@@ -211,10 +308,102 @@ class DiscardSearch(AttackSearch):
             return result
         if self.refine is None:
             now = perf_counter()
-            self.refine = self.deadline - now > max(.035, 2.5 * (now - self.started))
+            self.refine = self.deadline - now > max(.035, 2 * (now - self.started))
         if not self.refine:
             return self.direct[root]
-        return super().project(root, min(samples, 12 if root.depth >= 3 else 16), True)
+        refined = super().project(root, min(samples, 12 if root.depth >= 3 else 16), True)
+        # 一向听两次都已完整枚举直接进听，不能重复加权。
+        return refined if root.depth == 1 else _combine_forecasts(self.direct[root], refined)
+
+
+def _next_width(search, d, root):
+    """逐种摸一张再切一张。分别统计连续推进的组合数和同向听改良的平均增量。"""
+    progress = extra = 0
+    for draw, copies in enumerate(root.stock):
+        if not copies:
+            continue
+        search.check()
+        advances = draw in d.outs
+        depth = d.shanten - advances
+        # 没有进张时可以摸切，原有进张不会减少。
+        best = 0 if advances else d.copies
+        full = ai._add(root.base, draw)
+        for cut in _cuts(full, search.need, depth):
+            if cut == draw:
+                continue
+            outs = _kinds(tiles._remove(full, cut), search.need, depth)
+            width = sum(root.stock[i] for i in outs) - (draw in outs)
+            best = max(best, width)
+        if advances:
+            progress += copies * best
+        else:
+            extra += copies * (best - d.copies)
+    return progress, progress / d.copies + extra / sum(root.stock)
+
+
+def _compare_width(search, battle, selected, layer, values):
+    """两、三向听只复核原本相差不到一张进张分的牌。不可为远期改良丢掉大量即期进张。"""
+    first = values.index(max(values))
+    unit = 9 if battle.depth == 2 else 3
+    best = selected[first][0]
+
+    def bonus(d):
+        return battle.table.dora.count(battle.ids[d.index]) + battle.hand[d.index].startswith("0")
+
+    # 这层只校正速度。没有增加当前进张时，不单凭下一步理论宽度改切宝牌。
+    close = [i for i, (d, _) in enumerate(selected)
+             if i != first and values[first] - values[i] < unit and d.copies >= best.copies - 2
+             and (d.copies > best.copies or bonus(d) <= bonus(best))]
+    if not close or battle.turns < 2:
+        return layer
+    count, width = _next_width(search, *selected[first])
+    checked = list(layer)
+    for i in close:
+        d, _ = layer[i]
+        pairs, expected = _next_width(search, *selected[i])
+        if d.copies < best.copies and pairs <= count:
+            continue
+        extra = min(1., max(0., expected - width)) * (1 - battle.flow.late)
+        checked[i] = (replace(d, score=d.score + extra), False)
+    search.check()
+    return checked
+
+
+def _review(search, battle, selected, layer):
+    """只复核分差小的进攻路线。超时由外层丢弃本次复核，回到上一完整层。"""
+    if not search.refine or len(layer) < 2 or search.deadline - perf_counter() < .015:
+        return layer
+    values = [battle._attack(d, False).net for d, _ in layer]
+    if battle.depth > 1:
+        return _compare_width(search, battle, selected, layer, values)
+    best = max(values)
+    margin = battle.entry_margin(best)
+    first = layer[values.index(best)][0]
+    # 只把有实际两摸依据的竞争者纳入同一轮复核。复核失败仍沿用上一完整层。
+    close = [i for i, value in enumerate(values)
+             if best - value <= margin
+             or (best - value <= 2 * margin and battle.faster_entry(first, layer[i][0]))]
+    if len(close) < 2 or search.deadline - perf_counter() < .025:
+        return layer
+    checked = list(layer)
+    search.exact = True
+    for i in close:
+        if layer[i][0].forecast.upgrades:
+            d, root = selected[i]
+            f = search.project(root, 32, True)
+            search.check()
+            checked[i] = (soul.projected(d, f), False)
+    # 直接进听的张数、好形、有役、振听和平均点数均相同时，让实际听口质量
+    # 区分二面与多面等差别。修正最多为半张进张分，不为好形放弃明显的打点。
+    top = max(close, key=lambda i: battle._attack(checked[i][0], False).net)
+    forecast = checked[top][0].forecast
+    for i in close:
+        d, _ = checked[i]
+        if d.forecast.entry == forecast.entry and d.forecast.quality > forecast.quality:
+            extra = min(.5, (d.forecast.quality - forecast.quality) / 2) * (1 - battle.flow.late)
+            checked[i] = (replace(d, score=d.score + extra), False)
+    search.check()
+    return checked
 
 
 def _switch(battle, best, started, until, modules):
@@ -270,16 +459,18 @@ def _switch(battle, best, started, until, modules):
 # 深算与路线切换共享截止时刻。后者是窄条件下的额外比较，不能为它重新开一轮搜索。
 def select_discard(hand, options, *args, deep, started, deadline, battle, modules):
     """只从大果分支进入。保留共用的合法性检查、整层提交及超时处理。"""
+    until = _search_limit(started, deadline - modules.reserve_seconds)
+    if battle.depth and battle.flow.wall <= END_WALL:
+        battle.endgame_options = options
     if deep and 1 <= battle.depth <= 4 and options[0].copies:
-        if deadline - perf_counter() > .025:
+        if until - perf_counter() > .025:
             options = _shortlist(battle, options)
         else:
             deep = False
     search = partial(DiscardSearch, model=battle.waits, started=started)
     best = soul.select_discard(hand, options, *args, deep=deep, started=started,
                                deadline=deadline, battle=battle,
-                               modules=replace(modules, search=search))
+                               modules=replace(modules, search=search), review=_review)
     if deep and battle.depth == 1:
-        return _switch(battle, best, started, min(started + .125, deadline - modules.reserve_seconds),
-                       modules)
+        return _switch(battle, best, started, until, modules)
     return best

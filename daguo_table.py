@@ -4,7 +4,68 @@ from copy import copy
 from itertools import combinations
 
 import tiles
-from table_state import OTHERS
+from daguo_value import _base_points
+from table_state import OTHERS, SEATS
+
+
+# 两人对局在自己舍牌后余五张，正常顺序下自己最多再摸两次。
+END_WALL = 5
+
+
+def large_hint(table, scores, hand, index, shown):
+    """没有完整推演时，沿用进攻模式原有的满贯估计。"""
+    kept = tuple(hand[:index]) + tuple(hand[index + 1:]) + tuple(shown)
+    counts = tiles._parse(kept)[1]
+    bonus = sum(counts[i] for i in table.dora) + sum(x.startswith("0") for x in kept)
+    yaku = sum(counts[i] >= 3 for i in table.honors)
+    if table.closed and (len(hand) - 2) // 3 + len(table.melds) == 4:
+        yaku += int(not scores or scores[-1] >= 1000)
+    return yaku > 0 and yaku + bonus >= 5
+
+
+def endgame_safe(p, wall, tile):
+    """仅给未听的合法同向听候选使用。非现物只代表不能确认安全。"""
+    if not 0 <= wall <= END_WALL:
+        return ()
+    seats = {r.seat for r in p.rivals}
+    retired = set(p.retired)
+    if (len(p.rivals) != 3 or seats != set(OTHERS)
+            or not retired <= seats or len(retired) != len(p.retired)
+            or p.count not in (None, len(p.retired))):
+        return ()
+    active = p.active
+    if not active or (wall > 1 and len(active) != 1):
+        return ()
+    # 牌河含占位符时不能只凭长度判断已经到了最后几张。
+    if any(x not in tiles._IDS for row in (p.own, *(r.river for r in p.rivals)) for x in row):
+        return ()
+    safe = frozenset.intersection(*(r.safe for r in active))
+    cut = tiles._IDS[tile]
+    # 立直后已确认通过的牌也不需要改切。用于替换的仍限于各家亲自打过的牌。
+    if not safe or all(cut in r.safe or (r.sideways and r.declaration in r.river
+                                        and any(tiles._IDS.get(x) == cut for x in r.passed))
+                       for r in active):
+        return ()
+    if wall <= 1:
+        # 已没有下一摸，未听时不再为了未来的进张冒险。
+        return safe
+    rival = active[0]
+    if (not rival.sideways or rival.groups or len(rival.river) < 2
+            or rival.declaration not in rival.river
+            or len(p.scores) != 4 or p.dealer not in SEATS):
+        return ()
+    mine = p.scores[-1]
+    gap = mine - p.scores[OTHERS.index(rival.seat)]
+    # 追分、并分、或满贯可追上上一名时仍进攻。不把记录中的小局计数当作末局。
+    limit = 12000 if p.dealer == "self" else 8000
+    if gap <= 0 or any(0 <= score - mine <= limit for score in p.scores[:3]):
+        return ()
+    # 已立直的门清荣和按 30 符起算。七对子虽是 25 符，但另有两番。
+    # 只算立直和这张牌自身的宝牌，不猜对手手牌，也不把供托、里宝算进去。
+    han = 1 + p.dora.count(cut) + tile.startswith("0")
+    base = _base_points(han, 30)
+    minimum = ((6 if p.dealer == rival.seat else 4) * base + 99) // 100 * 100
+    return safe if gap < 2 * minimum else ()
 
 
 def remaining(p, river, melds, *, discarding):

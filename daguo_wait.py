@@ -8,7 +8,7 @@ from daguo_shape import flexibility
 from daguo_table import Flow
 from daguo_value import _base_points, _expected
 from fast_shape import _two_sided
-from soul import Search, Wait, _effective, _outs, distribution
+from soul import Search, Wait, _effective, distribution
 from soul_score import previous
 
 
@@ -84,6 +84,10 @@ class WaitModel:
     def rank(self, priority, copies, cut, red):
         # 同分时进听推演和现场使用同一规则，不依赖遍历顺序或摸牌位置。
         return bool(copies), priority, copies, -self.table.dora.count(cut) - int(red), -cut
+
+    def playable(self, net, details):
+        # 没有立直按钮时也要区分可荣和与振听、自摸限定。只剩自摸时按实际收益比较。
+        return bool(self.flow.throws and any(w[1] and w[3] for w in details)), net
 
     def upgrade_weight(self):
         # 门清等改良或等下巡才可立直的收益不能当作当巡已到手的打点。
@@ -211,6 +215,9 @@ class ProjectedWait(Wait):
 
     def outcome(self, sizes, total):
         # 进张只发生在自己摸牌时，荣和只从进听后的下一家开始。不能重复赢同一局。
+        if not self.live:
+            # 副露无役和空听可以在流局时保听，但不能贡献进攻速度。
+            return 0., 0., 0., 0., 0.
         ready = win = ron = 0.
         for path, rates in zip(self.flow.windows, self.quote.rates):
             p = [1.] + [0.] * len(sizes)
@@ -255,28 +262,43 @@ class AttackSearch(Search):
 
     def _continuation(self, child, offer):
         silent = super().wait(child, False)
-        best, value = silent, self.future.quote(child, silent)
-        priority = (False, value.net)
         if offer and self.table.closed and self.riichi:
-            priority = self.future.priority(value.net, silent.details, False)
             declared = super().wait(child, True)
-            if declared.ron:
-                quote = self.future.quote(child, declared, True)
-                choice = self.future.priority(quote.net, declared.details, True)
-                if choice >= priority:
-                    best, value, priority = declared, quote, choice
+            can_ron = bool(declared.ron)
+            # 有对手出牌且仅立直能荣和，priority 首项已分胜负。保留默听番符，
+            # 跳过必败分支的逐家收益计算。没有后续舍牌时仍需比较自摸。
+            if can_ron and self.future.flow.throws and not silent.ron:
+                best = declared
+                value = self.future.quote(child, declared, True)
+                priority = self.future.priority(value.net, declared.details, True)
+            else:
+                best, value = silent, self.future.quote(child, silent)
+                priority = self.future.priority(value.net, silent.details, False)
+                if can_ron:
+                    quote = self.future.quote(child, declared, True)
+                    choice = self.future.priority(quote.net, declared.details, True)
+                    if choice >= priority:
+                        best, value, priority = declared, quote, choice
+        else:
+            best, value = silent, self.future.quote(child, silent)
+            priority = self.future.playable(value.net, silent.details)
         return ProjectedWait(best.live, best.drawable, best.average, best.quality,
                              best.details, value, self.model.flow, priority)
 
     def progress(self, child):
         count = sum(child.stock[i] for i in _effective(child, self.need))
-        shape = .12 * ai._shape(child.base) + .45 * flexibility(child.base, child.stock)
+        shape = .12 * ai._shape(child.base, self.table.honors) + .45 * flexibility(child.base, child.stock)
         return count, shape
 
     def improvements(self, state, effective):
         if self.model.turns <= state.depth:
             return {}
         return super().improvements(state, effective)
+
+    @staticmethod
+    def cuts(full, need, depth):
+        return (i for i, n in enumerate(full)
+                if n and ai.distance(tiles._remove(full, i), need) == depth)
 
     def next_state(self, state, draw, depth, offer=True):
         key = state, draw, depth, offer
@@ -286,8 +308,8 @@ class AttackSearch(Search):
         self.check()
         full = ai._add(state.base, draw)
         best, rank = None, None
-        for cut, n in enumerate(state.base):
-            if not n or cut == draw or ai.distance(tiles._remove(full, cut), self.need) != depth:
+        for cut in self.cuts(full, self.need, depth):
+            if cut == draw:
                 continue
             self.check()
             child = state.draw_cut(draw, cut, depth)
@@ -297,9 +319,12 @@ class AttackSearch(Search):
                 shape -= 2 * (cut in state.reds and not child.base[cut])
                 score = (bool(count), count + shape, count)
             else:
-                w = self._continuation(child, offer)
-                if offer:
-                    self.projections[child] = w
+                # 不同的摸切顺序有时到达完全相同的手牌、库存与振听历史。
+                w = self.projections.get(child) if offer else None
+                if w is None:
+                    w = self._continuation(child, offer)
+                    if offer:
+                        self.projections[child] = w
                 score = self.model.rank(w.priority, w.live, cut,
                                         cut in state.reds and not child.base[cut])
             if rank is None or score > rank:
@@ -312,7 +337,7 @@ class AttackSearch(Search):
         """保听换牌。即使枚数相同或略少，也比较荣和难度和实际增值。"""
         baseline = self.future.quote(state, original)
         total = sum(state.stock)
-        won = _outs(state.base, self.need, 0)
+        won = self.winning(state.base)
         changes = []
         for i, n in enumerate(state.stock):
             if not n or i in won:

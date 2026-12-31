@@ -1,4 +1,4 @@
-"""大果模式。沿用魂天的牌效推演和逐张计分，只为小牌未听时的一发让少量牌效。"""
+"""大果模式。优先进攻，未听时保留有限的同向听避铳选择。"""
 
 from dataclasses import replace
 
@@ -6,7 +6,7 @@ import soul_opponents
 import tiles
 from daguo_reads import Reads
 from daguo_shape import Development
-from daguo_table import Flow, remaining
+from daguo_table import END_WALL, Flow, endgame_safe, large_hint, remaining
 from daguo_value import DiscardValue
 from daguo_wait import WaitModel
 from soul import distribution
@@ -22,6 +22,7 @@ class Attack(Battle):
     protection = 1.
     reserve = 0
     risks = (soul_opponents.Risk(0., 0., ()),) * 34
+    endgame_options = ()
 
     def __init__(self, position, hand, positions, scores, left, stock, locked, *,
                  shown, melds, model, past=(), river=(), sent=()):
@@ -59,14 +60,30 @@ class Attack(Battle):
             return max(f.entry.ron, f.entry.tsumo) >= limit
         if f and f.tsumo5:
             return f.gain5 / f.tsumo5 >= limit
-        # 快速估值或尚无和牌样本时，仅算可保留的宝牌、役牌刻子和可预期的门清立直。
-        kept = tuple(self.hand[:d.index]) + tuple(self.hand[d.index + 1:]) + self.shown
-        counts = tiles._parse(kept)[1]
-        bonus = sum(counts[i] for i in self.table.dora) + sum(x.startswith("0") for x in kept)
-        yaku = sum(counts[i] >= 3 for i in self.table.honors)
-        if self.table.closed and self.need + len(self.table.melds) == 4:
-            yaku += int(not self.position.scores or self.position.scores[-1] >= 1000)
-        return yaku > 0 and yaku + bonus >= 5
+        return large_hint(self.table, self.position.scores, self.hand, d.index, self.shown)
+
+    def _endgame(self, rows):
+        best = rows[0][0]
+        wall = self.flow.wall
+        safe = endgame_safe(self.position, wall, self.hand[best.index])
+        if not safe or (wall > 1 and self._large(best)):
+            return None
+
+        def eligible(d):
+            return (d.shanten == best.shanten and self.ids[d.index] in safe
+                    and (wall <= 1 or d.copies))
+
+        mode = "末巡现物" if wall <= 1 else "防直击掉位"
+        for i, (d, _) in enumerate(rows):
+            if eligible(d):
+                rows.insert(0, rows.pop(i))
+                return mode
+        # 安全牌可能未入深算的候选。只从本巡合法初选中取，绝不重新搜索。
+        other = next((d for d in self.endgame_options if eligible(d)), None)
+        if other is not None:
+            rows.insert(0, (other, self._attack(other, False)))
+            return mode
+        return None
 
     def _attack(self, d, declare):
         f = d.forecast
@@ -92,7 +109,106 @@ class Attack(Battle):
             speed += 90 * (1 - self.flow.late) * f.entry.bonus
         # 预测已按可用次数逐步截断，不再按通用的五巡比例打第二次折扣。
         gain = f.gain5 + .68 * self.payers * f.ron5
-        return replace(c, gain=gain, value=c.value + speed, net=c.value + speed + gain)
+        value = c.value + speed
+        if d.shanten >= 2:
+            # 以原搜索完整细算一轮的 32 条路径为参考。样本少时向已知牌效收缩，
+            # 只折算推演增量，不减手中宝牌、实际进张和已完整枚举的一向听。
+            weight = f.paths / (f.paths + 32)
+            base = self._evaluate(replace(d, forecast=None), False).value
+            value = base + weight * (value - base)
+            gain *= weight
+        return replace(c, gain=gain, value=value, net=value + gain)
+
+    @staticmethod
+    def _comparable(best, other, saves_bonus):
+        """只准让一张进张。保住宝牌可让两张，但仍要保留至少四分之三。"""
+        if (other.shanten != best.shanten or not other.copies
+                or other.copies < best.copies - (2 if saves_bonus else 1)
+                or other.copies < .75 * best.copies):
+            return False
+        a, b = best.forecast, other.forecast
+        if not a or not b:
+            return True
+        if b.ready3 + .04 < a.ready3:
+            return False
+        if not a.entry or not b.entry:
+            return True
+        return (b.entry.dead <= a.entry.dead and b.entry.furiten <= a.entry.furiten
+                and max(b.entry.ron, b.entry.tsumo) >= .85 * max(a.entry.ron, a.entry.tsumo))
+
+    def faster_entry(self, best, other):
+        """只在进听更快、实际和牌机会和两摸打点不减时复核宽听溢价。"""
+        if (self.depth != 1 or self.locked or self.turns < 2 or not self.payers
+                or self.flow.declared or other.shanten != 1 or other.copies <= best.copies
+                or not best.forecast or not other.forecast):
+            return False
+        a, b = best.forecast.entry, other.forecast.entry
+        if (not a or not b or not b.draw_pairs or b.draw_pairs < a.draw_pairs
+                or b.ron_pairs < a.ron_pairs or b.draw_points < a.draw_points
+                or b.furiten > a.furiten or b.dead > a.dead):
+            return False
+
+        # 不以更快为由多切宝牌。
+        def premium(d):
+            return self.table.dora.count(self.ids[d.index]) + self.hand[d.index].startswith("0")
+
+        return premium(other) <= premium(best)
+
+    def _prefer_entry(self, rows):
+        best, top = rows[0]
+        if not best.forecast or not best.forecast.entry or not top.gain:
+            return None
+        margin = self.entry_margin(top.net)
+        for i, (d, c) in enumerate(rows[1:], 1):
+            if top.net - c.net > 2 * margin:
+                break
+            if not self.faster_entry(best, d) or c.gain < .85 * top.gain:
+                continue
+            # 五巡收益已经体现了听口。较窄路线另有好形占比加分时，
+            # 允许多一份复核余量，仍不改写原始点数及进攻分。
+            higher = best.forecast.entry.bonus > d.forecast.entry.bonus
+            if top.net - c.net <= (2 if higher else 1) * margin:
+                return i
+        return None
+
+    @staticmethod
+    def entry_margin(net):
+        return max(8., .04 * net)
+
+    def _close_cut(self, rows):
+        """已过一发时只在进攻近似等价的未听小牌里决胜，不引入退向听候选。"""
+        best, top = rows[0]
+        p = self.position
+        threats = [r for r in p.active if r.sideways]
+        if (not threats or not self.payers or self.locked
+                or any(len(r.river) < 2 or r.declaration not in tiles._IDS
+                       or r.declaration not in r.river for r in threats)):
+            return None
+        safe = frozenset.intersection(*(r.safe for r in threats))
+        cut = self.ids[best.index]
+        if cut in safe or self._large(best):
+            return None
+        premium = cut in self.table.dora or top.tile.startswith("0")
+        margin = min(80., max(8., .04 * top.net))
+        keep = rivals = None
+        for i, (d, c) in enumerate(rows[1:], 1):
+            gap = top.net - c.net
+            if gap > margin:
+                break
+            saves_bonus = (premium and self.ids[d.index] not in self.table.dora
+                           and not c.tile.startswith("0"))
+            if not self._comparable(best, d, saves_bonus):
+                continue
+            if self.ids[d.index] in safe:
+                return i, "现物优先"
+            # 两张都非现物时，只在几乎同分且预计风险也更低时免拆宝牌。
+            if saves_bonus and gap <= margin / 4 and keep is None:
+                if rivals is None:
+                    rivals = tuple(self.model.read(r, p) for r in threats)
+                    risk = self.model.risk(cut, rivals, self.seen, p, red=top.tile.startswith("0"))
+                if self.model.risk(self.ids[d.index], rivals, self.seen, p).loss < risk.loss:
+                    keep = i, "保留宝牌"
+        return keep
 
     def choose(self, candidates):
         rows = [(d, self._attack(d, declare)) for d, declare in candidates]
@@ -124,11 +240,25 @@ class Attack(Battle):
             def rank(row):
                 d, c = row
                 priority = (self.waits.priority(c.net, d.forecast.waits, c.action == "立直")
-                            if compare else (False, c.net))
+                            if compare else self.waits.playable(c.net, d.forecast.waits))
                 return self.waits.rank(priority, d.copies, self.ids[d.index], c.tile.startswith("0"))
             rows.sort(key=rank, reverse=True)
         else:
-            rows.sort(key=lambda row: row[1].net, reverse=True)
+            # 计分超时仍保留原先已核实的振听判断。未听牌的候选均无此标记。
+            rows.sort(key=lambda row: (not row[0].furiten, row[1].net), reverse=True)
+        mode = "避一发" if rivals else "大果进攻"
+        if self.depth and not rivals and len(rows) > 1:
+            choice = self._close_cut(rows)
+            if choice:
+                index, mode = choice
+                rows.insert(0, rows.pop(index))
+            elif self.depth == 1:
+                index = self._prefer_entry(rows)
+                if index is not None:
+                    rows.insert(0, rows.pop(index))
+                    mode = "进张优先"
+        if self.depth and not self.locked and self.payers and self.flow.wall <= END_WALL:
+            mode = self._endgame(rows) or mode
         d, c = rows[0]
         if not self.depth and d.forecast and self.turns < 5:
             # 共享听牌预测默认为五摸，给大果的结果改用当前真正可摸的次数。
@@ -138,7 +268,7 @@ class Attack(Battle):
             d = replace(d, forecast=replace(d.forecast, tsumo5=win,
                                              gain5=win * points / max(1, draw)))
         scored = None if self.depth else all(x.forecast is not None for x, _ in candidates)
-        plan = Plan("避一发" if rivals else "大果进攻", c.action == "立直", c,
+        plan = Plan(mode, c.action == "立直", c,
                     tuple(alt for _, alt in rows[1:4]), rivals, by_seat.get(d.index, ()), 0,
                     waits_scored=scored)
         return replace(d, score=c.net, danger=c.chance, plan=plan)

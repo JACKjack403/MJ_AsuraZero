@@ -21,6 +21,37 @@ def pon(name):
 
 
 class TestGroups(unittest.TestCase):
+    def test_single_chi_needs_two_matching_reads_and_no_other_group(self):
+        b = river.Board(0, 0, 1, 1)
+        missing = {"complete": False, "groups": []}
+        group = {"kind": "chi", "tiles": ["8m", "7m", "9m"], "source": "right", "called_index": 1}
+        good = {"complete": True, "groups": [group]}
+        conflict = dict(good, groups=[dict(group, tiles=["6m", "7m", "8m"])])
+        for other in (missing, conflict, dict(good, groups=[pon("5m")]),
+                      dict(good, groups=[group, pon("1p")])):
+            with patch.object(tr, "rect"), patch.object(tr, "melds", side_effect=[good, other]*2):
+                self.assertIs(tr._single_chi(None, b, missing), missing)
+        with patch.object(tr, "rect"), patch.object(tr, "melds", return_value=good) as read:
+            self.assertEqual(tr._single_chi(None, b, missing), good)
+            self.assertEqual(read.call_count, 2)
+
+    def test_top_single_chi_keeps_called_tile_through_flicker(self):
+        h = TableHistory()
+        reader = tr.TableReader(shura=True)
+        for i, name in enumerate(("0191.55_frame", "0192.66_frame", "0196.04_frame", "0196.59_draw")):
+            f = sample(self, f"200114_973618/{name}.jpg")
+            reader.read(f)
+            h.update(reader.extra)
+            if i == 0:
+                self.assertNotIn("top", h.confirmed.get("melds", {}))
+                continue
+            info = h.confirmed["melds"]["top"]
+            self.assertTrue(info["complete"])
+            group, = info["groups"]
+            self.assertEqual((group["kind"], group["source"], group["called_index"]),
+                             ("chi", "right", 1))
+            self.assertEqual(group["tiles"], ["8m", "7m", "9m"])
+
     def test_win_effect_cannot_replace_pon_or_erase_rivers(self):
         from tempfile import TemporaryDirectory
         from river_log import Journal
