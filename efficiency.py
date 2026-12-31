@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+import rust_tiles
 from tiles import _ORPHANS, _complete, _remove
 
 # 三元组依次是面子数、搭子数（含对子）、是否有可作雀头的对子。
@@ -54,6 +55,10 @@ def _combine(a, b):
 # 各花色共用拆解缓存。合并后再扣雀头、限制可用搭子数量，避免每门花色各算一个雀头。
 @lru_cache(maxsize=8192)
 def shanten(c, needed):
+    if rust_tiles.backend is not None:
+        result = rust_tiles.backend.shanten(c, needed)
+        if result is not None:
+            return result
     suits = _combine(_suit(c[:9]), _suit(c[9:18]))
     other = _combine(_suit(c[18:27]), _suit(c[27:]))
     value = min(2 * (needed - m) - min(needed - m, b - p) - p for m, b, p in _combine(suits, other))

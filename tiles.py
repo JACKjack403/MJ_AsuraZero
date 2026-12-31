@@ -3,6 +3,8 @@
 from functools import lru_cache
 from itertools import groupby
 
+import rust_tiles
+
 _IDS = {
     f"{rank}{suit}": 9 * suit_id + rank - 1
     for (suit_id, suit) in enumerate("mpsz")
@@ -123,6 +125,10 @@ def _suit_melds(suit):
 
 
 def _melds(counts):
+    if rust_tiles.backend is not None:
+        result = rust_tiles.backend.melds(counts)
+        if result is not None:
+            return result
     return sum(_suit_melds(counts[i : i + 9]) for i in (0, 9, 18)) + sum(
         n >= 3 for n in counts[27:]
     )
@@ -130,6 +136,10 @@ def _melds(counts):
 
 def _complete(counts, needed):
     """只在补入一张后检查和牌形。先取雀头，再核对面子能否用完余牌。"""
+    if rust_tiles.backend is not None:
+        result = rust_tiles.backend.complete(counts, needed)
+        if result is not None:
+            return result
     if needed == 4 and (counts.count(2) == 7 or (
             all(counts[i] for i in _ORPHANS) and any(counts[i] >= 2 for i in _ORPHANS))):
         return True
