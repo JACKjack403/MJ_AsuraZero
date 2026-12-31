@@ -5,6 +5,7 @@ from itertools import combinations
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+import rust_tiles
 import tiles
 from efficiency import shanten as distance
 
@@ -50,6 +51,10 @@ def _available(counts, river, shown):
 
 
 def _outs(base, needed, shanten, left):
+    if rust_tiles.backend is not None:
+        result = rust_tiles.backend.outs(base, needed, shanten, left)
+        if result is not None:
+            return result
     # 振听检查也要看已经打光的和牌张。
     if shanten == 0:
         return tuple(
