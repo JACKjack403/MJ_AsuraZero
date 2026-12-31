@@ -1,6 +1,6 @@
-# AsuraZero · 修罗助手 v7.3.0
+# AsuraZero · 修罗助手 v7.4.0
 
-**[下载 Windows x64 安装包](https://github.com/JACKjack403/MJ_AsuraZero/releases/download/v7.3.0/AsuraZero-Setup-v7.3.0.exe)** · [版本说明与校验值](https://github.com/JACKjack403/MJ_AsuraZero/releases/tag/v7.3.0)
+**[下载 Windows x64 安装包](https://github.com/JACKjack403/MJ_AsuraZero/releases/download/v7.4.0/AsuraZero-Setup-v7.4.0.exe)** · [版本说明与校验值](https://github.com/JACKjack403/MJ_AsuraZero/releases/tag/v7.4.0)
 
 **雀魂「修罗之战」四人东的 Windows 对局助手。** AsuraZero 从游戏画面读取手牌、四家牌河、副露和宝牌指示牌，跟踪每一巡的变化，按所选策略处理换牌、出牌、鸣牌和结算。支持简体与繁体中文，能自动区分友人场和比赛场。
 
