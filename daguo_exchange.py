@@ -4,6 +4,7 @@ from itertools import combinations
 from random import Random
 from time import perf_counter
 
+import rust_policy
 import strategy as ai
 import tiles
 from daguo_shape import Development
@@ -48,24 +49,31 @@ def exchange(table, recommended, deadline):
 
     # 相同牌面只算一次。同等组合沿用原推荐位置，不额外换出赤五。
     options = {}
-    for picks in combinations(range(len(hand)), 3):
-        if perf_counter() >= limit:
-            return official
-        red = len(reds.intersection(picks))
-        if red > max_red:
-            continue
-        sent = tuple(ids[i] for i in picks)
-        base = tiles._remove(counts, *sent)
-        key = base, red
-        if key in options and picks != official:
-            continue
-        # 换入前仅剩十或十一张，不因暂缺三张单牌而提前淘汰五对等路线。
-        pairs = sum(n >= 2 for n in base)
-        depth = min(ai.distance(base, 4), 6 - pairs + max(0, base.count(0) - 30))
-        value = .013 * ai._shape(base) + .11 * sum(base[i] >= 2 for i in p.honors)
-        value += .045 * pairs + .21 * (sum(base[i] for i in score_table.dora) - red)
-        value -= .15 * (3 - len(set(sent)))
-        options[key] = (value - depth, picks, depth, value)
+    native = (rust_policy.exchange(2, hand, ids, official, score_table.dora, p.honors)
+              if rust_policy.enabled() else None)
+    if native is not None:
+        for picks, red, depth, value in native:
+            base = tiles._remove(counts, *(ids[i] for i in picks))
+            options[base, red] = (value - depth, picks, depth, value)
+    else:
+        for picks in combinations(range(len(hand)), 3):
+            if perf_counter() >= limit:
+                return official
+            red = len(reds.intersection(picks))
+            if red > max_red:
+                continue
+            sent = tuple(ids[i] for i in picks)
+            base = tiles._remove(counts, *sent)
+            key = base, red
+            if key in options and picks != official:
+                continue
+            # 换入前仅剩十或十一张，不因暂缺三张单牌而提前淘汰五对等路线。
+            pairs = sum(n >= 2 for n in base)
+            depth = min(ai.distance(base, 4), 6 - pairs + max(0, base.count(0) - 30))
+            value = .013 * ai._shape(base) + .11 * sum(base[i] >= 2 for i in p.honors)
+            value += .045 * pairs + .21 * (sum(base[i] for i in score_table.dora) - red)
+            value -= .15 * (3 - len(set(sent)))
+            options[key] = (value - depth, picks, depth, value)
     if not options:
         return official
 
@@ -95,12 +103,18 @@ def exchange(table, recommended, deadline):
     expected = {}
     for picks in finalists:
         _, base, merit = scored[picks]
-        total = 0
-        for a, b, c in samples:
-            if perf_counter() >= limit:
-                return fallback
-            full = ai._add(ai._add(ai._add(base, a), b), c)
-            total += ai.distance(full, 4)
+        if native is not None and perf_counter() >= limit:
+            return fallback
+        total = rust_policy.sample(base, stock, samples) if native is not None else None
+        if total is None:
+            total = 0
+            for a, b, c in samples:
+                if perf_counter() >= limit:
+                    return fallback
+                full = ai._add(ai._add(ai._add(base, a), b), c)
+                total += ai.distance(full, 4)
+        elif perf_counter() >= limit:
+            return fallback
         expected[picks] = merit - total / len(samples)
 
     # 进张只用共同子样本。未算齐时不让已遍历的方案独享加分。
@@ -109,11 +123,18 @@ def exchange(table, recommended, deadline):
     try:
         for picks in finalists:
             _, base, _ = scored[picks]
-            width = 0
-            for a, b, c in subset:
-                full = ai._add(ai._add(ai._add(base, a), b), c)
-                left = tiles._remove(stock, a, b, c)
-                width += _width(full, left, ai.distance(full, 4), len(hand) == 14, limit)
+            if native is not None and perf_counter() >= limit:
+                raise TimeoutError
+            width = (rust_policy.sample(base, stock, subset, width=True)
+                     if native is not None else None)
+            if width is None:
+                width = 0
+                for a, b, c in subset:
+                    full = ai._add(ai._add(ai._add(base, a), b), c)
+                    left = tiles._remove(stock, a, b, c)
+                    width += _width(full, left, ai.distance(full, 4), len(hand) == 14, limit)
+            elif perf_counter() >= limit:
+                raise TimeoutError
             widths[picks] = expected[picks] + .32 * width / len(subset)
     except TimeoutError:
         return fallback if perf_counter() >= deadline - .008 else max(expected, key=expected.get)

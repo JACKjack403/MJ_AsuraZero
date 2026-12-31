@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field, replace
 
+import rust_policy
 import strategy as ai
 import tiles
 
@@ -52,6 +53,10 @@ def candidates(hand, shown, honors, banned, allowed):
     if not shown or not ai.valid(hand):
         return legal
     ids, c = tiles._parse(hand)
+    if rust_policy.enabled() and legal and len(hand) in tiles._HAND_SIZES:
+        candidates = rust_policy.candidates(c, shown, honors, ids, legal)
+        if candidates is not None:
+            return candidates
     lines = []
     for i in legal:
         after = tiles._remove(c, ids[i])
@@ -110,7 +115,11 @@ def matches_offer(hand, opts, position):
     if seat not in {r.seat for r in position.active} or code not in IDS or position.opponents == 0:
         return False
     tile = IDS[code]
-    _, counts = tiles._parse(hand)
+    ids, counts = tiles._parse(hand)
+    if rust_policy.enabled():
+        native = rust_policy.offers(hand, ids, tile, seat == "left", opts, False)
+        if native is not None:
+            return native[0]
     if counts[tile] >= 4 or ("pon" in opts and counts[tile] < 2) or ("kan" in opts and counts[tile] != 3):
         return False
     if "chi" in opts:
@@ -129,15 +138,22 @@ def offers(hand, opts, position, *, attack=False):
     ids, _ = tiles._parse(hand)
     tile = IDS[code]
     matches = [i for i, x in enumerate(ids) if x == tile]
-    options = []
-    if "pon" in opts and len(matches) == 2:
-        options.append(("pon", matches, (tile,)))
-    if "chi" in opts and seat == "left":
-        seq = _chi(hand, tile)
-        if seq:
-            options.append(("chi", *seq))
-    if "kan" in opts and len(matches) == 3 and _can_kan(position, attack):
-        options.append(("kan", matches, ()))
+    native = None
+    if rust_policy.enabled():
+        can_kan = "kan" in opts and len(matches) == 3 and _can_kan(position, attack)
+        native = rust_policy.offers(hand, ids, tile, seat == "left", opts, can_kan)
+    if native is not None:
+        options = native[1]
+    else:
+        options = []
+        if "pon" in opts and len(matches) == 2:
+            options.append(("pon", matches, (tile,)))
+        if "chi" in opts and seat == "left":
+            seq = _chi(hand, tile)
+            if seq:
+                options.append(("chi", *seq))
+        if "kan" in opts and len(matches) == 3 and _can_kan(position, attack):
+            options.append(("kan", matches, ()))
     for kind, picks, banned in options:
         meld = tuple(hand[i] for i in picks) + (code,)
         rest = tuple(x for i, x in enumerate(hand) if i not in picks)
@@ -162,6 +178,14 @@ def response(hand, opts, position, river, shown, *, attack=False):
         exposed = tuple(shown) + meld
         if kind == "kan":
             base = tiles._parse(rest)[1]
+            if rust_policy.enabled():
+                left = ai._stock(base, river, exposed, after_table)
+                past = {IDS[x] for x in (*river, *position.own, *position.own_called) if x in IDS}
+                live = rust_policy.open_kan(c, base, exposed, left, past, position.honors, before)
+                if live is not None:
+                    if live and (best is None or live > best[0]):
+                        best = live, call
+                    continue
             depth = ai.distance(base, need - 1)
             if depth != 0 or not yaku(base, exposed, position.honors):
                 continue
@@ -186,15 +210,22 @@ def response(hand, opts, position, river, shown, *, attack=False):
             d = ai.decide(
                 rest, ai.EXPERT, river, exposed, allowed, position=after_table, deep=False
             )
-            if not d or d.fold or d.shanten >= before or d.shanten > 1 or d.furiten or not d.copies:
+            if not d:
                 continue
             base = tiles._parse(rest[: d.index] + rest[d.index + 1 :])[1]
-            if not yaku(base, exposed, position.honors, d.outs if not d.shanten else ()):
+            accepted = (rust_policy.can_call(base, exposed, position, d, before)
+                        if rust_policy.enabled() else None)
+            if accepted is False:
                 continue
-            if position.threat >= 0.77 and (d.shanten or d.danger > 0.39 or d.copies < 3):
-                continue
-            if d.shanten and (d.copies < 5 or (position.opponents == 1 and position.lead > 7500)):
-                continue
+            if accepted is None:
+                if d.fold or d.shanten >= before or d.shanten > 1 or d.furiten or not d.copies:
+                    continue
+                if not yaku(base, exposed, position.honors, d.outs if not d.shanten else ()):
+                    continue
+                if position.threat >= 0.77 and (d.shanten or d.danger > 0.39 or d.copies < 3):
+                    continue
+                if d.shanten and (d.copies < 5 or (position.opponents == 1 and position.lead > 7500)):
+                    continue
             score = d.score - 20 * d.shanten
             call = call.with_discard(d)
         if best is None or score > best[0]:
@@ -222,6 +253,13 @@ def own_kan(hand, river, shown, pons, position, expert, *, attack=False):
     tile = next(iter(added))
     if c[tile] != 1:
         return None
+    if rust_policy.enabled():
+        result = rust_policy.kan(c, ai._stock(c, river, shown, position), shown, tile,
+                                 position, True)
+        if result is not None:
+            idx = ids.index(tile)
+            rest = tuple(hand[:idx]) + tuple(hand[idx + 1 :])
+            return Call("kakan", (hand[idx],), rest) if result else None
     base = tiles._remove(c, tile)
     need = (len(hand) - 2) // 3
     depth = ai.distance(base, need)

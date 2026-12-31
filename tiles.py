@@ -206,8 +206,11 @@ def discard_order(hand, discarded=()):
     known = {t for t in ids if t >= 0}
     if not known:
         return ()
-    scores = {} if unknown else _scores(counts, len(hand), known)
     river = {_IDS[name] for name in discarded if name in _IDS}
+    groups = rust_tiles.order(hand, ids, river)
+    if groups is not None:
+        return groups
+    scores = {} if unknown else _scores(counts, len(hand), known)
     needed = (len(hand) - 2) // 3
     drawn = ids[-1]
     before = _remove(counts, drawn) if drawn >= 0 else counts

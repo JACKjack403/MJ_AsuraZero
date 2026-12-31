@@ -5,6 +5,7 @@ from itertools import combinations
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+import rust_policy
 import rust_tiles
 import tiles
 from efficiency import shanten as distance
@@ -123,6 +124,12 @@ def _wait_score(live, furiten, position=None):
 
 def _second(base, draws, needed, depth, left, drawable, river, deadline, position=None):
     """逐一模拟有效摸牌，比较随后最佳进张或听口，按可摸张数加权。"""
+    if rust_policy.enabled() and draws and depth in (1, 2):
+        if perf_counter() >= deadline:
+            return None
+        value = rust_policy.second(base, left, drawable, draws, river, depth, position)
+        if value is not None:
+            return value if perf_counter() < deadline else None
     total = 0
     for draw in draws:
         full = _add(base, draw)
@@ -191,12 +198,17 @@ def decide(
     limit = started + search_seconds(level)
     deadline = limit if deadline is None else min(limit, deadline)
     ids, counts = tiles._parse(hand)
-    positions = {}
-    for i in range(len(ids)) if allowed is None else allowed:
-        if 0 <= i < len(ids):
-            t = ids[i]
-            if t not in positions or hand[positions[t]].startswith("0"):
-                positions[t] = i
+    eligible = range(len(ids)) if allowed is None else tuple(allowed)
+    seed = rust_policy.positions(hand, ids, counts, eligible) if rust_policy.enabled() else None
+    if seed is not None:
+        positions, scores = seed
+    else:
+        positions = {}
+        for i in eligible:
+            if 0 <= i < len(ids):
+                t = ids[i]
+                if t not in positions or hand[positions[t]].startswith("0"):
+                    positions[t] = i
     if not positions:
         return None
     needed = (len(ids) - 2) // 3
@@ -207,7 +219,8 @@ def decide(
         past.update(tiles._IDS[x] for x in position.own + position.own_called if x in tiles._IDS)
         if level not in SOUL_LEVELS:
             risks = position.danger(counts, position.visible(river, shown))
-    scores = {i: distance(tiles._remove(counts, i), needed) for i in positions}
+    if seed is None:
+        scores = {i: distance(tiles._remove(counts, i), needed) for i in positions}
     low = min(scores.values())
     # 送出的三张不会再从牌山摸入，但对手仍可能打出供荣和。
     drawable = left
@@ -235,70 +248,85 @@ def decide(
         elif position and position.active and position.opponents != 0:
             battle = modules.defense(position, hand, positions, scores, left, drawable, locked,
                                      model=modules.model)
-    if position and level == EXPERT:
-        fold = _fold_candidate(scores, risks, low, position, hand, positions)
-        if fold is not None and scores[fold] > low:
-            base = tiles._remove(counts, fold)
-            outs = _outs(base, needed, scores[fold], drawable)
-            return Decision(
-                positions[fold],
-                scores[fold],
-                outs,
-                sum(drawable[i] for i in outs),
-                False,
-                -risks[fold],
-                danger=risks[fold],
-                fold=True,
-            )
     # 大果初筛与逐张计分使用同一组役牌。未知座位不猜自风，其他档沿用原估值。
     honors = battle.table.honors if level == DAGUO else VALUE_HONORS
-    options = []
-    for tile, idx in positions.items():
-        if scores[tile] != low:
-            continue
-        base = tiles._remove(counts, tile)
-        remaining = drawable if low else left
-        if level == DAGUO:
-            # 与后续推演复用牌形。听牌时须保留已见尽的和牌种类，供整组判振听。
-            kinds = _kinds(base, needed, low)
-            outs = tuple(i for i in kinds if remaining[i]) if low else kinds
-        else:
-            outs = _outs(base, needed, low, remaining)
-        copies = sum(remaining[i] for i in outs)
-        furiten = low == 0 and any(w == tile or w in past for w in outs)
-        score = float(copies)
-        if level in CALL_LEVELS:
-            if low == 0:
-                value = sum(left[w] * min(4, _value(_add(base, w), needed)) * 0.28 for w in outs)
-                unavailable = sum(left[i] - drawable[i] for i in outs)
-                score = _wait_score(copies + value, furiten, position) - _wait_score(
-                    unavailable, True, position
+    options = None
+    if rust_policy.enabled():
+        development = {}
+        if level == DAGUO and low:
+            for tile, idx in positions.items():
+                if scores[tile] == low:
+                    base = tiles._remove(counts, tile)
+                    outs = tuple(i for i in _kinds(base, needed, low) if drawable[i])
+                    development[tile] = battle.development.value(base, hand[idx].startswith("0"), outs)
+        options = rust_policy.rank(hand, level, counts, left, drawable, past, honors, position,
+                                   positions, scores, risks, development)
+        if options and options[0].fold:
+            return options[0]
+    ranked = options is not None
+    if not ranked:
+        if position and level == EXPERT:
+            fold = _fold_candidate(scores, risks, low, position, hand, positions)
+            if fold is not None and scores[fold] > low:
+                base = tiles._remove(counts, fold)
+                outs = _outs(base, needed, scores[fold], drawable)
+                return Decision(
+                    positions[fold],
+                    scores[fold],
+                    outs,
+                    sum(drawable[i] for i in outs),
+                    False,
+                    -risks[fold],
+                    danger=risks[fold],
+                    fold=True,
                 )
+        options = []
+        for tile, idx in positions.items():
+            if scores[tile] != low:
+                continue
+            base = tiles._remove(counts, tile)
+            remaining = drawable if low else left
+            if level == DAGUO:
+                # 与后续推演复用牌形。听牌时须保留已见尽的和牌种类，供整组判振听。
+                kinds = _kinds(base, needed, low)
+                outs = tuple(i for i in kinds if remaining[i]) if low else kinds
             else:
-                score += 0.16 * _shape(base, honors)
-                score += 1.2 * sum(base[h] >= 2 for h in honors)
-                if counts[tile] == 1 and low >= 2:
-                    score -= 0.3 * _flexibility(tile, honors)
-                if level == DAGUO:
-                    score += battle.development.value(base, hand[idx].startswith("0"), outs)
-            score -= 2.0 * hand[idx].startswith("0")
-        if position:
-            if level == STANDARD and low == 0:
-                score = _wait_score(copies, furiten, position)
-            premium = position.dora.count(tile)
-            score -= premium * (2.7 if level in CALL_LEVELS else 1.1)
-            if low == 0:
-                score += 0.24 * sum(left[w] * position.dora.count(w) for w in outs)
-            # 听牌且有好形时更敢推。领先、残局或距听牌较远时优先保点。
-            defense = 2.2 if not low else 6 if low == 1 else 13
-            if position.lead >= 7500:
-                defense *= 1.35
-            if position.opponents == 1 and not low and not furiten:
-                defense *= 0.78
-            if level == STANDARD:
-                defense *= 0.35
-            score -= defense * risks[tile] * (1.25 if hand[idx].startswith("0") else 1.0)
-        options.append(Decision(idx, low, outs, copies, furiten, score, danger=risks[tile]))
+                outs = _outs(base, needed, low, remaining)
+            copies = sum(remaining[i] for i in outs)
+            furiten = low == 0 and any(w == tile or w in past for w in outs)
+            score = float(copies)
+            if level in CALL_LEVELS:
+                if low == 0:
+                    value = sum(left[w] * min(4, _value(_add(base, w), needed)) * 0.28 for w in outs)
+                    unavailable = sum(left[i] - drawable[i] for i in outs)
+                    score = _wait_score(copies + value, furiten, position) - _wait_score(
+                        unavailable, True, position
+                    )
+                else:
+                    score += 0.16 * _shape(base, honors)
+                    score += 1.2 * sum(base[h] >= 2 for h in honors)
+                    if counts[tile] == 1 and low >= 2:
+                        score -= 0.3 * _flexibility(tile, honors)
+                    if level == DAGUO:
+                        score += battle.development.value(base, hand[idx].startswith("0"), outs)
+                score -= 2.0 * hand[idx].startswith("0")
+            if position:
+                if level == STANDARD and low == 0:
+                    score = _wait_score(copies, furiten, position)
+                premium = position.dora.count(tile)
+                score -= premium * (2.7 if level in CALL_LEVELS else 1.1)
+                if low == 0:
+                    score += 0.24 * sum(left[w] * position.dora.count(w) for w in outs)
+                # 听牌且有好形时更敢推。领先、残局或距听牌较远时优先保点。
+                defense = 2.2 if not low else 6 if low == 1 else 13
+                if position.lead >= 7500:
+                    defense *= 1.35
+                if position.opponents == 1 and not low and not furiten:
+                    defense *= 0.78
+                if level == STANDARD:
+                    defense *= 0.35
+                score -= defense * risks[tile] * (1.25 if hand[idx].startswith("0") else 1.0)
+            options.append(Decision(idx, low, outs, copies, furiten, score, danger=risks[tile]))
 
     def key(d):
         i = ids[d.index]
@@ -312,7 +340,8 @@ def decide(
             d.index == len(hand) - 1,
         )
 
-    options.sort(key=key, reverse=True)
+    if not ranked:
+        options.sort(key=key, reverse=True)
     top = options[0]
     if level in SOUL_LEVELS:
         return select_discard(
@@ -329,7 +358,7 @@ def decide(
     ):
         return top
     # 只比较前几个接近的候选。超时放弃整层，避免偏向先算的牌。
-    deeper = []
+    futures = []
     close = [d for d in options[:3] if d.copies >= top.copies * 0.70]
     if len(close) < 2:
         return top
@@ -348,7 +377,13 @@ def decide(
         )
         if future is None:
             return top
-        deeper.append(replace(d, score=d.score + future / (6 if low == 1 else 18), future=future))
+        futures.append(future)
+    if rust_policy.enabled():
+        choice = rust_policy.deeper(counts, hand, ids, low, close, futures)
+        if choice is not None:
+            return choice
+    deeper = [replace(d, score=d.score + future / (6 if low == 1 else 18), future=future)
+              for d, future in zip(close, futures)]
     return max(deeper, key=key)
 
 
@@ -358,6 +393,13 @@ def exchange(hand, recommended=()):
         return ()
     ids, counts = tiles._parse(hand)
 
+    official = frozenset(recommended)
+    if rust_policy.enabled():
+        legal = official if len(official) == 3 and official.issubset(range(len(hand))) else ()
+        picks = rust_policy.exchange(0, hand, ids, legal, (), VALUE_HONORS)
+        if picks is not None:
+            return picks
+
     def key(picks):
         sent = [ids[i] for i in picks]
         kept = tiles._remove(counts, *sent)
@@ -365,7 +407,6 @@ def exchange(hand, recommended=()):
         return (distance(kept, 4), penalty - _shape(kept), sum(t in VALUE_HONORS for t in sent))
 
     options = combinations(range(len(hand)), 3)
-    official = frozenset(recommended)
     if len(official) != 3 or not official.issubset(range(len(hand))):
         return min(options, key=key)
     # 换入牌未知，只有保留手牌至少少两向听时才替换官方方案。
@@ -388,6 +429,11 @@ def concealed_kan(hand, river=(), shown=(), position=None):
     if c.count(4) != 1:
         return None
     tile = c.index(4)
+    if rust_policy.enabled():
+        decision = rust_policy.kan(c, _stock(c, river, shown, position), shown, tile,
+                                   position, False)
+        if decision is not None:
+            return NAMES[tile] if decision else None
     needed = (len(hand) - 2) // 3
     base = tiles._remove(c, tile, tile, tile, tile)
     after = distance(base, needed - 1)

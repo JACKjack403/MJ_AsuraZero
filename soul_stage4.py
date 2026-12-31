@@ -5,6 +5,7 @@ from itertools import combinations
 from time import perf_counter
 
 import calls_ai
+import rust_policy
 import soul_calls
 import strategy as ai
 import tiles
@@ -23,6 +24,15 @@ def exchange(table, recommended, deadline):
         official = ()
     dora = table.position.dora if table.position else ()
     honors = table.position.honors if table.position else ai.VALUE_HONORS
+
+    if rust_policy.enabled():
+        if perf_counter() >= deadline:
+            raise TimeoutError
+        picks = rust_policy.exchange(1, hand, ids, official, dora, honors)
+        if picks is not None:
+            if perf_counter() >= deadline:
+                raise TimeoutError
+            return picks
 
     def red(picks):
         return sum(hand[i].startswith("0") for i in picks)

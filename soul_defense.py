@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 
+import rust_policy
 import soul_opponents as opponents
 import strategy as ai
 import tiles
@@ -65,6 +66,10 @@ class Plan:
 
 def wait_income(waits, total, payers, turns, dora, factor=1., extra_throws=0):
     """未和概率、累计自摸与荣和收入、未和暴露巡数。鸣牌和出牌共用。"""
+    if rust_policy.enabled():
+        native = rust_policy.income(waits, total, payers, turns, dora, factor, extra_throws)
+        if native is not None:
+            return native
     total = max(1, total)
     tsumo_mass = sum(w[2] for w in waits if w[4])
     tsumo_points = sum(w[2] * w[4] for w in waits)
@@ -205,6 +210,10 @@ class Battle:
         cut = self.ids[d.index]
         risk = self.cuts[cut]
         remaining = self.reserve - int(self.safe(cut))
+        if rust_policy.enabled():
+            choice = rust_policy.battle(self, d, declare, retreat, risk, remaining)
+            if choice is not None:
+                return choice
         action = "进张"
         gain = finish = lock = 0.0
         if retreat:
@@ -288,31 +297,40 @@ class Battle:
     def choose(self, candidates):
         scored = None if self.depth else all(d.forecast is not None for d, _ in candidates)
         rows = [(d, self._evaluate(d, declare)) for d, declare in candidates]
-        _, attack = max(rows, key=lambda item: item[1].net)
-        if scored is not False:
-            for d in self._retreats(attack):
-                rows.append((d, self._evaluate(d, False, retreat=True)))
-        rows.sort(key=lambda item: item[1].net, reverse=True)
+        native = rust_policy.retreats(self, rows, scored) if rust_policy.enabled() else None
+        if native is not None:
+            attack, retreats = native
+        else:
+            _, attack = max(rows, key=lambda item: item[1].net)
+            retreats = self._retreats(attack) if scored is not False else ()
+        for d in retreats:
+            rows.append((d, self._evaluate(d, False, retreat=True)))
+        ordered = rust_policy.choose(self, rows, scored) if rust_policy.enabled() else None
+        if ordered is not None:
+            rows, mode = ordered
+        else:
+            rows.sort(key=lambda item: item[1].net, reverse=True)
         d, c = rows[0]
         tile = self.ids[d.index]
-        if scored is False:
-            mode = "听牌保底"
-        elif self.depth == 0 and d.shanten and not d.fold:
-            mode = "改良退听"
-        elif d.fold:
-            mode = (
-                "弃和"
-                if d.shanten >= 3 or self.pressure >= 1.5 or not d.copies
-                else "迂回防守"
-            )
-        elif self.stressed and c.loss < 120 and (d.shanten >= 3 or not d.copies):
-            mode = "弃和"
-        elif self.stressed and (c.gain > 2 * c.loss and c.gain >= 1200):
-            mode = "进攻"
-        elif self.threat >= 0.25 or self.pressure >= 0.45:
-            mode = "攻守兼顾"
-        else:
-            mode = "进攻"
+        if ordered is None:
+            if scored is False:
+                mode = "听牌保底"
+            elif self.depth == 0 and d.shanten and not d.fold:
+                mode = "改良退听"
+            elif d.fold:
+                mode = (
+                    "弃和"
+                    if d.shanten >= 3 or self.pressure >= 1.5 or not d.copies
+                    else "迂回防守"
+                )
+            elif self.stressed and c.loss < 120 and (d.shanten >= 3 or not d.copies):
+                mode = "弃和"
+            elif self.stressed and (c.gain > 2 * c.loss and c.gain >= 1200):
+                mode = "进攻"
+            elif self.threat >= 0.25 or self.pressure >= 0.45:
+                mode = "攻守兼顾"
+            else:
+                mode = "进攻"
         alternatives = [row for _, row in rows[1:4]]
         if d.fold and attack not in alternatives:
             alternatives.append(attack)

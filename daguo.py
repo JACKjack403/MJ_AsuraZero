@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import rust_attack
 import soul_opponents
 import tiles
 from daguo_reads import Reads
@@ -74,6 +75,19 @@ class Attack(Battle):
                     and (wall <= 1 or d.copies))
 
         mode = "末巡现物" if wall <= 1 else "防直击掉位"
+        index = rust_attack.final(self, rows, safe, wall)
+        if index == -1:
+            return None
+        if index is not None:
+            # 返回值只定位到原始合法候选。改切前再核实同向听、现物和进张约束。
+            if index < len(rows) and eligible(rows[index][0]):
+                rows.insert(0, rows.pop(index))
+                return mode
+            if index >= len(rows):
+                other = self.endgame_options[index - len(rows)]
+                if eligible(other):
+                    rows.insert(0, (other, self._attack(other, False)))
+                    return mode
         for i, (d, _) in enumerate(rows):
             if eligible(d):
                 rows.insert(0, rows.pop(i))
@@ -100,6 +114,10 @@ class Attack(Battle):
             bonus = self.waits.quick(tiles._remove(self.counts, cut), self.left,
                                      self.past | {cut}, d.outs)
             return self._evaluate(replace(d, score=d.score + bonus), False)
+        native = rust_attack.value(self, d)
+        if native is not None:
+            gain, value, net = native
+            return Choice(self.hand[d.index], "进张", 0., 0., gain, 0., 0., value, net)
         c = self._evaluate(d, declare)
         if not f:
             return c
@@ -233,6 +251,29 @@ class Attack(Battle):
                 adjusted.append((d, replace(c, chance=risk.chance, loss=penalty,
                                             net=c.net - penalty)))
             rows = adjusted
+        ordered = rust_attack.order(self, rows, candidates, bool(rivals))
+        if ordered is not None:
+            rows, mode = ordered
+        else:
+            mode = self._rank(rows, candidates, rivals)
+        if self.depth and not self.locked and self.payers and self.flow.wall <= END_WALL:
+            mode = self._endgame(rows) or mode
+        d, c = rows[0]
+        if not self.depth and d.forecast and self.turns < 5:
+            # 共享听牌预测默认为五摸，给大果的结果改用当前真正可摸的次数。
+            draw = sum(w[2] for w in d.forecast.waits if w[4])
+            points = sum(w[2] * w[4] for w in d.forecast.waits)
+            _, win = distribution([draw], sum(self.stock), self.turns)
+            d = replace(d, forecast=replace(d.forecast, tsumo5=win,
+                                             gain5=win * points / max(1, draw)))
+        scored = None if self.depth else all(x.forecast is not None for x, _ in candidates)
+        plan = Plan(mode, c.action == "立直", c,
+                    tuple(alt for _, alt in rows[1:4]), rivals, by_seat.get(d.index, ()), 0,
+                    waits_scored=scored)
+        return replace(d, score=c.net, danger=c.chance, plan=plan)
+
+    def _rank(self, rows, candidates, rivals):
+        """未启用原生排序或候选超出接口范围时保留原规则。"""
         if not self.depth and all(d.forecast for d, _ in candidates):
             compare = not self.locked and any(declare and any(w[3] for w in d.forecast.waits)
                                               for d, declare in candidates)
@@ -257,18 +298,4 @@ class Attack(Battle):
                 if index is not None:
                     rows.insert(0, rows.pop(index))
                     mode = "进张优先"
-        if self.depth and not self.locked and self.payers and self.flow.wall <= END_WALL:
-            mode = self._endgame(rows) or mode
-        d, c = rows[0]
-        if not self.depth and d.forecast and self.turns < 5:
-            # 共享听牌预测默认为五摸，给大果的结果改用当前真正可摸的次数。
-            draw = sum(w[2] for w in d.forecast.waits if w[4])
-            points = sum(w[2] * w[4] for w in d.forecast.waits)
-            _, win = distribution([draw], sum(self.stock), self.turns)
-            d = replace(d, forecast=replace(d.forecast, tsumo5=win,
-                                             gain5=win * points / max(1, draw)))
-        scored = None if self.depth else all(x.forecast is not None for x, _ in candidates)
-        plan = Plan(mode, c.action == "立直", c,
-                    tuple(alt for _, alt in rows[1:4]), rivals, by_seat.get(d.index, ()), 0,
-                    waits_scored=scored)
-        return replace(d, score=c.net, danger=c.chance, plan=plan)
+        return mode

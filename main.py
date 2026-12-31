@@ -19,6 +19,7 @@ import tiles
 from strategy import LEVELS, ORIGINAL, DAGUO, CALL_LEVELS, SOUL_LEVELS
 from tactics import Tactics
 from decision_core import engine_for
+import decision_process
 from decision_log import DecisionLog
 from play_input import GameInput
 from pointer_profile import think_delay
@@ -54,7 +55,7 @@ class Session:
             log = None
             if os.getenv("ASURAZERO_DECISION_LOG") != "0":
                 log = DecisionLog(self.folder / "decisions.jsonl", zero=self.zero)
-            self.tactics = Tactics(level, engine=engine_for(level, log))
+            self.tactics = Tactics(level, engine=engine_for(level, log, worker=decision_process.current()))
         self.shot_at = -10
         self.probe_count = 0
         self.prev = self.zero
@@ -1612,11 +1613,12 @@ def main():
         a = w.frame()
         print("房间已就绪", room.private(a) and room.ready(a))
         return
-    for _ in range(args.games):
-        game = Session(w, args.record, level=args.level)
-        room.begin(w)
-        game.play()
-        sleep(1)
+    with decision_process.session(args.level):
+        for _ in range(args.games):
+            game = Session(w, args.record, level=args.level)
+            room.begin(w)
+            game.play()
+            sleep(1)
 
 
 if __name__ == "__main__":

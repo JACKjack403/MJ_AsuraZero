@@ -5,6 +5,7 @@ from functools import lru_cache, partial
 import os
 from time import perf_counter
 
+import rust_search
 import rust_tiles
 import soul
 import strategy as ai
@@ -176,6 +177,10 @@ def _pair_routes(battle, base, outs):
 
 # 名额有限时保留不同发展方向，避免几个相似的普通牌形挤掉对子路线的比较机会。
 def _shortlist(battle, options):
+    if FAST:
+        native = rust_search.shortlist(battle, options, soul.MAX_OPTIONS)
+        if native is not None:
+            return native
     pool = [d for d in options if d.copies]
     paired = (battle.need == 4 and not battle.table.melds and battle.depth <= 3
               and sum(n >= 2 for n in battle.counts) in (4, 5))
@@ -278,8 +283,12 @@ class DiscardSearch(AttackSearch):
         key = base, stock, depth
         cached = self.progress_cache.get(key)
         if cached is None:
-            count = sum(stock[i] for i in _kinds(base, self.need, depth) if stock[i])
-            links, flex, blocks = progress_features(base, stock, self.need, self.table.honors)
+            result = rust_search.progress(base, stock, self.need, depth, self.table.honors)
+            if result is None:
+                count = sum(stock[i] for i in _kinds(base, self.need, depth) if stock[i])
+                links, flex, blocks = progress_features(base, stock, self.need, self.table.honors)
+            else:
+                count, links, flex, blocks = result
             cached = count, .12 * links + .45 * flex + .65 * blocks
             self.progress_cache[key] = cached
         return cached
@@ -290,6 +299,11 @@ class DiscardSearch(AttackSearch):
         # 复核只改变换搭后的进张枚举，不改变第一摸可选的换搭。
         if state in self.upgrade_cache:
             return self.upgrade_cache[state]
+        if FAST:
+            result = rust_search.improvements(self, state, effective, rust_search._DAGUO)
+            if result is not None:
+                self.upgrade_cache[state] = result
+                return result
         width, shape = self.progress(state)
         better = {}
         for i, n in enumerate(state.stock):
@@ -308,6 +322,13 @@ class DiscardSearch(AttackSearch):
 
     def path(self, root, q, improved):
         # 分层抽样。复用已搜索的进张和计分，沿同一条路径统计进听宽度和最终好形。
+        if FAST:
+            native = rust_search.path(self, root, q, improved, rust_search._DAGUO)
+            if native is not None:
+                sizes, state = native
+                if state is None:
+                    return 0, 0, 0, 0, 0
+                return self._outcome(root, state, sizes)
         state, sizes = root, []
         while state.depth:
             self.check()
@@ -330,6 +351,9 @@ class DiscardSearch(AttackSearch):
                 state = self.next_state(state, i, state.depth - 1)
             if state is None:
                 return 0, 0, 0, 0, 0
+        return self._outcome(root, state, sizes)
+
+    def _outcome(self, root, state, sizes):
         wait = self.wait(state)
         if not wait.live:
             return 0., 0., 0., 0., 0.
@@ -360,6 +384,10 @@ class DiscardSearch(AttackSearch):
 
 def _next_width(search, d, root):
     """逐种摸一张再切一张。分别统计连续推进的组合数和同向听改良的平均增量。"""
+    if FAST:
+        native = rust_search.next_width(search, d, root)
+        if native is not None:
+            return native
     progress = extra = 0
     for draw, copies in enumerate(root.stock):
         if not copies:

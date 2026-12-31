@@ -1,5 +1,6 @@
-"""魂天第一阶段。把已确认的牌组和假设的和牌张交给日麻计分器。"""
+"""魂天与大果共用的日麻计分。两种后端共用实牌编号和退场分摊。"""
 
+import ctypes
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 
@@ -8,6 +9,7 @@ from mahjong.hand_calculating.hand import HandCalculator
 from mahjong.hand_calculating.hand_config import HandConfig, OptionalRules
 from mahjong.meld import Meld
 
+import rust_tiles
 import tiles
 
 _WINDS = {"self": EAST, "left": EAST + 1, "top": EAST + 2, "right": EAST + 3}
@@ -121,6 +123,79 @@ def _material(base, win, reds, melds):
     return tuple(sorted(all_tiles)), winning, tuple(groups), aka
 
 
+# 仅包括本项目配置可触发的役，按 mahjong 2.3.0 的 yaku_id 排序。
+# 位次是 native/src/score.rs 的 asura_score_v1 接口的一部分。
+_YAKU = (
+    "Menzen Tsumo", "Riichi", "Pinfu", "Tanyao", "Iipeiko",
+    "Yakuhai (haku)", "Yakuhai (hatsu)", "Yakuhai (chun)",
+    "Yakuhai (seat wind east)", "Yakuhai (seat wind south)", "Yakuhai (seat wind west)",
+    "Yakuhai (seat wind north)", "Yakuhai (round wind east)",
+    "Sanshoku Doujun", "Ittsu", "Chantai", "Honroutou", "Toitoi", "San Ankou",
+    "San Kantsu", "Sanshoku Doukou", "Chiitoitsu", "Shou Sangen", "Honitsu",
+    "Junchan", "Ryanpeikou", "Chinitsu", "Kokushi Musou", "Chuuren Poutou",
+    "Suu Ankou", "Daisangen", "Shousuushii", "Ryuuiisou", "Suu Kantsu",
+    "Tsuu Iisou", "Chinroutou", "Dai Suushii", "Kokushi Musou Juusanmen Matchi",
+    "Suu Ankou Tanki", "Daburu Chuuren Poutou", "Dora", "Aka Dora",
+)
+_MELD_CODES = {Meld.CHI: 1, Meld.PON: 2, Meld.KAN: 3, Meld.SHOUMINKAN: 3}
+
+
+class _ScoreInput(ctypes.Structure):
+    _fields_ = [("tiles", ctypes.c_uint8 * 18), ("melds", ctypes.c_uint8 * 8),
+                ("indicators", ctypes.c_uint8 * 5), ("winning", ctypes.c_uint8),
+                ("wind", ctypes.c_uint8), ("tsumo", ctypes.c_uint8),
+                ("riichi", ctypes.c_uint8), ("aka", ctypes.c_uint8)]
+
+
+class _Score(ctypes.Structure):
+    _fields_ = [("mask", ctypes.c_uint64), ("main", ctypes.c_uint32),
+                ("other", ctypes.c_uint32), ("han", ctypes.c_uint32), ("fu", ctypes.c_uint32)]
+
+
+@lru_cache(maxsize=1)
+def _score_function(lib):
+    fn = getattr(lib, "asura_score_v1", None)
+    if fn is not None:
+        fn.argtypes = (_ScoreInput,)
+        fn.restype = _Score
+    return fn
+
+
+@lru_cache(maxsize=512)
+def _names(mask):
+    return tuple(name for i, name in enumerate(_YAKU) if mask & (1 << i))
+
+
+def _native_payment(hand, table, tsumo, riichi):
+    """None 表示回到原计分器。空 Payment 表示正常计算结果为无役或未和。"""
+    fn = _score_function(rust_tiles.backend.lib)
+    if fn is None:
+        return None
+    all_tiles, winning, groups, aka = hand
+    if (not 14 <= len(all_tiles) <= 18 or len(groups) > 4 or len(table.indicators) > 5
+            or all_tiles[0] < 0 or all_tiles[-1] >= 136
+            or any(not 0 <= i < 34 for i in table.indicators)):
+        return None
+    melds = bytearray()
+    for g in groups:
+        melds.extend((g.tiles[0] // 4, _MELD_CODES[g.type] if g.opened else 4))
+    raw = (bytes(all_tiles).ljust(18, b"\xff") + melds.ljust(8, b"\xff")
+           + bytes(table.indicators).ljust(5, b"\xff")
+           + bytes((winning, _WINDS.get(table.dealer, 255), bool(tsumo), bool(riichi), aka)))
+    try:
+        result = fn(_ScoreInput.from_buffer_copy(raw))
+    except (ctypes.ArgumentError, OSError):
+        return None
+    if not result.mask:
+        return Payment() if not (result.han or result.fu or result.main or result.other) else None
+    if (result.mask >= 1 << len(_YAKU) or not 1 <= result.han <= 78 or result.fu > 170
+            or not 0 < result.main <= 288000 or result.other > result.main
+            or bool(result.other) != bool(tsumo)):
+        return None
+    points = table.tsumo(result.main, result.other) if tsumo else result.main
+    return Payment(result.han, result.fu, points, _names(result.mask))
+
+
 # 拆分荣和与自摸计价。同一个和牌张在两种情况下可能有不同役种，不能只按总番数共用结果。
 @lru_cache(maxsize=16384)
 def payment(base, win, reds, table, tsumo, riichi):
@@ -128,6 +203,14 @@ def payment(base, win, reds, table, tsumo, riichi):
     hand = _material(base, win, reds, table.melds)
     if not hand:
         return Payment()
+    if rust_tiles.backend is not None and rust_tiles.decision_enabled():
+        result = _native_payment(hand, table, tsumo, riichi)
+        if result is not None:
+            return result
+    return _python_payment(hand, table, tsumo, riichi)
+
+
+def _python_payment(hand, table, tsumo, riichi):
     all_tiles, winning, groups, aka = hand
     config = HandConfig(
         is_tsumo=tsumo,

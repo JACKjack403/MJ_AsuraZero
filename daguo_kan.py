@@ -3,6 +3,7 @@
 from collections import Counter
 from time import perf_counter
 
+import rust_policy
 import strategy as ai
 import tiles
 from daguo_table import Flow
@@ -26,6 +27,11 @@ def _with_kan(melds, call):
 def _bonus_waits(details, base, melds, stock, *, replacement=False):
     """用未见指示牌的分布估算新增杠宝。无役的一侧仍然不能荣和。"""
     exposed = tiles._parse(x for _, group in melds for x in group)[1]
+    if rust_policy.enabled():
+        rows = rust_policy.kan_bonus(details, base, exposed, stock, replacement)
+        if rows is not None:
+            yield from rows
+            return
     total = max(1, sum(stock))
     counts = tuple(a + b for a, b in zip(base, exposed))
     for name, n, draw, ron, tsumo, rh, rf, th, tf, *yaku in details:

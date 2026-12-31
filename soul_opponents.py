@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from math import prod
 
 from table_state import IDS, SEATS
+import rust_table
 
 
 @dataclass(frozen=True)
@@ -56,21 +57,10 @@ def read(r, position):
         ):
             flush = suit
     signals = []
-    # 巡目越晚，副露数量对速度的影响越明显。四副露仅剩单骑。
-    early, late = (
-        (0.015, 0.34),
-        (0.07, 0.53),
-        (0.22, 0.76),
-        (0.54, 0.94),
-        (0.99, 0.99),
-    )[n]
-    progress = min(1, max(0, (turns - 2) / 15))
-    ready = early + (late - early) * progress**1.45
-    if turns >= 8 and any(i < 27 and 2 <= i % 9 <= 6 for i in river[-2:]):
-        ready += 0.04
+    middle = turns >= 8 and any(i < 27 and 2 <= i % 9 <= 6 for i in river[-2:])
+    if middle:
         signals.append("中后巡切中张")
     if r.sideways:
-        ready = max(ready, 0.97)
         signals.append("横牌")
     if n:
         signals.append(f"{n}组副露")
@@ -86,22 +76,35 @@ def read(r, position):
         signals.append(f"明宝牌{bonus}枚")
     if len(dragons) >= 2:
         signals.append("三元牌高危")
-    # 按可见番数设定估值下界，再给暗牌、可能的役种留出空间。
-    visible_han = yakuhai + bonus
-    if n == 4 and triplets:
-        visible_han += 2
-    if n == 4 and flush is not None:
-        visible_han += 2 if any(i >= 27 for i in exposed) else 5
-    floor = (0, 1000, 2000, 3900, 7700, 8000, 12000, 12000, 16000)[min(visible_han, 8)]
-    points = (5100 if r.sideways else 3400 if not n else 1950) + 1100 * bonus
-    points += 550 * yakuhai + 1400 * triplets + 2000 * (flush is not None)
-    points = max(floor, points)
-    if len(dragons) == 3:
-        points = 32000
-    elif len(dragons) == 2:
-        points = max(8000, points)
-    if dealer:
-        points *= 1.5
+    progress = min(1, max(0, (turns - 2) / 15)) ** 1.45
+    native = rust_table.threat(progress, n, dragons, bonus, yakuhai, middle, r.sideways,
+                               flush is not None, triplets, any(i >= 27 for i in exposed), dealer)
+    if native is not None:
+        ready, points = native
+    else:
+        # 巡目越晚，副露数量对速度的影响越明显。四副露仅剩单骑。
+        early, late = ((0.015, 0.34), (0.07, 0.53), (0.22, 0.76), (0.54, 0.94), (0.99, 0.99))[n]
+        ready = early + (late - early) * progress
+        if middle:
+            ready += 0.04
+        if r.sideways:
+            ready = max(ready, 0.97)
+        # 按可见番数设定估值下界，再给暗牌、可能的役种留出空间。
+        visible_han = yakuhai + bonus
+        if n == 4 and triplets:
+            visible_han += 2
+        if n == 4 and flush is not None:
+            visible_han += 2 if any(i >= 27 for i in exposed) else 5
+        floor = (0, 1000, 2000, 3900, 7700, 8000, 12000, 12000, 16000)[min(visible_han, 8)]
+        points = (5100 if r.sideways else 3400 if not n else 1950) + 1100 * bonus
+        points += 550 * yakuhai + 1400 * triplets + 2000 * (flush is not None)
+        points = max(floor, points)
+        if len(dragons) == 3:
+            points = 32000
+        elif len(dragons) == 2:
+            points = max(8000, points)
+        if dealer:
+            points *= 1.5
     return Opponent(
         r.seat,
         min(0.99, ready),
@@ -165,6 +168,11 @@ class Risk:
 
 # 每家风险依赖各自牌河与立直状态。汇总时保留分家结果，便于复盘哪一家影响了选择。
 def risk(tile, rivals, seen, position, red=False):
+    if rust_table._risks is not None and rivals:
+        batch = rust_table.risk_batch(tuple(rivals), tuple(seen), tuple(position.dora),
+                                      position.dealer, red)
+        if batch is not None:
+            return Risk(*batch[tile])
     rows = []
     premium = position.dora.count(tile) + int(red)
     for rival in rivals:

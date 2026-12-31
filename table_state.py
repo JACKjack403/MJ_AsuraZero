@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 
 import tiles
+import rust_table
 
 SEATS = ("left", "top", "right", "self")
 OTHERS = SEATS[:3]
@@ -131,6 +132,10 @@ class Position:
         """危险度仅作排序，逐家判断现物、筋、壁、字牌、染手，保留多家夹击的风险。"""
         seen = tuple(min(a + b, 4) for a, b in zip(counts, visible))
         rivals = [(r.safe, *self.pressure(r)) for r in self.active]
+        if rust_table._risks is not None:
+            result = rust_table.risk_batch(tuple(rivals), seen, tuple(self.dora), self.dealer, simple=True)
+            if result is not None:
+                return result
         risk = []
         for i in range(34):
             per = []

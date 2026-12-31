@@ -2,6 +2,18 @@
 
 在仓库根目录运行，记录提交号、环境、结果和未覆盖场景。
 
+### Rust 决策等价验收
+
+运行 `check_rust.cmd` 进行离线构建、随机牌形、原生算番及规则对照、计算进程测试、原有全套检查与面板自检。以下命令在独立进程分别运行基线和新版。可加 `--reference 旧版源码目录` 指向另一个已经构建基础牌形库的工作区。省略时，基线使用当前代码关闭新版内核。不要把原始日志、截图或账号加入 Git。
+
+```powershell
+.\.venv\Scripts\python.exe -B tools\verify_decision.py --history out --quiz
+.\.venv\Scripts\python.exe -B tools\verify_decision.py --history out --discards --timed --ipc
+.\.venv\Scripts\python.exe -B tools\verify_decision.py --history out --discards --timed --ipc --reverse
+```
+
+固定时钟保留每条请求的预算与原始 deep 标志，逐项比较动作、立直、下标、计划、评分、完整推演明细、回退原因和版本，并核对跨进程序列化。限时检查包括工作进程通信，出现差异时用固定时钟复算两版，若新版的及时回复和两版相同推演量下的完整动作不一致则报错。记录的 CPU 时间包含测试驱动开销及通信模式的计算进程 CPU。这个工具不检查屏幕、实际点击、胜率或整机功耗。
+
 | 阶段 | 操作与通过条件 |
 |---|---|
 | 日常变更 | ` .\check.cmd ` 单元测试和隐藏面板自检全部通过 |

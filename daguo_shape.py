@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+import rust_search
 import strategy as ai
 import tiles
 from efficiency import _suit
@@ -117,6 +118,7 @@ class Development:
             visible = (*self.exposed, *position.own, *position.indicators,
                        *(x for r in position.rivals for row in (r.river, *r.groups) for x in row))
             self.red_seen = self.red | red_tiles(visible)
+        self._model = rust_search.development_model(self)
 
     def _sequences(self, base, runs, pairs):
         # 接近成型的顺子役才有价值。副露必须已经组成所需顺子，不能拆开重用。
@@ -181,6 +183,9 @@ class Development:
 
     # 发展潜力参与未听牌候选的相对排序。这里的加分不代表已经成立的役或实际结算点数。
     def value(self, base, red_cut, outs=()):
+        native = rust_search.development(self._model, base, red_cut, outs)
+        if native is not None:
+            return native
         table, stock = self.table, self.stock
         pairs = [i for i, n in enumerate(base) if n >= 2]
         suits = [_links(base[i:i+9], stock[i:i+9]) for i in (0, 9, 18)]

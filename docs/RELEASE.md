@@ -8,7 +8,7 @@
 
 ## 构建 Windows 安装包
 
-切换到待发布的干净提交，按 [README](../README.md#从源码运行) 准备独立的 Python 3.10 x64 环境、依赖和对应版本的 Electron。使用 Inno Setup 6.7.4，在仓库根目录执行以下命令，将 ISCC 路径改为实际位置。
+切换到待发布的干净提交，按 [README](../README.md#从源码运行) 准备独立的 Python 3.10 x64 环境、依赖和对应版本的 Electron。另需 Windows x64 的 Rust 工具链，可放在 PATH 或本机 out/rust/bin。先运行 check_rust.cmd。安装包脚本离线重建 release DLL，并在暂存目录用随包解释器启动隔离决策进程做强制自检。使用 Inno Setup 6.7.4，在仓库根目录执行以下命令，将 ISCC 路径改为实际位置。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 installer\build.py --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"

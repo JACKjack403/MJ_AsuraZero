@@ -1,5 +1,17 @@
-//! 只处理 34 种牌的计数，不参与选牌、时间预算或库存估值。
+//! 牌形 ABI 1 保持兼容。整批决策的计算接口单独版本化，只由隔离进程调用。
 use std::cell::RefCell;
+
+mod attack;
+mod order;
+mod policy;
+mod score;
+mod search;
+mod table;
+
+#[no_mangle]
+pub extern "C" fn asura_decision_abi() -> i32 {
+    1
+}
 
 #[cfg(test)]
 mod tests;

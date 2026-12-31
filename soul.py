@@ -8,6 +8,7 @@ from math import log2
 from time import perf_counter
 from typing import Protocol
 
+import rust_search
 import soul_opponents
 import strategy as ai
 import tiles
@@ -106,6 +107,9 @@ def _effective(state, need):
 
 def routes(base, table, depth):
     """评估平行路线。普通形/七对/国士用向听，其他路线用必须换掉的牌数作筛选。"""
+    native = rust_search.routes(base, table, depth)
+    if native is not None:
+        return native
     shown = [tiles._IDS[x] for _, group in table.melds for x in group]
     plans = []
     for i in table.honors:
@@ -150,6 +154,9 @@ def routes(base, table, depth):
 # 从后向前更新各阶段概率，防止同一张摸牌先推进向听、又在这一巡被当成和牌张。
 def distribution(sizes, total, turns=5):
     """逐巡推进。sizes 是这条路径各次有效摸牌的张数，末项为自摸张数。"""
+    result = rust_search.distribution(sizes, total, turns)
+    if result is not None:
+        return result
     p = [1.0] + [0.0] * len(sizes)
     ready = 0.0
     for turn in range(turns):
@@ -194,6 +201,7 @@ class Search:
         self.deadline = deadline
         self.riichi = riichi
         self.score = score
+        self._native_score = rust_search.scorer(table, need) if score is payment else None
         self.cache = {}
         self.waits = {}
 
@@ -214,6 +222,9 @@ class Search:
         return self.waits[key]
 
     def _wait(self, state, offer):
+        native = rust_search.wait(self, state, offer)
+        if native is not None:
+            return native
         outs = self.winning(state.base)
         furiten = not state.past.isdisjoint(outs)
         declare = offer and self.riichi and self.table.closed and not furiten
@@ -261,6 +272,18 @@ class Search:
         if key in self.cache:
             return self.cache[key]
         self.check()
+        if depth > 0 and type(self) is Search:
+            cut = rust_search.child(self, state, draw, depth, rust_search._SOUL)
+            if cut is not None:
+                best = None if cut == rust_search._NONE else state.draw_cut(draw, cut, depth)
+                self.cache[key] = best
+                return best
+        if depth == 0 and type(self) is Search:
+            result = rust_search.ready(self, state, draw, offer)
+            if result is not None:
+                best = None if result == rust_search._NONE else result
+                self.cache[key] = best
+                return best
         full = ai._add(state.base, draw)
         best = None
         best_score = -1e9
@@ -288,6 +311,10 @@ class Search:
 
     def improvements(self, state, effective):
         """检查保持向听的换搭。只接受有效进张确实增加的改良。"""
+        if type(self) is Search:
+            result = rust_search.improvements(self, state, effective, rust_search._SOUL)
+            if result is not None:
+                return result
         current = sum(state.stock[i] for i in effective)
         better = {}
         for draw, count in enumerate(state.stock):
@@ -371,6 +398,13 @@ class Search:
 
     def path(self, root, q, improved):
         """沿有效摸牌的条件分布分层取样。无效摸牌概率在 distribution 中按巡展开。"""
+        if type(self) is Search:
+            native = rust_search.path(self, root, q, improved, rust_search._SOUL)
+            if native is not None:
+                sizes, state = native
+                if state is None:
+                    return 0, 0, 0, 0, 0
+                return self.wait(state).outcome(sizes, sum(root.stock))
         state = root
         sizes = []
         while state.depth:
@@ -458,6 +492,12 @@ class Search:
         for draw, child in improved.items():
             self.check()
             choices = self.effective(child)
+            if type(self) is Search or getattr(type(self), "defer_children", False):
+                native = rust_search.followups(self, child, choices, total, hits,
+                                               root.stock[draw], type(self) is not Search)
+                if native is not None:
+                    rows.extend(native)
+                    continue
             count = sum(child.stock[i] for i in choices)
             for i, weight in self.followups(child, choices, count):
                 result = self.next_state(child, i, 0)

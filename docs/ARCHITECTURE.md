@@ -71,6 +71,8 @@ Electron 按需启动。原面板与主进程通过两条随机命名的本地�
 
 ## 修改出牌策略
 
+日常打牌由 [decision_process](../decision_process.py) 随任务创建至多一个子进程。[decision_wire](../decision_wire.py) 仅传递有界的牌桌快照和动作值。[计算端](../decision_worker.py) 通过 [Rust 库](../native/README.md) 执行批量计算。收到结果后，主进程独立复核下标、禁打和鸣牌组合。进程重启不会自动重发动作。昏天保留原异步流程。
+
 第三阶段的接口、替换算法和离线复盘方法见[决策核心](DECISION_CORE.md)。
 
 [策略分派与大果专用估值](STRATEGY.md)列出各档实际入口。`decision_core.engine_for` 决定使用哪个算法，`strategy.decide` 在出牌分支内继续分流。只看公共函数的默认实现会漏掉大果的换牌、杠和听口判断。

@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import calls_ai
+import rust_policy
 import strategy as ai
 import tiles
 from daguo_reads import Reads
@@ -50,11 +51,15 @@ class CallComparison(Comparison):
             # 吃碰后的好形必须两侧都能荣和。单侧有役只按实得张数奖励速度。
             kinds = sum(bool(w[1] and w[3]) for w in silent.details)
             physical = sum(w[1] for w in silent.details)
-            if kinds >= 2 and ron >= 5:
+            native = (rust_policy.call_ready(value, kinds, ron, physical, search.model.flow.throws)
+                      if rust_policy.enabled() else None)
+            if native is not None:
+                value = native
+            elif kinds >= 2 and ron >= 5:
                 value += min(85., 9 * ron) * min(1., search.model.flow.throws / 3)
             elif ron <= 2:
                 value -= min(40., .07 * max(0., value))
-            if ron < physical:
+            if native is None and ron < physical:
                 # 片和仍按真实和牌点数进攻，只扣依赖特定一侧的灵活性。
                 value -= min(120., .20 * max(0., value)) * (1 - ron / physical)
         yaku = tuple(sorted({y for row in silent.details if row[3] for y in row[9]}))
@@ -172,12 +177,18 @@ class CallComparison(Comparison):
         # 和出牌共用进听分支的立直/默听估值。开放手只奖励能进有役听牌的进张。
         speed = (entry.total - entry.dead if search.table.closed
                  else self._open_speed(search, root, outs))
-        income = f.gain5 + .68 * search.model.flow.payers * f.ron5
-        value = income + (7 * speed + 50 * entry.bonus) * turns / 5 + 60 * f.ready3
-        if calling:
-            value += self._honor(search, root) * entry.yaku / max(1, entry.total) * turns / 5
-        elif search.table.closed and self.riichi:
-            # 复用已经计过番符的分支，保留门清好形立直以及平和、断幺等有役路线。
-            value += min(90., 4 * entry.wide + 2 * min(entry.wide, entry.yaku)) * turns / 5
-        value += self._followup(search, root, outs) * turns / 5
+        honor = self._honor(search, root) if calling else 0.
+        followup = self._followup(search, root, outs)
+        value = (rust_policy.call_entry(f, search.model.flow.payers, speed, turns, calling,
+                                        honor, search.table.closed and self.riichi, followup)
+                 if rust_policy.enabled() else None)
+        if value is None:
+            income = f.gain5 + .68 * search.model.flow.payers * f.ron5
+            value = income + (7 * speed + 50 * entry.bonus) * turns / 5 + 60 * f.ready3
+            if calling:
+                value += honor * entry.yaku / max(1, entry.total) * turns / 5
+            elif search.table.closed and self.riichi:
+                # 复用已经计过番符的分支，保留门清好形立直以及平和、断幺等有役路线。
+                value += min(90., 4 * entry.wide + 2 * min(entry.wide, entry.yaku)) * turns / 5
+            value += followup * turns / 5
         return Line(1, outs, entry.total, value, f.routes, entry.yaku)

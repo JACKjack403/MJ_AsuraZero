@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from time import perf_counter
 
+import rust_policy
 import soul_opponents
 import strategy as ai
 import tiles
@@ -116,20 +117,27 @@ class Comparison:
             closed = table.closed and self.riichi
             ron_factor = .45 if closed else .68
             throws = turns * self.payers if calling else self.pass_throws
-            value = (f.gain5 * turns + ron_factor * throws * f.ron5) * turns / 25
-            if closed:
-                value -= 140 * f.ready3 * turns / 5
-            # 开放手可再鸣。只有能导向实际有役听牌的进张才计入。
             speed = n if table.closed else playable
-            value += (7 * speed + 60 * f.ready3 + 50 * f.entry.bonus) * turns / 5
+            calls = []
             if not table.closed:
                 for i in outs:
                     if base[i] >= 2:
                         child = search.next_state(root, i, 0)
                         if child and search.wait(child).ron:
-                            value += 9 * self.stock[i] * turns / 5
-            if self.late:
-                value += self.draw_bonus * min(1., n * turns / max(1, sum(self.stock)))
+                            calls.append(self.stock[i])
+            value = (rust_policy.soul_entry(f, turns, throws, closed, speed, self.draw_bonus,
+                                            n, sum(self.stock), calls)
+                     if rust_policy.enabled() else None)
+            if value is None:
+                value = (f.gain5 * turns + ron_factor * throws * f.ron5) * turns / 25
+                if closed:
+                    value -= 140 * f.ready3 * turns / 5
+                # 开放手可再鸣。只有能导向实际有役听牌的进张才计入。
+                value += (7 * speed + 60 * f.ready3 + 50 * f.entry.bonus) * turns / 5
+                for live in calls:
+                    value += 9 * live * turns / 5
+                if self.late:
+                    value += self.draw_bonus * min(1., n * turns / max(1, sum(self.stock)))
             return Line(1, outs, n, value, names, playable)
 
         # 两向听只放行有明确手役的路线。役牌后付须有活对子，宝牌本身不算役。
@@ -182,16 +190,26 @@ class Comparison:
             if not line or (before.depth == 0 and not line.live):
                 continue
             # 当下要打出的危险牌、失去的安全张和手牌缩短均有代价。
-            safety = max(0, reserve - self.reserve(base)) * (12 + 95 * self.pressure)
+            remains = self.reserve(base)
             risk = self.risk(ids[j], names[j].startswith("0"))
-            cost = loss * (1.4 if self.p.lead > 0 else 1.) + safety + 18 + 60 * self.pressure
-            cost += risk.chance * max(0., line.value)
-            if self.pressure >= .77 and depth:
-                continue
-            if depth == before.depth:
-                cost += 45
+            native = (rust_policy.call_cost(reserve, remains, self.pressure, loss, self.p.lead,
+                                            risk.chance, line.value, depth, before.depth)
+                      if rust_policy.enabled() else None)
+            if native is not None:
+                cost, score, refuse = native
+                if refuse:
+                    continue
+            else:
+                safety = max(0, reserve - remains) * (12 + 95 * self.pressure)
+                cost = loss * (1.4 if self.p.lead > 0 else 1.) + safety + 18 + 60 * self.pressure
+                cost += risk.chance * max(0., line.value)
+                if self.pressure >= .77 and depth:
+                    continue
+                if depth == before.depth:
+                    cost += 45
+                score = line.value - cost
             d = ai.Decision(j, depth, outs, line.copies, bool(not depth and root.past.intersection(outs)),
-                            line.value - cost)
+                            score)
             yield call.with_discard(d), line, cost, d
 
 
@@ -219,7 +237,12 @@ def compare(t, calls, wall, deadline):
         raise TimeoutError
     if not choices:
         return None, (("pass", before.summary()), ("reason", "没有合适的合法舍牌"))
-    call, line, cost, d = max(choices, key=lambda x: (x[3].score, x[1].live, x[3].index))
+    result = rust_policy.call_best(before, choices) if rust_policy.enabled() else None
+    if result is not None:
+        (call, line, cost, d), take = result
+    else:
+        call, line, cost, d = max(choices, key=lambda x: (x[3].score, x[1].live, x[3].index))
+        take = d.score > before.value
     report = (("pass", before.summary()), ("kind", call.kind), ("discard", call.plan.tile),
               ("after", line.summary()), ("cost", round(cost)), ("margin", round(d.score - before.value)))
-    return (call if d.score > before.value else None), report
+    return (call if take else None), report

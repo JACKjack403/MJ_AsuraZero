@@ -1,5 +1,6 @@
 """大果进攻估值。每次决策只读一次公开信息，不改变实牌数和合法听口。"""
 
+import rust_attack
 import tiles
 
 
@@ -19,6 +20,11 @@ def _suits(rival):
 
 class Reads:
     def __init__(self, p, river, stock, left, counts):
+        self.seat = p.honors[-1] if len(p.honors) > 4 else None
+        result = rust_attack.reads(p, river, stock, left, counts)
+        if result is not None:
+            self.draw, self.ron, self.exposed = result
+            return
         suit = [0.] * 3
         held = [1.] * 34
         for rival in p.rivals:
@@ -46,9 +52,11 @@ class Reads:
                if x in tiles._IDS]
         self.exposed = (len(own) >= 7 and len(set(own)) == len(own)
                         and sum(i < 27 and 2 <= i % 9 <= 6 for i in own[:7]) >= 4)
-        self.seat = p.honors[-1] if len(p.honors) > 4 else None
 
     def single(self, i, live, declare):
+        native = rust_attack.single(i, live, self.seat, self.exposed, declare)
+        if native is not None:
+            return native
         # 七对单骑。字牌一枚切比生张更容易被放出，枚数本身已在外层计入。
         factor = 1.
         if i >= 27:

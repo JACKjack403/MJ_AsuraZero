@@ -133,3 +133,65 @@ def _load():
 
 
 backend = _load()
+
+
+def _decision_abi():
+    if backend is None or not backend.supports_cuts:
+        return False
+    probe = getattr(backend.lib, "asura_decision_abi", None)
+    if probe is None:
+        return False
+    probe.argtypes = ()
+    probe.restype = ctypes.c_int32
+    return probe() == 1
+
+
+# 启动后固定后端，防止混用跨请求缓存。旧 DLL 仅用于原牌形接口。
+_DECISION = os.getenv("ASURA_DECISION_WORKER") == "1" and _decision_abi()
+
+
+def decision_enabled():
+    return _DECISION
+
+
+class _Order(ctypes.Structure):
+    _fields_ = [("river", ctypes.c_uint64), ("red", ctypes.c_uint16),
+                ("size", ctypes.c_uint8), ("ids", ctypes.c_uint8 * 14)]
+
+
+class _Groups(ctypes.Structure):
+    _fields_ = [("count", ctypes.c_uint8), ("groups", ctypes.c_uint16 * 14)]
+
+
+def _order_function():
+    if backend is None or os.getenv("ASURA_RUST_DECISION", "1") != "1":
+        return None
+    fn = getattr(backend.lib, "asura_order_v1", None)
+    if fn is not None:
+        fn.argtypes = (_Order,)
+        fn.restype = _Groups
+        probe = fn(_Order(0, 0, 2, (27, 28)))
+        if probe.count == 1 and probe.groups[0] == 3:
+            return fn
+    return None
+
+
+_order = _order_function()
+
+
+def order(hand, ids, river):
+    if _order is None or backend is None:
+        return None
+    red = sum(1 << j for j, name in enumerate(hand) if name.startswith("0"))
+    known = sum(1 << j for j, i in enumerate(ids) if i >= 0)
+    data = _Order(sum(1 << i for i in river), red, len(hand), tuple(i if i >= 0 else 255 for i in ids))
+    result = _order(data)
+    if not 1 <= result.count <= len(hand):
+        return None
+    groups = []
+    for mask in result.groups[:result.count]:
+        if not mask or mask & ~known:
+            return None
+        known ^= mask
+        groups.append(tuple(i for i in range(len(hand)) if mask & (1 << i)))
+    return tuple(groups) if not known else None

@@ -6,6 +6,7 @@ from math import prod
 from time import perf_counter
 
 import soul_sim
+import rust_table
 import tiles
 from soul_defense import Battle
 from table_state import SEATS
@@ -51,6 +52,9 @@ def wall_left(position, river=(), melds=(), *, discarding=True):
 # 流局收支随听牌人数变化。这里比较的是牌局结束时的分数影响，与本巡进张枚数分开计算。
 def draw_values(rivals, payers, scores):
     """枚举至多三家的听牌组合。只知道退场人数时，对所有可能座位等权取平均。"""
+    result = rust_table.draw(rivals, payers, scores, SEATS)
+    if result is not None:
+        return result
     groups = tuple(combinations(rivals, payers))
     points = [0.0, 0.0]
     places = [0.0, 0.0]
@@ -165,25 +169,29 @@ class Endgame(Battle):
         cut = self.ids[d.index]
         base = tiles._remove(self.counts, cut)
         ready = ready_chance(d, self.draws, self.stock, base, self.exposed)
-        # 临近流局时才给收付罚符明显权重。双方都还有和牌机会，不能当作确定收入。
-        # 未计番符时只按对手压力折减流局权重，不推断和牌点数和逆转名次。
-        finish = row.gain / 6000 if row.gain is not None else 0.
-        survival = 1 - min(0.9, finish + self.pressure * self.draws * 0.035)
-        weight = self.weight * survival * (1 - row.chance)
-        draw = weight * ((1 - ready) * self.points[0] + ready * self.points[1])
-        place = weight * ((1 - ready) * self.places[0] + ready * self.places[1])
-        place += self._rank_risk(self.cuts[cut])
-        if row.gain and self.position.scores:
-            # 粗略按一次典型和牌估算跨越分差的价值。双人残局只由最后一位对手付款。
-            prize = max(row.gain, 4000)
-            changes = [0, 0, 0, prize]
-            if self.duel and len(self.rivals) == 1:
-                changes[SEATS.index(self.rivals[0].seat)] = -prize
-            place += row.gain / prize * placement(self.position.scores, changes)
         bonus = soul_sim.bonus(self.paths, d)
-        # 最后一次舍牌后不再有进张机会，避免用早巡牌形分压过收支。
-        shape = row.value * self.weight if d.shanten and row.value > 0 else 0
-        net = row.net + draw + place + bonus - shape
+        native = rust_table.endgame(self, row, d, ready, bonus, cut, SEATS)
+        if native is not None:
+            net, draw, place = native
+        else:
+            # 临近流局时才给收付罚符明显权重。双方都还有和牌机会，不能当作确定收入。
+            # 未计番符时只按对手压力折减流局权重，不推断和牌点数和逆转名次。
+            finish = row.gain / 6000 if row.gain is not None else 0.
+            survival = 1 - min(0.9, finish + self.pressure * self.draws * 0.035)
+            weight = self.weight * survival * (1 - row.chance)
+            draw = weight * ((1 - ready) * self.points[0] + ready * self.points[1])
+            place = weight * ((1 - ready) * self.places[0] + ready * self.places[1])
+            place += self._rank_risk(self.cuts[cut])
+            if row.gain and self.position.scores:
+                # 粗略按一次典型和牌估算跨越分差的价值。双人残局只由最后一位对手付款。
+                prize = max(row.gain, 4000)
+                changes = [0, 0, 0, prize]
+                if self.duel and len(self.rivals) == 1:
+                    changes[SEATS.index(self.rivals[0].seat)] = -prize
+                place += row.gain / prize * placement(self.position.scores, changes)
+            # 最后一次舍牌后不再有进张机会，避免用早巡牌形分压过收支。
+            shape = row.value * self.weight if d.shanten and row.value > 0 else 0
+            net = row.net + draw + place + bonus - shape
         self.details[d.index, declare] = (
             ("wall_estimate", self.wall),
             ("own_draws", self.draws),

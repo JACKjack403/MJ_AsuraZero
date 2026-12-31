@@ -3,7 +3,9 @@
 from copy import copy
 from itertools import combinations
 
+import rust_attack
 import tiles
+import rust_table
 from daguo_value import _base_points
 from table_state import OTHERS, SEATS
 
@@ -16,6 +18,9 @@ def large_hint(table, scores, hand, index, shown):
     """没有完整推演时，沿用进攻模式原有的满贯估计。"""
     kept = tuple(hand[:index]) + tuple(hand[index + 1:]) + tuple(shown)
     counts = tiles._parse(kept)[1]
+    native = rust_attack.large_hint(table, scores, counts, kept, len(hand))
+    if native is not None:
+        return native
     bonus = sum(counts[i] for i in table.dora) + sum(x.startswith("0") for x in kept)
     yaku = sum(counts[i] >= 3 for i in table.honors)
     if table.closed and (len(hand) - 2) // 3 + len(table.melds) == 4:
@@ -39,6 +44,9 @@ def endgame_safe(p, wall, tile):
     # 牌河含占位符时不能只凭长度判断已经到了最后几张。
     if any(x not in tiles._IDS for row in (p.own, *(r.river for r in p.rivals)) for x in row):
         return ()
+    native = rust_attack.endgame_safe(p, wall, tile)
+    if native is not None:
+        return native
     safe = frozenset.intersection(*(r.safe for r in active))
     cut = tiles._IDS[tile]
     # 立直后已确认通过的牌也不需要改切。用于替换的仍限于各家亲自打过的牌。
@@ -69,6 +77,9 @@ def endgame_safe(p, wall, tile):
 
 
 def remaining(p, river, melds, *, discarding):
+    native = rust_attack.remaining(p, river, melds, discarding)
+    if native is not None:
+        return native
     # 被吃碰的牌移出牌河，与鸣后不摸牌的一次舍牌抵消。每个杠另耗一次补摸。
     # 本地历史也可能包含已被他家鸣走的自家舍牌，不能把它再加一遍。
     own = max(len(p.own), len(river) - len(p.own_called))
@@ -147,6 +158,7 @@ class Flow:
         self.windows = windows or tuple(path[:5 * (self.payers + 1)] for path in self.paths)
         self.turns = max(path.count(3) for path in self.windows)
         self.throws = sum(len(path) - path.count(3) for path in self.windows) / len(self.windows)
+        self._native = rust_table.flow(self)
 
     # 推演摸牌后还剩的行动机会。分支应从同一个原始巡序出发，否则后比较的候选会少算机会。
     def after_draw(self, *, same_window=False):
@@ -164,6 +176,10 @@ class Flow:
     # 根据剩余行动窗口分开累计自摸和荣和收入，避免把同一条路径上已经和牌的机会再次计入。
     def income(self, outs, draw, draw_points, total):
         """逐家计算荣和及自摸，最后不满一圈仍可荣和。每条路径只收取首次和牌。"""
+        if self._native is not None:
+            result = rust_table.income(self, outs, draw, draw_points, total)
+            if result is not None:
+                return result
         gain = finish = reach = 0.
         paths = []
         for path, weights in zip(self.windows, self.weights):

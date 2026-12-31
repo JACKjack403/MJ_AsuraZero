@@ -141,6 +141,11 @@ class Current:
         )
 
     def declare(self, table, ready):
+        import rust_policy
+
+        choice = rust_policy.declare(table, ready)
+        if choice is not None:
+            return choice
         if table.level in strategy.SOUL_LEVELS and ready.planned is not None:
             return ready.planned
         p = table.position
@@ -204,6 +209,29 @@ class Engine:
     algorithm: Algorithm = _STABLE
     record: Callable[[Request, Result], None] | None = None
     quick_discard: bool = False
+    worker: object | None = None
+
+    def _decide(self, request, limit):
+        worker = self.worker
+        # 未知牌、没有允许位置和同巡过期快选保持原路径，不为 IPC 延长预算。
+        if (worker is None or worker.failed or not strategy.valid(request.table.hand)
+                or (request.kind == "discard" and not request.allowed)
+                or limit - perf_counter() < .003):
+            return self.algorithm.decide(request, limit)
+        try:
+            action = worker.decide(request, limit)
+            if action is not None and _worker_valid(request, action):
+                return action
+            if action is not None:
+                worker.disable("invalid")
+        except TimeoutError:
+            if self.algorithm is not _STABLE:
+                raise
+            request = replace(request, deep=False)
+        except Exception:
+            worker.disable("invalid")
+        # 输入进程只加载原有基础牌形接口，故障时绝不再次调用新核心。
+        return self.algorithm.decide(request, limit)
 
     # 算法只提出动作。引擎处理候选范围、请求证据和算法回退，屏幕上的最终许可仍由执行层复核。
     def resolve(self, request: Request, *, deadline=None) -> Result:
@@ -224,7 +252,7 @@ class Engine:
         elif request.kind == "riichi" and request.ready is None:
             action = Action("pass")
         elif self.algorithm is _STABLE:
-            action = _STABLE.decide(request, limit)
+            action = self._decide(request, limit)
         else:
             try:
                 # 只给内置的快速出牌路径使用。复读时不重开搜索时限，也要保留流局判断。
@@ -233,7 +261,7 @@ class Engine:
                     request = replace(request, deep=False)
                 elif start >= limit:
                     raise TimeoutError
-                action = self.algorithm.decide(request, limit)
+                action = self._decide(request, limit)
                 if not _valid(request, action):
                     reason = "invalid"
                 elif not quick and perf_counter() >= limit:
@@ -265,10 +293,35 @@ class Engine:
         return result
 
 
-def engine_for(level, record=None):
+def _worker_valid(request, action):
+    if type(action) is not Action or not _valid(request, action):
+        return False
+    if request.kind == "discard":
+        d = action.decision
+        return (action.call is None and not action.picks and type(d.shanten) is int
+                and 0 <= d.shanten <= 8 and d.copies >= 0
+                and all(type(i) is int and 0 <= i < 34 for i in d.outs))
+    if action.decision is not None:
+        return False
+    if action.kind == "exchange":
+        return action.call is None
+    if action.picks:
+        return False
+    if action.kind in ("riichi", "pass"):
+        return action.call is None
+    call = action.call
+    if call.plan is None:
+        return True
+    p = call.plan
+    return (type(p) is calls_ai.CallPlan and call.kind in ("chi", "pon")
+            and p.tile in call.rest and tiles._IDS[p.tile] not in call.forbidden
+            and all(type(i) is int and 0 <= i < 34 for i in p.outs))
+
+
+def engine_for(level, record=None, *, worker=None):
     if level in strategy.SOUL_LEVELS:
         from soul_stage4 import Daguo, StageFour
 
         algorithm = Daguo() if level == strategy.DAGUO else StageFour()
-        return Engine(algorithm, record, quick_discard=True)
-    return Engine(record=record)
+        return Engine(algorithm, record, quick_discard=True, worker=worker)
+    return Engine(record=record, worker=worker)

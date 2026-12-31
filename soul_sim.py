@@ -6,6 +6,7 @@ from time import perf_counter
 
 import strategy as ai
 import tiles
+import rust_table
 from table_state import OTHERS
 
 SAMPLES = 6
@@ -56,6 +57,14 @@ def sample(position, left, stock, wall_size, rng):
 def simulate(world, deadline):
     """按下家、对家、上家、自家的顺序推进。对手贪心降向听，模拟自摸后退出。"""
     hands = [tiles._parse(ai.NAMES[i] for i in hand)[1] for hand in world.hands]
+    if ROUNDS == 2 and rust_table._sim is not None:
+        if perf_counter() >= deadline:
+            raise TimeoutError
+        path = rust_table.simulate(hands, world)
+        if path is not None:
+            if perf_counter() >= deadline:
+                raise TimeoutError
+            return Path(*path)
     active = set(world.active)
     wall = iter(world.wall)
     draws, discards, retired = [], [], []

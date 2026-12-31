@@ -82,7 +82,7 @@ def bundle_app(dest, electron_version):
                 (len(path.parts) == 1 and path.suffix in {".py", ".pyw"} and
                  name not in {"fixtures_trial.py", "benchmark.py"}) or name == "assets/asurazero.ico"):
             copy(ROOT / path, dest / path)
-    for name in ("run.cmd", "observe.cmd"):
+    for name in ("run.cmd", "run_classic.cmd", "observe.cmd"):
         data = (ROOT / name).read_bytes().replace(b".venv\\Scripts", b"python")
         (dest / name).write_bytes(data.replace(b"-X utf8", b"-B -X utf8"))
     runtime = ROOT / "electron/runtime"
@@ -99,6 +99,18 @@ def bundle_app(dest, electron_version):
     copy(runtime / "resources/default_app.asar", dest / "electron/runtime/resources/default_app.asar")
 
 
+def bundle_decision(dest):
+    """每次从待发布源码重新构建。只复制 release DLL，不打包开发机的缓存或工具链。"""
+    env = dict(os.environ, CARGO_BUILD_JOBS="2")
+    local = ROOT / "out/rust/bin"
+    if (local / "cargo.exe").exists():
+        env.update(PATH=str(local) + os.pathsep + env.get("PATH", ""), CARGO_HOME=str(ROOT / "out/cargo"))
+    with TemporaryDirectory() as td:
+        subprocess.run(["cargo", "build", "--manifest-path", "native/Cargo.toml", "--release",
+                        "--locked", "--offline", "--target-dir", td], env=env, cwd=ROOT, check=True)
+        copy(Path(td) / "release/asura_tiles.dll", dest / "native/target/release/asura_tiles.dll")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--iscc", default="ISCC.exe")
@@ -112,8 +124,12 @@ def main():
     with TemporaryDirectory(dir=output) as folder:
         dest = Path(folder)
         bundle_app(dest, package["dependencies"]["electron"])
+        bundle_decision(dest)
         bundle_python(dest / "python")
-        env = dict(os.environ, OPENCV_OPENCL_RUNTIME="disabled")
+        env = dict(os.environ, OPENCV_OPENCL_RUNTIME="disabled", ASURA_RUST_TILES="1",
+                   ASURA_DAGUO_FAST="1", ASURA_RUST_DECISION="1", ASURA_DECISION_WORKER="0")
+        subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "decision_process.py"],
+                       cwd=dest, env=env, check=True, timeout=15)
         subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "panel.py", "--self-check"],
                        cwd=dest, env=env, check=True)
         for path in dest.rglob("*"):

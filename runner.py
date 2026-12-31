@@ -9,6 +9,7 @@ from series import Match
 from buttons import warmup
 from strategy import LEVELS, ORIGINAL
 from diagnostics import task_log
+import decision_process
 
 
 # 这里保护整个任务，包括两桌之间的等待。若只锁点击，两份面板仍可能交替操作同一牌桌。
@@ -37,7 +38,8 @@ def run(games, record, stop, emit, *, random_mouse=True, level=ORIGINAL, web=Non
     from web_session import Browser
     protect = web.protect_input if isinstance(web, Browser) else nullcontext
     mode = "electron" if getattr(web, "electron", False) is True else "web" if web is not None else "desktop"
-    with task_log(OUT, games, level, mode, stop) as state, exclusive(), protect():
+    with (task_log(OUT, games, level, mode, stop) as state, exclusive(),
+          decision_process.session(level, emit), protect()):
         if stop.is_set():
             return
         if web is None:

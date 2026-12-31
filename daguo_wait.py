@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+import rust_search
 import strategy as ai
 import tiles
 from daguo_shape import flexibility
@@ -61,6 +62,7 @@ class WaitModel:
         self.flow = flow
         self.pace = flow.pace
         self.turns = flow.turns
+        self._valuation = rust_search.valuation(table, need, flow, value, reads)
 
     def priority(self, net, details, declare):
         """只在确有立直可选时比较。先保留可荣和听口，再对接近的方案取舍。"""
@@ -151,6 +153,17 @@ class WaitModel:
     # 先逐个听口区分可摸枚数和可荣和机会，再按巡序聚合。两者共享同一牌池，不能直接相加当作剩余张数。
     def evaluate(self, base, live, stock, past, details, declare):
         total = max(1, sum(stock))
+        parts = rust_search.evaluate(self._valuation, base, live, stock, past, details, declare)
+        if parts is None:
+            parts = self._parts(base, live, stock, past, details, declare, total)
+        outs, draw, draw_points, copies = parts
+        gain, finish, reach, rates = self.flow.income(outs, draw, draw_points, total)
+        cost = (1 - finish) * 1000 * min(.93, .18 + self.pace * .012) if declare else 0.
+        speed = (900 + 450 * self.flow.late) * finish
+        speed += (1 - self.flow.late) * (min(100, 12 * copies) if copies else -80)
+        return Quote(gain, speed, cost, finish, reach, rates, draw_points / draw if draw else 0., draw)
+
+    def _parts(self, base, live, stock, past, details, declare, total):
         wins = {tiles._IDS[w[0]] for w in details if w[3] or (w[2] and w[4])}
         shape = _shape(base, self.need, wins)
         outs = []
@@ -181,11 +194,7 @@ class WaitModel:
                     locked = effective * self.ease(i, live, past, shape, False)
                 outs.append((i, mass, r, locked))
             copies += n if r else available if t else 0
-        gain, finish, reach, rates = self.flow.income(outs, draw, draw_points, total)
-        cost = (1 - finish) * 1000 * min(.93, .18 + self.pace * .012) if declare else 0.
-        speed = (900 + 450 * self.flow.late) * finish
-        speed += (1 - self.flow.late) * (min(100, 12 * copies) if copies else -80)
-        return Quote(gain, speed, cost, finish, reach, rates, draw_points / draw if draw else 0., draw)
+        return outs, draw, draw_points, copies
 
     def quote(self, state, wait, declare=False):
         return self.evaluate(state.base, state.live, state.stock, state.past, wait.details, declare)
@@ -218,6 +227,18 @@ class ProjectedWait(Wait):
         if not self.live:
             # 副露无役和空听可以在流局时保听，但不能贡献进攻速度。
             return 0., 0., 0., 0., 0.
+        result = rust_search.outcome(self.flow.windows, self.quote.rates, sizes, total,
+                                     self.quote.draw_mass)
+        ready, win, ron = result if result is not None else self._probabilities(sizes, total)
+        n = len(self.flow.windows)
+        quality = .5 * self.quality + self.quote.net / 400
+        if self.flow.turns < len(sizes):
+            quality = 0.
+        # 对外仍用通用推演的单家荣和字段，上层会乘回人数及 0.68。
+        return (ready / n, win / n, win * self.quote.draw_value / n, quality,
+                ron / (n * .68 * max(1, self.flow.payers)))
+
+    def _probabilities(self, sizes, total):
         ready = win = ron = 0.
         for path, rates in zip(self.flow.windows, self.quote.rates):
             p = [1.] + [0.] * len(sizes)
@@ -239,13 +260,7 @@ class ProjectedWait(Wait):
                     if j == len(sizes) - 1 and taken < 3:
                         ready += hit
                 taken += 1
-        n = len(self.flow.windows)
-        quality = .5 * self.quality + self.quote.net / 400
-        if self.flow.turns < len(sizes):
-            quality = 0.
-        # 对外仍用通用推演的单家荣和字段，上层会乘回人数及 0.68。
-        return (ready / n, win / n, win * self.quote.draw_value / n, quality,
-                ron / (n * .68 * max(1, self.flow.payers)))
+        return ready, win, ron
 
 
 class AttackSearch(Search):
@@ -295,6 +310,10 @@ class AttackSearch(Search):
     def improvements(self, state, effective):
         if self.model.turns <= state.depth:
             return {}
+        if type(self) is AttackSearch:
+            result = rust_search.improvements(self, state, effective, rust_search._ATTACK)
+            if result is not None:
+                return result
         return super().improvements(state, effective)
 
     @staticmethod
@@ -308,6 +327,19 @@ class AttackSearch(Search):
             return self.cache[key]
         # 只展开到下一次进听，不在每个子节点递归枚举默听改良。
         self.check()
+        if depth > 0 and (type(self).defer_children or type(self) is AttackSearch):
+            variant = rust_search._DAGUO if type(self).defer_children else rust_search._ATTACK
+            cut = rust_search.child(self, state, draw, depth, variant)
+            if cut is not None:
+                best = None if cut == rust_search._NONE else state.draw_cut(draw, cut, depth)
+                self.cache[key] = best
+                return best
+        if depth == 0 and (type(self).defer_children or type(self) is AttackSearch):
+            result = rust_search.ready(self, state, draw, offer, attack=True)
+            if result is not None:
+                best = None if result == rust_search._NONE else result
+                self.cache[key] = best
+                return best
         full = ai._add(state.base, draw)
         best, rank = None, None
         # 未听分支只用牌形、库存与深度比较。每种摸牌共享一次扣减，选定后再构造完整状态。
