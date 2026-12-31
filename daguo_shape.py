@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+import strategy as ai
 import tiles
 from efficiency import _suit
 from soul_score import red_tiles
@@ -59,8 +60,40 @@ def structure(base, stock, need):
     # 缺雀头和两组活对子分开估。第六搭子的价值在于能替换较差的搭子。
     blocks = sum(n for n, _ in groups) + sum(n >= 2 for n in base[27:])
     heads = sum(n == 2 and stock[i] > 0 for i, n in enumerate(base))
-    return (sum(v for _, v in groups) + .35 * min(need+1, blocks)
+    return _structure_score(sum(v for _, v in groups), need, blocks, pairs, heads)
+
+
+def _structure_score(weight, need, blocks, pairs, heads):
+    return (weight + .35 * min(need+1, blocks)
             + .25 * (blocks > need+1) + .45 * bool(pairs) + .4 * (heads == 2))
+
+
+@lru_cache(maxsize=8192)
+def _suit_features(suit, stock):
+    # 每门单独补零到标准 34 项，沿用原有连张和面子算法。字牌与役牌在整手合并时计入。
+    links = ai._shape(suit + (0,) * 25, ())
+    blocks, weight = _blocks(suit, stock)
+    return (links, _links(suit, stock)[1], blocks, weight, any(n >= 2 for n in suit),
+            sum(n == 2 and stock[i] > 0 for i, n in enumerate(suit)))
+
+
+@lru_cache(maxsize=2048)
+def _honor_features(honors, stock):
+    return (ai._shape((0,) * 27 + honors, ()), sum(n >= 2 for n in honors),
+            sum(n == 2 and stock[i] > 0 for i, n in enumerate(honors)))
+
+
+def progress_features(base, stock, need, honors):
+    """只复用相同牌形、相同库存的单门特征。保留万筒索求和顺序及本手自风。"""
+    a = _suit_features(base[:9], stock[:9])
+    b = _suit_features(base[9:18], stock[9:18])
+    c = _suit_features(base[18:27], stock[18:27])
+    melds, pairs, heads = _honor_features(base[27:], stock[27:])
+    links = a[0] + b[0] + c[0] + melds + 2 * sum(base[i] >= 2 for i in honors)
+    flex = sum((a[1], b[1], c[1]))
+    value = _structure_score(sum((a[3], b[3], c[3])), need, a[2] + b[2] + c[2] + pairs,
+                             a[4] or b[4] or c[4] or pairs, a[5] + b[5] + c[5] + heads)
+    return links, flex, value
 
 
 # 三色同顺和一气通贯的三个顺子起点。

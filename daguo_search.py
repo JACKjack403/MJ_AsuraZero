@@ -2,16 +2,24 @@
 
 from dataclasses import replace
 from functools import lru_cache, partial
+import os
 from time import perf_counter
 
+import rust_tiles
 import soul
 import strategy as ai
 import tiles
-from daguo_shape import flexibility, structure
+from daguo_shape import flexibility, progress_features, structure
 from daguo_table import END_WALL
 from daguo_wait import AttackSearch
 from efficiency import _combine, _suit
 from soul_score import red_tiles
+
+
+# 仅影响大果舍牌搜索，进程启动后固定。未构建、旧版或自检不通过时整组沿用原路径。
+FAST = (os.getenv("ASURA_DAGUO_FAST") == "1" and rust_tiles.backend is not None
+        and rust_tiles.backend.supports_cuts)
+_ALL_KINDS = (1,) * 34
 
 
 # 舍牌搜索的两轮与可选的七对切换共用这一段时间，外层倒计时还可提前截断。
@@ -78,6 +86,14 @@ def _suit_cuts(suit, rest, need, depth):
 @lru_cache(maxsize=8192)
 def _cuts(full, need, depth):
     """只缓存向听合格的牌种。摸切限制、余枚、振听和计分仍逐分支判断。"""
+    if FAST:
+        result = rust_tiles.backend.cuts(full, need, depth)
+        if result is not None:
+            return result
+    return _original_cuts(full, need, depth)
+
+
+def _original_cuts(full, need, depth):
     special = False
     if need == 4:
         zeros = full.count(0)
@@ -94,6 +110,15 @@ def _cuts(full, need, depth):
 
 @lru_cache(maxsize=8192)
 def _kinds(base, need, depth):
+    # 不用实际库存过滤，已见尽的和牌张仍要判断振听。四枚在手沿用原来的假听检查。
+    if FAST and 4 not in base:
+        result = rust_tiles.backend.outs(base, need, depth, _ALL_KINDS)
+        if result is not None:
+            return result
+    return _original_kinds(base, need, depth)
+
+
+def _original_kinds(base, need, depth):
     # 听牌也按花色复用拆解。用全部和牌种类判振听，不能提前过滤已见尽的和牌张。
     if 4 in base:
         return soul._outs(base, need, depth)
@@ -200,6 +225,7 @@ def _shortlist(battle, options):
 
 class DiscardSearch(AttackSearch):
     cuts = staticmethod(_cuts)
+    defer_children = FAST
 
     def __init__(self, *args, started, **kwargs):
         super().__init__(*args, **kwargs)
@@ -232,6 +258,8 @@ class DiscardSearch(AttackSearch):
         return super().followups(child, choices, count, samples)
 
     def progress(self, child):
+        if FAST:
+            return self.progress_for(child.base, child.stock, child.depth)
         # 同一手里不同出牌顺序会到达相同牌形。这里不含振听、宝牌和计分结果。
         key = child.base, child.stock, child.depth
         if key in self.progress_cache:
@@ -241,6 +269,16 @@ class DiscardSearch(AttackSearch):
         shape += .65 * structure(child.base, child.stock, self.need)
         self.progress_cache[key] = count, shape
         return count, shape
+
+    def progress_for(self, base, stock, depth):
+        key = base, stock, depth
+        cached = self.progress_cache.get(key)
+        if cached is None:
+            count = sum(stock[i] for i in _kinds(base, self.need, depth) if stock[i])
+            links, flex, blocks = progress_features(base, stock, self.need, self.table.honors)
+            cached = count, .12 * links + .45 * flex + .65 * blocks
+            self.progress_cache[key] = cached
+        return cached
 
     def improvements(self, state, effective):
         if self.model.turns <= state.depth:

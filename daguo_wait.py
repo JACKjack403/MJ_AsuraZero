@@ -249,6 +249,8 @@ class ProjectedWait(Wait):
 
 
 class AttackSearch(Search):
+    defer_children = False
+
     def __init__(self, *args, model, **kwargs):
         super().__init__(*args, **kwargs)
         self.model = model
@@ -308,15 +310,25 @@ class AttackSearch(Search):
         self.check()
         full = ai._add(state.base, draw)
         best, rank = None, None
+        # 未听分支只用牌形、库存与深度比较。每种摸牌共享一次扣减，选定后再构造完整状态。
+        # 进听、振听和荣和估值仍逐个构造，绝不共享不同舍牌产生的牌河和赤牌集合。
+        defer = self.defer_children and depth > 0
+        stock = None
         for cut in self.cuts(full, self.need, depth):
             if cut == draw:
                 continue
             self.check()
-            child = state.draw_cut(draw, cut, depth)
+            if defer:
+                if stock is None:
+                    stock = tiles._remove(state.stock, draw)
+                base = tiles._remove(full, cut)
+            else:
+                child = state.draw_cut(draw, cut, depth)
+                base = child.base
             if depth:
-                count, shape = self.progress(child)
+                count, shape = self.progress_for(base, stock, depth) if defer else self.progress(child)
                 shape -= 2.7 * self.table.dora.count(cut)
-                shape -= 2 * (cut in state.reds and not child.base[cut])
+                shape -= 2 * (cut in state.reds and not base[cut])
                 score = (bool(count), count + shape, count)
             else:
                 # 不同的摸切顺序有时到达完全相同的手牌、库存与振听历史。
@@ -328,7 +340,9 @@ class AttackSearch(Search):
                 score = self.model.rank(w.priority, w.live, cut,
                                         cut in state.reds and not child.base[cut])
             if rank is None or score > rank:
-                best, rank = child, score
+                best, rank = (cut if defer else child), score
+        if defer and best is not None:
+            best = state.draw_cut(draw, best, depth)
         self.cache[key] = best
         return best
 

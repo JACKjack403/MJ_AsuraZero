@@ -53,10 +53,22 @@ fn no_fifth_copy() {
 
 #[test]
 fn malformed_requests_are_rejected_before_recursion() {
+    assert_eq!(asura_cuts(counts(&[1]), 0, 0), INVALID);
+    assert_eq!(asura_cuts(counts(&[1, 2]), 0, -1), INVALID);
+    assert_eq!(asura_cuts(counts(&[1, 2]), 0, 1), INVALID);
     assert_eq!(asura_melds(Counts { tiles: [255; 34] }), INVALID);
     assert_eq!(asura_melds(Counts { tiles: [1; 34] }), INVALID);
     assert_eq!(asura_shanten(counts(&[1]), i32::MAX), INVALID);
     assert_eq!(asura_shanten(counts(&[1]), 4), INVALID);
     assert_eq!(asura_outs(counts(&[1]), 0, -1), INVALID);
     assert_eq!(asura_complete(counts(&[1]), 0), INVALID);
+}
+
+#[test]
+fn cuts_use_exact_distance_and_keep_the_last_honor() {
+    assert_eq!(asura_cuts(counts(&[0, 33]), 0, 0), 1 | 1 << 33);
+    let hand = counts(&[27, 27, 27, 27, 31]);
+    assert_eq!(asura_cuts(hand, 1, 0), 1 << 27);
+    assert_eq!(asura_cuts(hand, 1, 1), 1 << 31);
+    assert_eq!(asura_cuts(hand, 1, 2), 0);
 }

@@ -38,3 +38,24 @@
 输入是按万、筒、索、字排列的 34 个计数，赤五与普通五共用四枚上限。计数按值传递，Rust 不保存外部指针。每个计算线程使用定长缓存，碰撞时先核对完整牌形键。没有后台采集或常驻计算线程。
 
 向听支持剩余面子数 0 到 4 和相应的摸牌前后张数。听牌时枚举全部和牌张，包括库存为零的牌，供原规则核对振听。未听牌时按本分支库存过滤。换牌期间的非标准手数继续调用原算法。保留原有 [决策核心](../docs/DECISION_CORE.md) 的合法性检查与超时回退。
+
+## 大果搜索实验
+
+默认关闭。[run_daguo_fast.cmd](../run_daguo_fast.cmd) 在子进程中设置 `ASURA_DAGUO_FAST=1` 和 `ASURA_RUST_TILES=1`。普通启动沿用原计算路径。开关在导入时读取，切换前须退出当前面板。旧库缺少批量舍牌入口或探针未通过时停用整组实验，原有基础计算仍可用。基础库不可用时使用 Python。
+
+- [牌形特征](../daguo_shape.py) 按单门计数和库存缓存，合并时保留万筒索运算顺序，按本手传入自风和剩余面子数。数牌缓存最多 8,192 项，字牌缓存最多 2,048 项。
+- [进张和候选](../daguo_search.py) 保持原顺序。四枚在手的进张仍走原检查。批量舍牌只筛选向听相同的牌种，无法处理时回到原函数。振听、库存、赤牌、禁打及牌位映射仍由原规则处理。
+- [下一手状态](../daguo_wait.py) 在未听时复用同一摸牌后的库存，完整比较后只为选中分支构造状态。进入听牌的分支仍逐个核对舍牌史、赤牌、荣和和自摸。保留候选遍历顺序、超时检查、整层提交和原时间预算。
+
+在工作区根目录用 PowerShell 构建并验证。最后三条命令使用本机已有的 `out/history/run_*/decisions.jsonl`。可替换成本地其他快照目录。
+
+```powershell
+cmd /d /c "set ASURA_DAGUO_FAST=1&& call check_rust.cmd"
+.\run_daguo_fast.cmd --self-check
+cmd /d /c "set ASURA_DAGUO_FAST=1&& .venv\Scripts\python.exe tools\verify_daguo_fast.py --count 50000"
+.\.venv\Scripts\python.exe tools\compare_daguo_search.py out/history
+.\.venv\Scripts\python.exe tools\compare_daguo_search.py out/history --timed
+.\.venv\Scripts\python.exe tools\compare_daguo_search.py out/history --timed --reverse
+```
+
+[随机对照](../tools/verify_daguo_fast.py)检查进张、切牌和特征。[历史对照](../tools/compare_daguo_search.py)使用独立进程，可用 `--reference` 指定包含原版代码及原牌形库的目录。默认冻结搜索时钟，完整动作或回退原因有任何差异即失败。限时模式按原请求预算重放大果舍牌，分别报告动作和详细结果的差异。执行速度会影响实际能完成的推演层数。离线一致不能证明所有实战局面均会选出同一张牌。
