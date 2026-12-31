@@ -103,10 +103,12 @@ def bundle_decision(dest):
     """每次从待发布源码重新构建。只复制 release DLL，不打包开发机的缓存或工具链。"""
     env = dict(os.environ, CARGO_BUILD_JOBS="2")
     local = ROOT / "out/rust/bin"
+    cargo = "cargo"
     if (local / "cargo.exe").exists():
+        cargo = str(local / "cargo.exe")
         env.update(PATH=str(local) + os.pathsep + env.get("PATH", ""), CARGO_HOME=str(ROOT / "out/cargo"))
     with TemporaryDirectory() as td:
-        subprocess.run(["cargo", "build", "--manifest-path", "native/Cargo.toml", "--release",
+        subprocess.run([cargo, "build", "--manifest-path", "native/Cargo.toml", "--release",
                         "--locked", "--offline", "--target-dir", td], env=env, cwd=ROOT, check=True)
         copy(Path(td) / "release/asura_tiles.dll", dest / "native/target/release/asura_tiles.dll")
 
