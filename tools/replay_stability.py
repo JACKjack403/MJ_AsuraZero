@@ -16,6 +16,7 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from buttons import buttons, safe_to_skip
+import frame_reuse
 import play_read
 from table_identity import TableIdentity
 from tools.client_replay import EXCHANGE
@@ -163,7 +164,10 @@ def frames(path):
             ok, raw = cap.read()
             if not ok or int(cap.get(cv2.CAP_PROP_POS_FRAMES)) != i + 1:
                 raise ValueError(f"第 {i} 帧解码中断")
-            yield i, normalize_client(raw)
+            frame = normalize_client(raw)
+            # 与主循环相同，每次取图的同帧复用在下一帧解码前结束。
+            with frame_reuse.captured(frame), frame_reuse.step(frame) as image:
+                yield i, image
         if cap.read()[0]:
             raise ValueError("录像长度超过标注范围")
     finally:

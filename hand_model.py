@@ -7,12 +7,21 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import background_options
+import vision_native
+
 NAMES = tuple(f"{i}{s}" for s in "mpsz" for i in range(1, 8 if s == "z" else 10)) + (
     "0m", "0p", "0s", "?")
 MODEL = Path(__file__).resolve().parent / "models" / "hand.onnx"
 
 
 def features(pieces):
+    if (background_options.ENABLED and isinstance(pieces, (tuple, list)) and pieces
+            and all(p.shape == (71, 45, 3) and p.dtype == np.uint8 for p in pieces)):
+        small = np.empty((len(pieces), 32, 24, 3), np.uint8)
+        for i, piece in enumerate(pieces):
+            cv2.resize(piece[5:69, 2:43], (24, 32), dst=small[i], interpolation=cv2.INTER_AREA)
+        return vision_native.tile_tensor(small, 1)
     small = np.stack([cv2.resize(p[5:69, 2:43], (24, 32), interpolation=cv2.INTER_AREA)
                       for p in pieces])
     x = (220 - small.astype(np.float32)) / 150

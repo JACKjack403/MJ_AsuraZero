@@ -2,6 +2,25 @@
 
 在仓库根目录运行，记录提交号、环境、结果和未覆盖场景。
 
+### 后台画面处理
+
+先运行 check_rust.cmd 构建决策和图像动态库，完成 Rust、Python 和面板检查。Node 项另行执行。所有比较均使用本机素材，录像采用 CPU 解码，关闭 OpenCL。
+
+```powershell
+node --test tests/electron_paint.cjs tests/electron_wait.cjs tests/electron_settlement.cjs tests/electron_preview.cjs
+$env:ASURA_BACKGROUND = "0"
+.\.venv\Scripts\python.exe tools\verify_vision.py out\live_20261224_1350\session.mp4 --save out\before.sha
+$env:ASURA_BACKGROUND = "1"
+.\.venv\Scripts\python.exe tools\benchmark_vision.py out\live_20261224_1350\session.mp4 --reference out\before.sha
+.\.venv\Scripts\python.exe tools\benchmark_frame.py out\hand_model\test1825.json out\hand_model\test1948.json
+Remove-Item Env:ASURA_BACKGROUND
+```
+
+- [逐帧摘要](../tools/verify_vision.py) 校验完整帧数、原图与读桌结果，拒绝覆盖基准文件。需要跨版本时，将同一脚本放入旧工作区的 tools 目录生成基准。单独比对可使用 --compare 指定基准文件。
+- [读桌对照](../tools/benchmark_vision.py) 在同一批画面上各用独立的 TableReader，交替切换牌河、特效和像素路径。前五帧只校验不计时，其后每二十帧交换先后顺序。逐帧同时核对旧、新和外部摘要，含未读清、复核和遮挡。仅计读桌，不含解码、预览、实际输入与推演。
+- [同帧对照](../tools/benchmark_frame.py) 逐图重复两次检查左栏、弹窗和换牌状态。独立核对手牌模型输入、预测牌名和置信度。预处理计时不含模型推理。该组合用来测量重复工作，不能换算成整局提速或整机功耗。
+- 客户端完整原片、吃碰提示、碰后和补张按下文复查。比较时保留策略、阈值、分辨率、取图节拍、复核和超时规则。线上启动检查仅验证未登录时取图，单独记录实战覆盖范围。
+
 ### Rust 决策等价验收
 
 运行 `check_rust.cmd` 进行离线构建、随机牌形、原生算番及规则对照、计算进程测试、原有全套检查与面板自检。以下命令在独立进程分别运行基线和新版。可加 `--reference 旧版源码目录` 指向另一个已经构建基础牌形库的工作区。省略时，基线使用当前代码关闭新版内核。不要把原始日志、截图或账号加入 Git。

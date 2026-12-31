@@ -6,6 +6,7 @@ from time import perf_counter
 import cv2
 
 import end_text
+import frame_reuse
 import rematch
 import vision as v
 from buttons import AvatarCheck, avatar_check, buttons
@@ -657,6 +658,10 @@ class Match(Session):
         return True
 
     def advance(self, a, t, prev):
+        with frame_reuse.step(a) as frame:
+            return self._advance(frame, t, prev)
+
+    def _advance(self, a, t, prev):
         candidate, self.exchange_candidate = self.exchange_candidate, None
         if self.requeued:
             return
@@ -1134,7 +1139,8 @@ class Match(Session):
                 effect = getattr(observer, "last_effect", None)
                 if isinstance(effect, tuple) and effect[0] == self.index:
                     self.effect_at = self.zero + effect[1]
-                self.advance(a, t, prev)
+                with frame_reuse.captured(a):
+                    self.advance(a, t, prev)
                 # 只对明确在等对手的空档放宽取图等待。提示出现或换手立即结束这段等待。
                 current = None
                 if (getattr(self.w, "electron", False) is True and self.playing and not self.ended

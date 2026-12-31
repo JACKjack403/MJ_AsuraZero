@@ -76,6 +76,8 @@ Electron 为可选组件。若本机已有 `electron/runtime/electron.exe`，可
 
 ## 五档策略
 
+默认启用[后台优化](native/vision/README.md)。最小化牌桌预览时暂停预览编码，恢复后显示新画面。隐藏游戏仍按原节奏取图和复核。需对照时先退出助手，再双击 [run_previous_vision.cmd](run_previous_vision.cmd)，本次启动恢复原画面处理和后台行为，保留当前决策引擎。重新用 [run.cmd](run.cmd) 启动即可恢复优化。
+
 源码版可在本地构建 [Rust 决策计算库](native/README.md)。启动任务时自动自检，保留原有五档、时限和操作复核。无兼容库时继续使用原实现。
 
 | 策略 | 出牌依据 | 换牌与鸣牌 |

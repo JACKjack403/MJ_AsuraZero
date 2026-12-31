@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 import river_reference
+import vision_native
 
 W, H = 24, 32
 
@@ -46,9 +47,13 @@ def is_cloth(patch, bounds):
 def _surface(row, lo, cloth):
     # 摸切牌会变灰，放铳牌会染红。浅蓝云纹虽亮，饱和度通常高于白牌。
     blue, green, red = cv2.split(row)
-    base = ((lo > 134) & ((row.max(axis=2) - lo) < 14)) | (
-        (lo > 170) & ((row.max(axis=2) - lo) < 40) & (blue < 247)
-    )
+    if vision_native.ENABLED and row.dtype == np.uint8:
+        spread = cv2.max(blue, cv2.max(green, red)) - lo
+        base = ((lo > 134) & (spread < 14)) | ((lo > 170) & (spread < 40) & (blue < 247))
+    else:
+        base = ((lo > 134) & ((row.max(axis=2) - lo) < 14)) | (
+            (lo > 170) & ((row.max(axis=2) - lo) < 40) & (blue < 247)
+        )
     base |= (red > 205) & (green > 135) & (blue > 135) & (red.astype(np.int16) - green > 32) & (blue < 205)
     tint = (blue > 210) & (green > 170) & (red > 95) & (blue > green) & (green > red)
     if cloth is not None and min(cloth[1]) < 252:
@@ -80,7 +85,7 @@ def _surface(row, lo, cloth):
 
 def _layout(row, seat, cloth=None):
     # 旋转并矫正后的每行六张。横置牌占 32 格，后续牌须整行偏移 8 格。
-    lo = row.min(axis=2)
+    lo = vision_native.min_channel(row)
     mask = _surface(row, lo, cloth)
 
     def covered(cell):
@@ -156,7 +161,7 @@ def align_row(row, seat, count):
     """低分辨率取整会让边缘截断一到三像素。以整行的牌缝为准作小幅平移。"""
     if seat not in ("left", "right") or not count:
         return row
-    light = row[:, :count * W].min(axis=2).mean(axis=1)
+    light = vision_native.min_channel(row[:, :count * W]).mean(axis=1)
     if light[0] < 150:
         return row
     edges = np.flatnonzero((light[26:30] < light[:3].mean() - 23) & (np.diff(light[25:30]) < -20))
@@ -168,7 +173,7 @@ def align_row(row, seat, count):
 
 def top_offset(row, count):
     """对家远端牌缝若落在行内，沿缝向外重取未知牌。"""
-    light = row[:, :count * W].min(axis=2).mean(axis=1)
+    light = vision_native.min_channel(row[:, :count * W]).mean(axis=1)
     seam = light[:4].argmin()
     if seam and light[seam] < light[0] and light[seam] + 30 < light[4:9].max():
         return int(seam + 2)

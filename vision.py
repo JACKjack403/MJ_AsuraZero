@@ -5,6 +5,7 @@ import re
 import cv2
 import numpy as np
 import brush_text
+from frame_reuse import once
 from handlayout import HAND, DRAWS, tile_height
 from room import score, sample
 from window import BASE
@@ -89,6 +90,7 @@ def _title_evidence(raw):
     return weak
 
 
+@once
 def title_evidence(a):
     return _title_evidence(a[65:141, :235].tobytes())
 
@@ -161,10 +163,12 @@ def _toolbar(raw):
     return tuple(points)
 
 
+@once
 def toolbar(a):
     return _toolbar(a[248:410, :46, 1].tobytes())
 
 
+@once
 def controls(a):
     status = switches(a)
     if sum(val is not None for val in status) < 3:
@@ -191,6 +195,7 @@ def _finish_strokes():
     return _white_strokes(sample("finish"))
 
 
+@once
 def ending(a):
     if score(a, "finish", 419, 31, 10) > 0.76:
         return True
@@ -236,6 +241,7 @@ def _bright_confirm(a):
     return cv2.countNonZero(ink[:, 27:70].astype(np.uint8)) >= 55
 
 
+@once
 def yellow_confirm(a):
     area = a[483:510, 781:888]
     if cv2.countNonZero(cv2.inRange(area, (0, 156, 193), (186, 255, 255))) <= 1250:
@@ -273,6 +279,7 @@ def _standings(a):
     return sum(_pt_badge(a, x, y) for x, y in badges) >= 3
 
 
+@once
 def result_page(a):
     if ending(a) or _standings(a):
         return True
@@ -288,6 +295,7 @@ def result_page(a):
     return result_glyph(crop) == "查看详情" and _text(crop).startswith("查看")
 
 
+@once
 def switches(a):
     result = []
     for y in (284, 315, 345, 376):
@@ -316,6 +324,7 @@ def _text(crop):
     return _caption(crop.shape, crop.tobytes())
 
 
+@once
 def exchange(a):
     if score(a, "exchange", 373, 336) > .72:
         return True
@@ -327,6 +336,7 @@ def exchange(a):
     return bool(re.fullmatch(r"请选.?[三3]张手牌进行交换", _text(line)))
 
 
+@once
 def exchange_waiting(a):
     """在换牌画面上区分已提交的「等待中」与仍可操作的选择框。"""
     if _matches_strokes(a[349:389, 406:512, 2], "waiting"):
@@ -335,6 +345,7 @@ def exchange_waiting(a):
 
 
 # 比对换牌前后的选中数量时，悬停抬起的牌可能还未选中。读数不清不能当作零张。
+@once
 def exchange_count(a, *, hover=None):
     zero = score(a, "zero", 425, 357)
     three = score(a, "chosen", 425, 357)
@@ -455,6 +466,7 @@ def tagged(a, x, *, hover=False):
     return False
 
 
+@once
 def round_ok(a):
     crop = cv2.cvtColor(a[458:548, 717:905], cv2.COLOR_BGR2GRAY)
     for name in ("round_ok", "win_ok"):
@@ -495,11 +507,13 @@ def _confirm(a, minimum):
     return _read(a[387:437, 573:673]) == "confirm"
 
 
+@once
 def choosing_discard(a):
     """立直选牌界面会压暗普通手牌，右侧显示返回箭头。"""
     return a is not None and score(a, "bright_return", 663, 405) > .8
 
 
+@once
 def action_ok(a):
     if exchange(a):
         return False
@@ -516,12 +530,14 @@ def _lit_confirm(a):
     return _text(cv2.cvtColor(ink, cv2.COLOR_GRAY2BGR)) in ("确认", "确定")
 
 
+@once
 def final_ok(a):
     if score(a, "finish", 419, 31) > 0.76 and score(a, "end_ok", 811, 484) > 0.77:
         return True
     return yellow_confirm(a) and ending(a)
 
 
+@once
 def selected(a):
     if not exchange(a) or exchange_count(a) != 3:
         return False
@@ -531,6 +547,7 @@ def selected(a):
     return brush_text.matches(a, "selected") or _confirm(a, .71) or _lit_confirm(a)
 
 
+@once
 def own(a):
     # 自家回合标志位于计分盘下缘。滤掉贯穿左右两侧的金色棒体或整片闪光。
     band = cv2.inRange(a[263:273, 420:497], (0, 183, 215), (223, 255, 255))
@@ -549,6 +566,7 @@ def own(a):
     return cv2.countNonZero(spill[:5]) + cv2.countNonZero(spill[-5:]) < middle.shape[1]
 
 
+@once
 def scoring_animation(frame):
     """和牌演出中可能连续结算多家。核对蓝色计分区及下缘的橙色斜边。"""
     panel = frame[203:380:5, 390:879:5].astype(np.int16)

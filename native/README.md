@@ -15,7 +15,7 @@
 
 Python 保留请求与返回值转换、既有随机数流、对末位敏感的部分幂运算、分层搜索与限时控制、部分汇总及原算法回退。未传入窗口、截图、设备或点击权限。输入端独立复核编号、候选、禁打与牌组。异常或子进程失效时本次任务停用新进程。时间不足、缺少计算接口或超出支持范围时沿用原逻辑，过期结果不能触发点击。
 
-退出助手后，双击 [run_classic.cmd](../run_classic.cmd) 回到此前的基础 Rust 加大果优化。它只设置本次启动的 ASURA_RUST_DECISION=0。ASURA_RUST_TILES=0 可关闭所有 Rust 接口，ASURA_DAGUO_FAST=0 会连同独立进程一起关闭。ASURA_DECISION_WORKER 只供计算进程和离线检查使用。
+退出助手后，双击 [run_classic.cmd](../run_classic.cmd) 回到此前的基础 Rust 加大果优化。它只设置本次启动的 ASURA_RUST_DECISION=0。ASURA_RUST_TILES=0 可关闭牌形及决策 Rust 接口，ASURA_DAGUO_FAST=0 会连同独立进程一起关闭。ASURA_DECISION_WORKER 只供计算进程和离线检查使用。
 
 ### 基础牌形接口
 

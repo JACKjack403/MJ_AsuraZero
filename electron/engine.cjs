@@ -5,6 +5,14 @@ const {Surface}=require('./surface.cjs')
 const readline=require('node:readline')
 const core=path.dirname(__dirname)
 const out=path.join(core,'out')
+const background=(process.env.ASURA_BACKGROUND??'1')==='1'
+// 预览开关记录用户意愿。只在本来要编码或发送预览消息时看预览窗，不查询游戏窗口。
+function previewUpdate(kind,ui){
+  if(!ui||ui.isDestroyed())return false
+  if(['active','returned','clear'].includes(kind))return true
+  if(!['preview','pointer','clock'].includes(kind))return false
+  return !background||(ui.isVisible()&&!ui.isMinimized())
+}
 const paintFailure='游戏画面连续 30 秒未能恢复刷新，已交还手动操作'
 function paintExpired(r){
   return r.paint&&!r.matching&&performance.now()-r.paint.start>=30000
@@ -20,7 +28,7 @@ function dispose(child){
   t.unref()
 }
 class Engine {
-  constructor({game,valid,emit,returned,offline=false}){
+  constructor({game,valid,emit,returned,offline=false,previewWindow}){
     Object.assign(this,{game,valid,emit,returned,offline})
     this.wc=game.webContents
     this.worker=null
@@ -28,6 +36,7 @@ class Engine {
     this.ready=false
     this.closed=false
     this.preview=false
+    this.previewWindow=previewWindow
     game.on('resize',()=>{if(this.run?.surface)this.run.surface.dirty=true})
   }
   prepare(){
@@ -190,7 +199,8 @@ class Engine {
       r.frames++
       input.write('BGRA\n')
       input.write(buf)
-      if(this.preview&&r.verified&&Date.now()-(r.previewAt||0)>100){
+      if(this.preview&&r.verified&&Date.now()-(r.previewAt||0)>100&&
+         previewUpdate('preview',this.previewWindow)){
         r.previewAt=Date.now()
         this.emit('preview',img.resize({width:768,height:480,quality:'good'}).toJPEG(82).toString('base64'))
       }
@@ -234,4 +244,4 @@ class Engine {
     this.worker=null
   }
 }
-module.exports={Engine,core,out,python,env}
+module.exports={Engine,core,out,python,env,previewUpdate}

@@ -9,10 +9,10 @@ sys.stdout = sys.stderr
 channel = sys.stdin.buffer
 lock = threading.Lock()
 
-import cv2
 import numpy as np
 
 import runner
+from capture_buffer import receive_bgra
 from buttons import warmup
 from strategy import LEVELS
 from web_session import VIEW, light_worker
@@ -44,12 +44,10 @@ def rpc(op, **data):
     if op == "capture" and data.get("waiting") and reply == b"RETRY_FRAME\n":
         raise Interrupted("等待期间截图暂未返回")
     if op == "capture" and reply == b"BGRA\n":
-        size = VIEW[0]*VIEW[1]*4
-        block = channel.read(size)
-        if len(block) != size:
+        frame = receive_bgra(channel, VIEW)
+        if frame is None:
             raise ManualStop("截图管道关闭")
-        return cv2.cvtColor(np.frombuffer(block, np.uint8).reshape(VIEW[1], VIEW[0], 4),
-                            cv2.COLOR_BGRA2BGR)
+        return frame
     if (op == "down" and reply == b"RECHECK\n"
             and (data.get("settlement") or data.get("stage") in ("exchange", "rematch", "reward"))):
         return False

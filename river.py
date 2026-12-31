@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import river_reference
+import vision_native
 from river_geometry import H, W, align_row, cells_in, cloth_bounds, detail, face_at, is_cloth, top_offset
 from table_state import SEATS
 
@@ -118,10 +119,14 @@ def _net():
 
 
 def classify_many(crops):
-    x = (220 - np.asarray(crops, dtype=np.float32)) / 150
-    x[:, :2] = x[:, -2:] = 0
-    x[:, :, :2] = x[:, :, -2:] = 0
-    logits = _net().run(None, {"tiles": np.ascontiguousarray(x.transpose(0, 3, 1, 2))})[0]
+    if vision_native.ENABLED:
+        batch = vision_native.tile_tensor(crops, 2)
+    else:
+        x = (220 - np.asarray(crops, dtype=np.float32)) / 150
+        x[:, :2] = x[:, -2:] = 0
+        x[:, :, :2] = x[:, :, -2:] = 0
+        batch = np.ascontiguousarray(x.transpose(0, 3, 1, 2))
+    logits = _net().run(None, {"tiles": batch})[0]
     prob = np.exp((logits - logits.max(axis=1, keepdims=True)) / 1.65)
     prob /= prob.sum(axis=1, keepdims=True)
     return [(LABELS[i], round(float(row[i]), 3)) for i, row in zip(prob.argmax(axis=1), prob)]
@@ -264,7 +269,7 @@ def _identify(cells):
     result = []
     for (tile, side), (name, confidence) in zip(cells, predictions):
         core = tile[3:-3, 3:-3]
-        lo = core.min(axis=2)
+        lo = vision_native.min_channel(core)
         if _crossing_glare(lo):
             result.append(Tile("?", 0., side))
             continue

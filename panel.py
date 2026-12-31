@@ -12,6 +12,7 @@ import time
 import tkinter as tk
 import winsound
 from tkinter import ttk
+from background_options import ENABLED as BACKGROUND
 from strategy import LEVELS, ORIGINAL
 from login_fill import Account, load_account, save_account
 
@@ -31,6 +32,8 @@ GREEN = "#5ae1b4"
 RED = "#ff90a0"
 STOP_BG = "#452532"
 MAX_GAMES = 99
+POLL_MS = 80
+IDLE_POLL_MS = 800
 APP_TITLE = "AsuraZero · 修罗助手"
 
 
@@ -154,7 +157,8 @@ class Panel:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind("<F12>", self._desktop_cancel)
         root.bind("<Escape>", self._desktop_cancel)
-        root.after(80, self._drain)
+        self._drain_id = None
+        self._schedule_drain()
 
     def px(self, n):
         return max(1, round(n * self.scale))
@@ -430,6 +434,7 @@ class Panel:
                 except OSError as exc:
                     self._write(str(exc), "error")
                     return
+                self._schedule_drain()
                 self._write("正在等待邮箱登录页，请保持 Electron 在前台。" if self.account else
                             "正在加载 Electron，请手动登录并进入首局。关闭游戏窗口后可切换模式。")
             self._refresh_web()
@@ -444,6 +449,7 @@ class Panel:
             self.web = WebWorker(self.events)
         closing = self.connection == "ready"
         self.connection = "pending"
+        self._schedule_drain()
         self._refresh_web()
         if closing:
             self.web.disconnect()
@@ -752,6 +758,8 @@ class Panel:
 
     def _lock(self, running):
         self.busy = running
+        if running:
+            self._schedule_drain()
         for item in (
             self.entry,
             *self.mode_buttons,
@@ -832,6 +840,9 @@ class Panel:
             self.web.shutdown()
         if self.electron and self.electron.filling:
             self.electron.cancel_fill()
+        if self._drain_id is not None:
+            self.root.after_cancel(self._drain_id)
+            self._drain_id = None
         # 面板退出时管道关闭，Electron 撤销输入并恢复游戏，允许继续手动操作。
         self.root.destroy()
 
@@ -949,6 +960,22 @@ class Panel:
             self.status.configure(text=msg)
             self._write(msg, "ok" if success else "hint")
 
+    def _schedule_drain(self):
+        # 只有空队列、无任务且没有任何连接时才退避。启动和连接时撤销旧的长等待。
+        idle = (BACKGROUND and not self.busy and not self.closing and self.electron is None
+                and self.connection == "off" and not self.health_pending and self.events.empty())
+        delay = IDLE_POLL_MS if idle else POLL_MS
+        if self._drain_id is not None:
+            if self._drain_ms == delay:
+                return
+            self.root.after_cancel(self._drain_id)
+        self._drain_ms = delay
+        self._drain_id = self.root.after(delay, self._drain_due)
+
+    def _drain_due(self):
+        self._drain_id = None
+        self._drain()
+
     def _drain(self):
         for _ in range(100):
             try:
@@ -967,7 +994,7 @@ class Panel:
             self.health_pending = True
             self.health_at = time.monotonic() + 2
             self.web.health()
-        self.root.after(80, self._drain)
+        self._schedule_drain()
 
 
 def main():

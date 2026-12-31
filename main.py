@@ -20,6 +20,7 @@ from strategy import LEVELS, ORIGINAL, DAGUO, CALL_LEVELS, SOUL_LEVELS
 from tactics import Tactics
 from decision_core import engine_for
 import decision_process
+import background_options
 from decision_log import DecisionLog
 from play_input import GameInput
 from pointer_profile import think_delay
@@ -44,6 +45,8 @@ class Session:
             raise ValueError("未知策略")
         self.level = level
         self.w = w
+        # Electron 子进程把普通输出转发到只消费异常的管道，完整事件仍同步落盘。
+        self.echo_events = not (background_options.ENABLED and getattr(w, "electron", False) is True)
         self.actions = GameInput(w)
         self.emit = emit or (lambda *args: None)
         self.record = record
@@ -92,7 +95,8 @@ class Session:
         self.forecast = None
         self.discarded = frozenset()
         self.reset()
-        print(self.folder, flush=True)
+        if self.echo_events:
+            print(self.folder, flush=True)
         with open(self.folder / "events.csv", "w", encoding="utf-8-sig", newline="") as f:
             csv.writer(f).writerow(
                 ["elapsed_s", "event", "info", "capture_ms", "action_s", "upper_s"]
@@ -514,7 +518,8 @@ class Session:
         ]
         with open(self.folder / "events.csv", "a", encoding="utf-8", newline="") as f:
             csv.writer(f).writerow(row)
-        print(*row, flush=True)
+        if self.echo_events:
+            print(*row, flush=True)
         if name in ("options", "tile_count_anomaly"):
             self.emit("log", info)
         elif name == "exchange_click":

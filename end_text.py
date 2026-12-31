@@ -7,6 +7,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from frame_reuse import once
+import background_options
 import room
 import vision as v
 
@@ -44,6 +46,12 @@ def _alphabet():
 
 
 def _tensor(image):
+    if background_options.ENABLED:
+        # 只在独立的连续输出上运算，保留原来的除法顺序和 float32 舍入。
+        x = image.transpose(2, 0, 1).astype(np.float32, order="C", copy=True)
+        x /= 127.5
+        x -= 1
+        return x
     return np.ascontiguousarray((image.astype(np.float32) / 127.5 - 1).transpose(2, 0, 1))
 
 
@@ -161,6 +169,7 @@ def _dialog_outline(frame):
             return (x, y, w, h)
 
 
+@once
 def dialog_bounds(frame):
     bounds = _dialog_outline(frame)
     if bounds:

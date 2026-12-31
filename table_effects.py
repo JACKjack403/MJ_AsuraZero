@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+import vision_native
+
 
 def _glow(image):
     blue, green, red = cv2.split(image)
@@ -47,7 +49,7 @@ class Effects:
             return True
         if before is None:
             return False
-        moving = cv2.absdiff(before, patch).max(axis=2) > 50
+        moving = vision_native.changed(before, patch)
         # 计分盘、棒体及其发光边缘不参与桌布变化统计。
         moving[12:37, 29:65] = False
         if moving.mean() <= .125:
@@ -62,8 +64,11 @@ class Effects:
         current = cv2.resize(image, (w//2, h//2), interpolation=cv2.INTER_AREA)
         clean = self.clean.get(name)
         if clean is not None:
-            diff = cv2.absdiff(current, clean).max(axis=2)
-            changed = (diff > 50).astype(np.uint8)
+            if vision_native.ENABLED:
+                changed = vision_native.changed(current, clean).view(np.uint8)
+            else:
+                diff = cv2.absdiff(current, clean).max(axis=2)
+                changed = (diff > 50).astype(np.uint8)
             if name in self.river_extent:
                 # 对手收手时可能只有远端空桌布发生变化。只检查已有牌及下一落牌行。
                 changed[self.river_extent[name]:] = 0
@@ -110,7 +115,7 @@ class Effects:
             self.river_images[seat] = current
             self.river_candidates[seat] = signature
             if previous is None or (before == signature and last is not None and
-                    np.count_nonzero(cv2.absdiff(last[:extent], current[:extent]).max(axis=2) > 50) < 90):
+                    np.count_nonzero(vision_native.changed(last[:extent], current[:extent])) < 90):
                 self.river_extent[seat] = extent
                 self.pending.pop(seat, None)
                 return

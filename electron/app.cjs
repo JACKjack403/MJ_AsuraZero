@@ -3,7 +3,7 @@ const {app,BrowserWindow,globalShortcut,ipcMain,shell,dialog}=require('electron'
 const net=require('node:net')
 const readline=require('node:readline')
 const fs=require('node:fs'),path=require('node:path')
-const {Engine,out,python}=require('./engine.cjs')
+const {Engine,out,python,previewUpdate}=require('./engine.cjs')
 const panelTest=process.argv.includes('--panel-test')
 const offline=panelTest||process.argv.includes('--self-test')
 const preview=!offline&&process.argv.includes('--preflight')
@@ -19,7 +19,7 @@ function state(){
   send('state',{ready:!!(hotkey&&loaded&&engine?.ready),loaded,hotkey,epoch})
 }
 const send=(kind,value)=>{
-  if(ui&&!ui.isDestroyed()&&['preview','pointer','active','returned','clock','clear'].includes(kind))
+  if(previewUpdate(kind,ui))
     ui.webContents.send('update',{kind,value})
   if(panel?.writable&&kind!=='pointer'&&kind!=='preview')
     panel.write(JSON.stringify([kind,value])+'\n')
@@ -179,6 +179,10 @@ async function boot(){
     show:false,title:'修罗助手 · 牌桌预览',backgroundColor:'#101725',autoHideMenuBar:true,
     webPreferences:{...prefs,preload:path.join(__dirname,'ui-bridge.cjs')}})
   ui.setMenu(null)
+  // 最小化后不再推送预览。清掉旧图、鼠标轨迹与读秒，恢复时只展示新消息。
+  if((process.env.ASURA_BACKGROUND??'1')==='1'){
+    ui.on('minimize',()=>{if(!ui.isDestroyed())ui.webContents.send('update',{kind:'clear'})})
+  }
   // Windows 有时会保留 D3D 子窗挂接前的位置。只在预览显示或改变尺寸后检查。
   if(process.platform==='win32'){
     let timer
@@ -207,7 +211,7 @@ async function boot(){
   ui.on('close',e=>{
     if(!closing){e.preventDefault();monitor(false);send('previewClosed',true)}
   })
-  engine=new Engine({game,offline,returned,emit:send,valid:()=>{
+  engine=new Engine({game,offline,returned,emit:send,previewWindow:ui,valid:()=>{
     if(!loaded||game.isDestroyed()||wc.isDestroyed()||wc.isCrashed())return false
     return offline?wc.getURL().startsWith('file:///'):allowed(wc.getURL())
   }})

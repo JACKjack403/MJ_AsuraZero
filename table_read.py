@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 import river
+import vision_native
 from river import SEATS
 from table_effects import Effects, central_flash, crosses_digits
 
@@ -102,6 +103,10 @@ def indicators(strip):
 
 
 def _face_ratio(crop):
+    if vision_native.ENABLED and vision_native.COUNTER is not None:
+        value = vision_native.face_ratio(crop)
+        if value is not None:
+            return value
     lo = crop.min(axis=2)
     return float(((lo > 116) & (crop.max(axis=2) - lo < 85)).mean())
 
@@ -120,8 +125,15 @@ def _group(img, seat, cloth=None, *, confidence=.73):
     if not _has_faces(img):
         return None
 
+    # 多个候选组会重复核对同一位置，结果只在本次分组内有效。
+    ratios = {} if vision_native.ENABLED else None
+
     def face(x, w=24):
-        return _face_ratio(img[3:22, x + 3 : x + w - 3])
+        if ratios is None:
+            return _face_ratio(img[3:22, x + 3 : x + w - 3])
+        if (x, w) not in ratios:
+            ratios[x, w] = _face_ratio(img[3:22, x + 3 : x + w - 3])
+        return ratios[x, w]
 
     if max(face(0), face(25), face(51)) < 0.24:
         return None
@@ -421,6 +433,9 @@ def markers(view):
     mask = cv2.inRange(view, (111, 111, 166), (207, 210, 255))
     mask &= cv2.inRange(cv2.subtract(red, green), 23, 80)
     mask &= cv2.inRange(cv2.absdiff(green, blue), 0, 22)
+    # 全零掩码做闭运算仍全零，没有可检查的连通分量。
+    if vision_native.ENABLED and not cv2.countNonZero(mask):
+        return []
     _, _, stats, _cent = cv2.connectedComponentsWithStats(
         cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((4, 4), np.uint8))
     )

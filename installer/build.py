@@ -82,7 +82,7 @@ def bundle_app(dest, electron_version):
                 (len(path.parts) == 1 and path.suffix in {".py", ".pyw"} and
                  name not in {"fixtures_trial.py", "benchmark.py"}) or name == "assets/asurazero.ico"):
             copy(ROOT / path, dest / path)
-    for name in ("run.cmd", "run_classic.cmd", "observe.cmd"):
+    for name in ("run.cmd", "run_classic.cmd", "run_previous_vision.cmd", "observe.cmd"):
         data = (ROOT / name).read_bytes().replace(b".venv\\Scripts", b"python")
         (dest / name).write_bytes(data.replace(b"-X utf8", b"-B -X utf8"))
     runtime = ROOT / "electron/runtime"
@@ -108,9 +108,10 @@ def bundle_decision(dest):
         cargo = str(local / "cargo.exe")
         env.update(PATH=str(local) + os.pathsep + env.get("PATH", ""), CARGO_HOME=str(ROOT / "out/cargo"))
     with TemporaryDirectory() as td:
-        subprocess.run([cargo, "build", "--manifest-path", "native/Cargo.toml", "--release",
-                        "--locked", "--offline", "--target-dir", td], env=env, cwd=ROOT, check=True)
-        copy(Path(td) / "release/asura_tiles.dll", dest / "native/target/release/asura_tiles.dll")
+        for folder, lib in (("native", "asura_tiles.dll"), ("native/vision", "asura_vision.dll")):
+            subprocess.run([cargo, "build", "--manifest-path", f"{folder}/Cargo.toml", "--release",
+                            "--locked", "--offline", "--target-dir", td], env=env, cwd=ROOT, check=True)
+            copy(Path(td) / "release" / lib, dest / folder / "target/release" / lib)
 
 
 def main():
@@ -129,7 +130,11 @@ def main():
         bundle_decision(dest)
         bundle_python(dest / "python")
         env = dict(os.environ, OPENCV_OPENCL_RUNTIME="disabled", ASURA_RUST_TILES="1",
-                   ASURA_DAGUO_FAST="1", ASURA_RUST_DECISION="1", ASURA_DECISION_WORKER="0")
+                   ASURA_DAGUO_FAST="1", ASURA_RUST_DECISION="1", ASURA_DECISION_WORKER="0",
+                   ASURA_BACKGROUND="1")
+        subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "-c",
+                        "import vision_native as v; raise SystemExit(v.COUNTER is None)"],
+                       cwd=dest, env=env, check=True, timeout=15)
         subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "decision_process.py"],
                        cwd=dest, env=env, check=True, timeout=15)
         subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "panel.py", "--self-check"],
