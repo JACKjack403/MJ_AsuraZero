@@ -36,6 +36,14 @@ class Native:
             fn.argtypes = (_Counts,) + (ctypes.c_int32,) * extra
             fn.restype = ctypes.c_int64
         self.lib = lib
+        # ABI 1 旧库没有批量舍牌入口，原有四个入口仍可独立使用。
+        self._cuts = getattr(lib, "asura_cuts", None)
+        if self._cuts is not None:
+            self._cuts.argtypes = (_Counts, ctypes.c_int32, ctypes.c_int32)
+            self._cuts.restype = ctypes.c_int64
+            probe = (1,) + (0,) * 32 + (1,)
+            if self.cuts(probe, 0, 0) != (0, 33):
+                self._cuts = None
         one = (1,) + (0,) * 33
         pair = (2,) + (0,) * 33
         if (self.shanten(one, 0) != 0 or not self.complete(pair, 0)
@@ -65,6 +73,30 @@ class Native:
             if 0 <= result <= 4:
                 return result
         return None
+
+    @property
+    def supports_cuts(self):
+        return self._cuts is not None
+
+    def cuts(self, full, needed, depth):
+        if (self._cuts is None or type(needed) is not int or not 0 <= needed <= 4
+                or type(depth) is not int or not 0 <= depth <= 2 * needed):
+            return None
+        data = _pack(full)
+        if data is None:
+            return None
+        mask = self._cuts(data, needed, depth)
+        if not 0 <= mask < 1 << 34:
+            return None
+        result = []
+        while mask:
+            bit = mask & -mask
+            i = bit.bit_length() - 1
+            if not full[i]:
+                return None
+            result.append(i)
+            mask ^= bit
+        return tuple(result)
 
     def outs(self, base, needed, depth, left):
         if (type(needed) is not int or not 0 <= needed <= 4

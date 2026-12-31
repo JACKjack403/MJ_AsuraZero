@@ -13,4 +13,6 @@ cargo build --manifest-path native\Cargo.toml --release --offline --locked || ex
 set "ASURA_RUST_TILES=0"
 ".venv\Scripts\python.exe" tools\verify_rust_tiles.py || exit /b 1
 set "ASURA_RUST_TILES=1"
+set "ASURA_DAGUO_FAST="
+".venv\Scripts\python.exe" tools\verify_daguo_fast.py || exit /b 1
 call check.cmd || exit /b 1

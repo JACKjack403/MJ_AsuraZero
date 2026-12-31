@@ -234,3 +234,26 @@ pub extern "C" fn asura_outs(c: Counts, need: i32, depth: i32) -> i64 {
         }
     })
 }
+
+// 输入是摸牌后的完整计数。每个牌种至多试切一次，按编号返回位图。
+// 是否可摸切、赤五位置、禁打、库存和最终排序仍由原搜索逐项处理。
+#[no_mangle]
+pub extern "C" fn asura_cuts(c: Counts, need: i32, depth: i32) -> i64 {
+    checked(c, need, |s, mut h, n| {
+        if n != 3 * need + 2 || !(0..=2 * need).contains(&depth) {
+            return INVALID;
+        }
+        let mut mask = 0i64;
+        for i in 0..34 {
+            if h[i] == 0 {
+                continue;
+            }
+            h[i] -= 1;
+            if s.distance(h, need) == depth {
+                mask |= 1 << i;
+            }
+            h[i] += 1;
+        }
+        mask
+    })
+}

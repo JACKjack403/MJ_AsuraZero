@@ -7,6 +7,7 @@
 | [efficiency.shanten](../efficiency.py) | 普通形、七对子、国士无双、四枚在手假听 | 非标准手牌、整手缓存、原有花色拆分接口 |
 | [tiles._complete 和 _melds](../tiles.py) | 标准张数的和牌形、最大面子数 | 牌名、赤五、原手牌下标及旧版向听入口 |
 | [strategy._outs](../strategy.py) | 一次调用枚举进张牌种 | 逐分支过滤库存、振听、实际余枚、估值与决策 |
+| [大果搜索](../daguo_search.py) | 枚举进张牌种、批量筛选向听符合要求的舍牌 | 特征缓存、剩余张数、赤牌、禁打、候选排序与状态构造 |
 
 不改变大果专用花色剪枝、候选排序、计分、时间预算、截图频率和按下复核。限时搜索仍可能因完成的推演层数不同而改选。
 
@@ -19,7 +20,7 @@
 .\check.cmd
 ```
 
-[check_rust.cmd](../check_rust.cmd) 在子进程内设置开关，运行 Rust 测试、离线编译、5000 组随机对照，再启用 Rust 跑 Python 全套测试和面板自检。要求启用却未能加载 DLL 时，后端选择测试会报错。命令结束后原终端的设置保持不变。
+[check_rust.cmd](../check_rust.cmd) 在子进程内设置开关，运行 Rust 测试、离线编译、基础牌形及大果搜索随机对照，再启用 Rust 跑 Python 全套测试和面板自检。要求启用却未能加载 DLL 时，后端选择测试会报错。命令结束后原终端的设置保持不变。
 
 如需扩大回归样本，将本地历史目录作为参数传入。下面使用本机单独保存的决策快照目录，包含 `run_*/decisions.jsonl`。不要提交日志或截图。
 
@@ -38,3 +39,26 @@
 输入是按万、筒、索、字排列的 34 个计数，赤五与普通五共用四枚上限。计数按值传递，Rust 不保存外部指针。每个计算线程使用定长缓存，碰撞时先核对完整牌形键。没有后台采集或常驻计算线程。
 
 向听支持剩余面子数 0 到 4 和相应的摸牌前后张数。听牌时枚举全部和牌张，包括库存为零的牌，供原规则核对振听。未听牌时按本分支库存过滤。换牌期间的非标准手数继续调用原算法。保留原有 [决策核心](../docs/DECISION_CORE.md) 的合法性检查与超时回退。
+
+## 大果搜索优化
+
+[run.cmd](../run.cmd) 在新版牌形库通过批量舍牌自检后默认启用。旧库缺少批量舍牌入口或该项自检未通过时停用整组优化，保留可用的基础 Rust 计算。基础库不可用时使用 Python。
+
+开关在导入时读取，切换前须退出当前面板。要单独关闭大果搜索优化，从仓库根目录运行 `cmd /d /c "set ASURA_DAGUO_FAST=0&& call run.cmd"`。[run_daguo_fast.cmd](../run_daguo_fast.cmd) 则为本次启动显式请求启用两个开关，配合 `--self-check` 可检查优化是否生效。
+
+- [牌形特征](../daguo_shape.py) 按单门计数和库存缓存，合并时保留万筒索运算顺序，按本手传入自风和剩余面子数。数牌缓存最多 8,192 项，字牌缓存最多 2,048 项。
+- [进张和候选](../daguo_search.py) 保持原顺序。四枚在手的进张仍走原检查。批量舍牌只筛选向听相同的牌种，无法处理时回到原函数。振听、库存、赤牌、禁打及牌位映射仍由原规则处理。
+- [下一手状态](../daguo_wait.py) 在未听时复用同一摸牌后的库存，完整比较后只为选中分支构造状态。进入听牌的分支仍逐个核对舍牌史、赤牌、荣和和自摸。保留候选遍历顺序、超时检查、整层提交和原时间预算。
+
+在工作区根目录用 PowerShell 构建并验证。最后三条命令使用本机已有的 `out/history/run_*/decisions.jsonl`。可替换成本地其他快照目录。
+
+```powershell
+.\check_rust.cmd
+.\run_daguo_fast.cmd --self-check
+.\.venv\Scripts\python.exe tools\verify_daguo_fast.py --count 50000
+.\.venv\Scripts\python.exe tools\compare_daguo_search.py out/history
+.\.venv\Scripts\python.exe tools\compare_daguo_search.py out/history --timed
+.\.venv\Scripts\python.exe tools\compare_daguo_search.py out/history --timed --reverse
+```
+
+[随机对照](../tools/verify_daguo_fast.py)检查进张、切牌和特征。[历史对照](../tools/compare_daguo_search.py)使用独立进程，可用 `--reference` 指定包含原版代码及原牌形库的目录。默认冻结搜索时钟，完整动作或回退原因有任何差异即失败。限时模式按原请求预算重放大果舍牌，分别报告动作和详细结果的差异。执行速度会影响实际能完成的推演层数。离线一致不能证明所有实战局面均会选出同一张牌。
