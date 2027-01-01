@@ -150,6 +150,47 @@ def _ordinary(base):
     return min(2*(4-m) - min(4-m, b-p) - p for m, b, p in groups)
 
 
+def keep_triplet(battle, rows):
+    """七对领先时，比较同向听单张切法能否保住暗刻和下一摸的普通形机会。"""
+    best, top = rows[0]
+    depth = battle.depth
+    counts = battle.counts
+    cut = battle.ids[best.index]
+    if (depth not in (1, 2) or best.shanten != depth or counts[cut] != 3
+            or battle.need != 4 or battle.table.melds or battle.locked
+            or battle.pace >= 10 or battle.turns < 5 or not battle.payers
+            or battle.flow.declared or not best.forecast or not best.copies
+            or 4 in counts or sum(n >= 2 for n in counts) != 6 - depth):
+        return None
+    # 只有拆刻会让普通形落后七对至少两步，才考虑让出即时进张。
+    if (_ordinary(counts) != depth + 1
+            or _ordinary(tiles._remove(counts, cut)) < depth + 2):
+        return None
+    margin = .16 if cut in battle.table.honors else .12
+    for i, (other, choice) in enumerate(rows[1:], 1):
+        tile = battle.ids[other.index]
+        lost = best.copies - other.copies
+        if (counts[tile] != 1 or other.shanten != depth or not other.forecast
+                or tile in battle.table.dora or choice.tile.startswith("0")
+                or lost > 3 or 3 * other.copies < 2 * best.copies
+                or choice.net < (1 - margin) * top.net or choice.gain < .75 * top.gain):
+            continue
+        if depth == 1:
+            a, b = best.forecast.entry, other.forecast.entry
+            if not a or not b or b.dead > a.dead or b.furiten > a.furiten:
+                continue
+        base = tiles._remove(counts, tile)
+        if _ordinary(base) != depth + 1:
+            continue
+        # 只算能让普通形追平的独立摸牌。与七对进张重合的不再计入。
+        extra = sum(battle.stock[9*k+j] for k, (suit, rest) in enumerate(_split(base))
+                    for j in _suit_outs(suit, rest, 4, depth + 1)
+                    if 9*k+j not in other.outs)
+        if extra >= 3 * max(1, lost):
+            return i
+    return None
+
+
 def _pair_routes(battle, base, outs):
     """只对四、五对的门清手初筛。重叠进张沿用实数，不叠加成两份。"""
     pairs = [i for i, n in enumerate(base) if n >= 2]

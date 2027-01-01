@@ -8,7 +8,7 @@ import rust_policy
 import soul_opponents
 import strategy as ai
 import tiles
-from soul import Search, State, routes
+from soul import Entry, Search, State, routes
 from soul_defense import wait_income
 from soul_endgame import draw_values
 from soul_score import Table, red_tiles
@@ -23,6 +23,8 @@ class Line:
     value: float
     routes: tuple
     live: int = 0
+    waits: tuple = ()
+    entry: Entry | None = None
 
     def summary(self):
         return (self.depth, self.copies, self.live, self.routes, round(self.value))
@@ -104,7 +106,7 @@ class Comparison:
                 value += self.draw_bonus
             yaku = tuple(sorted({y for row in w.details if row[3] for y in row[9]}))
             copies = w.live if w.live else sum(self.left[i] for i in outs)
-            return Line(0, outs, copies, value, yaku or names, ron)
+            return Line(0, outs, copies, value, yaku or names, ron, waits=w.details)
 
         if not n or not turns:
             return None if calling else Line(depth, outs, n, 0., names)
@@ -138,7 +140,7 @@ class Comparison:
                     value += 9 * live * turns / 5
                 if self.late:
                     value += self.draw_bonus * min(1., n * turns / max(1, sum(self.stock)))
-            return Line(1, outs, n, value, names, playable)
+            return Line(1, outs, n, value, names, playable, entry=f.entry)
 
         # 两向听只放行有明确手役的路线。役牌后付须有活对子，宝牌本身不算役。
         shown = [tiles._IDS[x] for _, group in table.melds for x in group]
@@ -214,7 +216,7 @@ class Comparison:
 
 
 # 把不鸣牌也作为一条路线。吃碰的收益要计入鸣牌后必须打出的一张牌及后续牌形。
-def compare(t, calls, wall, deadline):
+def compare(t, calls, wall, deadline, *, adjust=None):
     need = (len(t.hand) - 1) // 3
     if (not wall or len(t.melds) != 4 - need
             or Counter(x for _, g in t.melds for x in g) != Counter(t.shown)):
@@ -237,6 +239,9 @@ def compare(t, calls, wall, deadline):
         raise TimeoutError
     if not choices:
         return None, (("pass", before.summary()), ("reason", "没有合适的合法舍牌"))
+    extra = ()
+    if adjust is not None:
+        choices, extra = adjust(t, wall, deadline, before, choices, ctx)
     result = rust_policy.call_best(before, choices) if rust_policy.enabled() else None
     if result is not None:
         (call, line, cost, d), take = result
@@ -245,4 +250,4 @@ def compare(t, calls, wall, deadline):
         take = d.score > before.value
     report = (("pass", before.summary()), ("kind", call.kind), ("discard", call.plan.tile),
               ("after", line.summary()), ("cost", round(cost)), ("margin", round(d.score - before.value)))
-    return (call if take else None), report
+    return (call if take else None), report + extra

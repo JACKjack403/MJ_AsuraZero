@@ -111,6 +111,41 @@ class TestSearch(TestCase):
         self.assertGreater(a.draw_points, b.draw_points)
         self.assertEqual(best.plan.mode, "大果进攻")
 
+    def test_keep_triplet_preserves_a_second_route_without_losing_shanten(self):
+        for names, depth, triplet in (
+                ("7m 7m 4p 4p 7p 7p 3s 5s 7s 4z 4z 4z 6z 3s", 1, "4z"),
+                ("2m 2m 4m 0p 5p 7p 2s 2s 2s 7s 6z 7z 7z 7m", 2, "2s")):
+            hand = tuple(names.split())
+            ids, full = tiles._parse(hand)
+            pos = replace(POS, rivals=(Rival("left", ("1z",)), Rival("top"), Rival("right")))
+            with self.subTest(depth=depth):
+                with patch.object(search, "keep_triplet", return_value=None):
+                    old = ai.decide(hand, ai.DAGUO, position=pos)
+                kept = ai.decide(hand, ai.DAGUO, position=pos)
+                self.assertEqual(hand[old.index], triplet)
+                self.assertEqual(kept.plan.mode, "保留暗刻")
+                self.assertEqual((old.shanten, kept.shanten), (depth, depth))
+                self.assertEqual(search._ordinary(tiles._remove(full, ids[old.index])), depth + 2)
+                self.assertEqual(search._ordinary(tiles._remove(full, ids[kept.index])), depth + 1)
+                self.assertGreaterEqual(3 * kept.copies, 2 * old.copies)
+                self.assertEqual(kept.plan.chosen.tile, hand[kept.index])
+                self.assertIn(triplet, [a.tile for a in kept.plan.alternatives])
+
+    def test_triplet_review_respects_pressure_budget_and_legal_cuts(self):
+        hand = tuple("7m 7m 4p 4p 7p 7p 3s 5s 7s 4z 4z 4z 6z 3s".split())
+        declared = Rival("left", ("1z", "2z"), True, declaration="2z")
+        for pos, opts in (
+                (replace(POS, rivals=(declared,)), {}),
+                (replace(POS, own=("?",) * 40), {}),
+                (POS, {"deep": False}),
+                (POS, {"locked": True}),
+                (POS, {"allowed": (hand.index("4z"),)})):
+            with self.subTest(pos=pos, opts=opts):
+                result = ai.decide(hand, ai.DAGUO, position=pos, **opts)
+                with patch.object(search, "keep_triplet", return_value=None):
+                    old = ai.decide(hand, ai.DAGUO, position=pos, **opts)
+                self.assertEqual(result, old)
+
     def test_more_entries_cannot_bypass_value_pressure_or_legality(self):
         # 使用与决策器相同的数值范围，逐一改变一项证据。
         entry = soul.Entry(12, 12, 8, 0, 0, 0, 5200, 6000, 72, 68, 432000)

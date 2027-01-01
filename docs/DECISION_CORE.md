@@ -6,7 +6,7 @@
 
 [决策计算库](../native/README.md)由 runner.run 和命令行实战入口按任务启动。主进程中的 Engine 保留候选过滤、提示证据、版本选择和回退。普通的离线 engine_for 调用维持原路径，测试隔离进程使用 [verify_decision](../tools/verify_decision.py) 的限时通信模式。
 
-浑天、混天、魂天和大果模式使用同一套接口。`engine_for(level)` 按档位取得实际运行版本。浑天和混天运行 `v1`，魂天运行[第四阶段](../soul_stage4.py)接入的 `soul-v3`，大果模式运行 [daguo-v1](../daguo.py)。昏天继续使用独立的异步读牌、分组和随机同分选择。
+浑天、混天、魂天和大果模式使用同一套接口。`engine_for(level)` 按档位取得实际运行版本。浑天和混天运行 `v1`，魂天运行 [mortal-shura-v2](../mortal_soul.py)，模型不可用时沿用 [soul-v3](../soul_stage4.py)，大果模式运行 [daguo-v1](../daguo.py)。昏天继续使用独立的异步读牌、分组和随机同分选择。
 
 1. [TurnPolicy.capture](../play_policy.py) 从当前小局复制手牌、牌河、副露、换出的牌、食替限制、立直提示和[公开桌面](../table_state.py)。快照不包含截图、指针坐标、输入设备或可变的牌局对象。
 2. [Engine.resolve](../decision_core.py) 接收 `Request`，返回 `Result`。其中 `Action` 表达出牌、立直、换三张、吃碰杠、主动放弃或等待。出牌下标从零开始。省略 `allowed` 时按当前牌面筛选，空元组表示无可选牌。提示和最新舍牌不符时返回 `wait`，执行层继续核实，不能点跳过。

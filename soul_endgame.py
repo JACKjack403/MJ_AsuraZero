@@ -50,9 +50,9 @@ def wall_left(position, river=(), melds=(), *, discarding=True):
 
 
 # 流局收支随听牌人数变化。这里比较的是牌局结束时的分数影响，与本巡进张枚数分开计算。
-def draw_values(rivals, payers, scores):
+def draw_values(rivals, payers, scores, *, place=placement):
     """枚举至多三家的听牌组合。只知道退场人数时，对所有可能座位等权取平均。"""
-    result = rust_table.draw(rivals, payers, scores, SEATS)
+    result = rust_table.draw(rivals, payers, scores, SEATS) if place is placement else None
     if result is not None:
         return result
     groups = tuple(combinations(rivals, payers))
@@ -66,7 +66,7 @@ def draw_values(rivals, payers, scores):
             for me in (0, 1):
                 delta = settlement((*seats, 3), ready + [3] * me)
                 points[me] += chance * delta[3] / len(groups)
-                places[me] += chance * placement(scores, delta) / len(groups)
+                places[me] += chance * place(scores, delta) / len(groups)
     return tuple(points), tuple(places)
 
 

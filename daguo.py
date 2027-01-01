@@ -256,6 +256,15 @@ class Attack(Battle):
             rows, mode = ordered
         else:
             mode = self._rank(rows, candidates, rivals)
+        # 在原生与 Python 排序后共用一次检查，不改变听牌、避让和应急路径。
+        if (mode in ("大果进攻", "进张优先") and len(rows) > 1
+                and self.depth in (1, 2) and 3 in self.counts):
+            from daguo_search import keep_triplet
+
+            index = keep_triplet(self, rows)
+            if index is not None:
+                rows.insert(0, rows.pop(index))
+                mode = "保留暗刻"
         if self.depth and not self.locked and self.payers and self.flow.wall <= END_WALL:
             mode = self._endgame(rows) or mode
         d, c = rows[0]

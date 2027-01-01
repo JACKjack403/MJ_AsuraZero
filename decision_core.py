@@ -320,8 +320,13 @@ def _worker_valid(request, action):
 
 def engine_for(level, record=None, *, worker=None):
     if level in strategy.SOUL_LEVELS:
-        from soul_stage4 import Daguo, StageFour
+        if level == strategy.SOUL:
+            from mortal_soul import MortalSoul
 
-        algorithm = Daguo() if level == strategy.DAGUO else StageFour()
+            algorithm = MortalSoul.create(warm=worker is None)
+        else:
+            from soul_stage4 import Daguo
+
+            algorithm = Daguo()
         return Engine(algorithm, record, quick_discard=True, worker=worker)
     return Engine(record=record, worker=worker)

@@ -6,3 +6,15 @@ License: Apache License 2.0, see LICENSE-2.0.txt.
 
 ONNX Runtime is distributed under the MIT License. See ORT-LICENSE.txt and
 ORT-ThirdPartyNotices.txt in this folder.
+
+Mortal four-player assets come from Akagi-MjaiBot-Mortal v0.1.0, release4p.zip.
+https://github.com/shinkuan/Akagi-MjaiBot-Mortal/releases/tag/v0.1.0
+libriichi.pyd is the unmodified CPython 3.10 Windows x64 extension.
+mortal4p.onnx is converted from mortal.pth with tools/convert_mortal.py.
+The archive includes the GNU AGPL v3 license in Mortal-LICENSE.txt.
+Upstream source for libriichi: https://github.com/Equim-chan/Mortal/tree/main/libriichi
+Original package and weights:
+https://github.com/shinkuan/Akagi-MjaiBot-Mortal/releases/download/v0.1.0/release4p.zip
+Archive SHA-256: 757d3cceca9212e7f88e7614157bd404dd8dee682d3007428f66e02d2f6ff670
+Application source and conversion tool:
+https://github.com/JACKjack403/MJ_AsuraZero/tree/v7.5.0

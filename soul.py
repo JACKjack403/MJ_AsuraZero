@@ -545,6 +545,7 @@ class Modules:
     search: type[Search] = Search
     score: Callable = payment
     reserve_seconds: float = 0.0
+    prior: Callable | None = None
 
 
 def projected(d, f):
@@ -599,6 +600,8 @@ def select_discard(
         key=lambda pair: (pair[0].copies > 0, not pair[0].furiten, pair[0].score),
         reverse=True,
     )
+    if modules.prior and (not battle or (deep and depth and len(roots) > MAX_OPTIONS)):
+        roots = modules.prior(roots, battle)
     primary = [(d, False) for d, _ in roots]
     stressed = battle and battle.stressed
 

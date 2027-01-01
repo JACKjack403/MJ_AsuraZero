@@ -14,7 +14,8 @@ def serve(source, target):
         raise RuntimeError("决策库不可用")
     for name in REQUIRED:
         getattr(rust_tiles.backend.lib, name)
-    engines = {lv: decision_core.engine_for(lv).algorithm for lv in strategy.LEVELS[1:]}
+    engines = {lv: decision_core.engine_for(lv).algorithm for lv in strategy.LEVELS[1:]
+               if lv != strategy.SOUL or os.getenv("ASURA_WARM_SOUL") == "1"}
     # 预加载惰性导入项，首次摸牌不承担导入开销。
     import daguo, daguo_exchange, daguo_kan, daguo_search, daguo_calls  # noqa: F401
 
@@ -37,6 +38,8 @@ def serve(source, target):
         if serial <= last or type(request) is not decision_core.Request:
             raise ValueError("请求编号或类型异常")
         last = serial
+        if request.table.level == strategy.SOUL and strategy.SOUL not in engines:
+            engines[strategy.SOUL] = decision_core.engine_for(strategy.SOUL).algorithm
         algo = engines[request.table.level]
         try:
             if perf_counter() >= deadline:

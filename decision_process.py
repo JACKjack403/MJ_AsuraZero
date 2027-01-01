@@ -51,11 +51,13 @@ class DecisionProcess:
         self._sequence = self.completed = 0
         self.cpu = 0.
 
-    def start(self):
+    def start(self, *, warm_soul=True):
+        """跨档位进程在握手前预热模型。固定档位的 session 仅为魂天预热。"""
         if self.proc is not None or self.failed:
             raise RuntimeError("重复启动决策进程")
         path = Path(__file__).resolve().with_name("decision_worker.py")
         env = dict(os.environ, ASURA_DECISION_WORKER="1", OPENCV_OPENCL_RUNTIME="disabled")
+        env["ASURA_WARM_SOUL"] = "1" if warm_soul else "0"
         python = sys.executable
         if os.name == "nt" and sys.prefix != sys.base_prefix:
             # Windows 的 venv 启动器会再创建一个进程。直接启动真实解释器并继承
@@ -138,14 +140,14 @@ class DecisionProcess:
 @contextmanager
 def session(level, emit=None):
     """随整个任务创建和关闭。故障后本次任务沿用原版，下次启动重新自检。"""
-    from strategy import ORIGINAL
+    from strategy import ORIGINAL, SOUL
     if (level == ORIGINAL or os.getenv("ASURA_RUST_DECISION", "1") != "1"
             or os.getenv("ASURA_DAGUO_FAST", "1") != "1" or not rust_tiles._decision_abi()):
         yield
         return
     worker = DecisionProcess()
     try:
-        worker.start()
+        worker.start(warm_soul=level == SOUL)
     except Exception:
         if emit:
             emit("log", "决策子进程未通过启动检查，沿用原版。")

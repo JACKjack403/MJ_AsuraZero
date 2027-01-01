@@ -81,7 +81,7 @@ def _kan_safe(t, wall):
     return not any(r.sideways or (len(r.groups) >= 3 and p.lead > 0) for r in p.active)
 
 
-def respond(request, deadline):
+def respond(request, deadline, *, adjust=None):
     t = request.table
     if request.locked:
         return Action("pass")
@@ -112,7 +112,7 @@ def respond(request, deadline):
     if not choices:
         return Action("pass")
     try:
-        call, comparison = soul_calls.compare(t, choices, wall, deadline - .008)
+        call, comparison = soul_calls.compare(t, choices, wall, deadline - .008, adjust=adjust)
     except TimeoutError:
         # 只采纳完整比较，不能偏向先遍历到的吃碰。
         return Action("pass", comparison=(("reason", "比较未完成"),))

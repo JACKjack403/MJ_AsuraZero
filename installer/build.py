@@ -137,6 +137,12 @@ def main():
                        cwd=dest, env=env, check=True, timeout=15)
         subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "decision_process.py"],
                        cwd=dest, env=env, check=True, timeout=15)
+        # 安装包必须能用随包解释器运行模型和编码器，不能因静默回退而误判通过。
+        subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "-c",
+                        "import mortal_model, mortal_prediction; "
+                        "raise SystemExit(mortal_model.session() is None or "
+                        "mortal_prediction.encoder() is None)"],
+                       cwd=dest, env=env, check=True, timeout=20)
         subprocess.run([dest / "python/python.exe", "-B", "-X", "utf8", "panel.py", "--self-check"],
                        cwd=dest, env=env, check=True)
         for path in dest.rglob("*"):
